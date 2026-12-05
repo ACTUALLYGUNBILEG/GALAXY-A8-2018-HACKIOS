@@ -58,7 +58,7 @@ The Korean `jackpotlte_kor_07` Samsung kernel device tree describes eight CPUs: 
 - Candidate v12 (`outputs/jackpotlte-xnu-8796.141.3-entry-candidate-v12-pthread-provider.img`, 17,192,976 bytes, SHA-256 `2cd53d95863631da2a8fa474af316fe6e5357dbd8ccafbc850c76390be5b96b7`) was written to BOOT by TWRP and verified by readback. The user reports that boot reached `HANDOFF TO XNU` and stopped without visible XNU stage text.
 - Candidate v12-fbfix (`outputs/jackpotlte-xnu-8796.141.3-entry-candidate-v12-fbfix.img`, 17,192,976 bytes, SHA-256 `e8915590c5e03a906675eace2fa71b512c6a8c5d7cd27000fca243d02ddbc8fd`) was installed through a TWRP ZIP with a matching BOOT readback hash. The user reports the screen goes black with one bright pixel after the Samsung splash. Binary inspection found the kernel lacked the A8 early-stage strings and final framebuffer mapping code: GitHub Actions had built without running `tools/apply_jackpotlte_bootstrap.py`. The CI workflow now applies that patch before the next kernel build. The v12-fbfix image should not be described as containing those source changes.
 
-The candidates preserve the v4 loader and its validated A530N DTBH, remove the Samsung OEM signature, and assume a live FDT `linux,initrd-start/end` range plus the provisional `0x880000000+0x20000000` XNU RAM window. Do not treat them as known-good install or recovery images. V16 is the latest device-tested BOOT diagnostic; the user reports the loading bar reached “n” and then stalled without a visible panic. Do not wipe data or write other partitions. The user confirmed a TWRP BOOT backup exists on removable storage.
+The candidates preserve the v4 loader and its validated A530N DTBH, remove the Samsung OEM signature, and assume a live FDT `linux,initrd-start/end` range plus the provisional `0x880000000+0x20000000` XNU RAM window. Do not treat them as known-good install or recovery images. V26 is now the latest device-tested BOOT diagnostic: the HFS root mounted and BSD init returned, then a data abort occurred at stage 107. Keep BOOT-only experiments, and retain the verified TWRP backup on removable storage.
 - Bring up exception vectors, memory regions, early allocator, serial/framebuffer diagnostics, GIC interrupt delivery, and the physical/architected timer.
 - Boot only the primary core first. Test the provisional high-RAM window before allocator use; do not assume the lower banks or all 2 GiB of RAM2 are free.
 - Keep logging persistent so panics can be collected after returning to recovery.
@@ -130,11 +130,11 @@ The diagnostic boot, live RAM-map, and reservation-parse milestones are complete
 
 ## Live probe observations
 
-### Latest v16 result and next checkpoint build
+### Latest v26 result and next fix
 
-The user reports v16 advanced the Apple loading bar to the letter “n”, then stalled without a visible panic. Its last printed source checkpoint is stage 82, immediately after `initialize_screen`; later XNU calls are currently uninstrumented, so the loading bar alone cannot locate the stuck operation or establish that iOS userland started.
+The read-only device hash matches the v26 BOOT image. Its photos show stages 208–211 returned, `vfs_mountroot` succeeded, `VFS_ROOT` completed, and BSD init returned. The kernel then panicked at stage 107 while entering `vm_pageout`: data abort at PC `0xfffffff0077d5a60`, LR `0xfffffff0077d4c64`, FAR `0x1a0`. Symbolizing with the exact run-36 kernel maps PC to `accelerate_entitlement_queries`, called from `ubc_cs_blob_add` during code-signature handling. That function dereferences `amfi->OSEntitlements.adjustContextWithoutMonitor`; the A5XELTE build left `amfi` null because `sweet_amfi.c` only registered its provider under the SWEET board guard. The HFS root mount is confirmed; the diagnostic PID 1 heartbeat is not visible.
 
-The next diagnostic candidate adds checkpoints 83–107 around commpage setup, early policy and trust-cache setup, lockdown, BSD init, early kdebug cleanup, local VM queue setup, and entry to `vm_pageout`. This is an XNU BOOT experiment, not an iOS installation.
+The next build enables the existing no-entitlements AMFI provider for `ARM64_BOARD_CONFIG_A5XELTE` in `tools/apply_jackpotlte_xnu.py`. It preserves code-signature checks and grants no entitlements; the new registration log will confirm the provider ran before PID 1 executes.
 
 Values transcribed from the user's device photos of the diagnostic screen:
 

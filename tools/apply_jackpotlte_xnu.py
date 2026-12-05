@@ -159,6 +159,21 @@ def main():
             ("\t#if defined(ARM64_BOARD_CONFIG_SWEET)\n",
              "\t#if defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_A5XELTE)\n", 1),
         ],
+        # This diagnostic kernel has no AMFI kext. Register the donor's
+        # deny-by-default interface so code-signature loading can safely
+        # handle binaries without an entitlement provider.
+        "bsd/kern/sweet_amfi.c": [
+            ("#if defined(ARM64_BOARD_CONFIG_SWEET)\n",
+             "#if defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_A5XELTE)\n", 1),
+            ("#endif /* ARM64_BOARD_CONFIG_SWEET */\n",
+             "#endif /* SWEET || A5XELTE */\n", 1),
+            ('\tprintf("SWEET AMFI: built-in interface registered (no entitlements)\\n");\n',
+             '#if defined(ARM64_BOARD_CONFIG_A5XELTE)\n'
+             '\tprintf("A5XELTE AMFI: built-in interface registered (no entitlements)\\n");\n'
+             '#else\n'
+             '\tprintf("SWEET AMFI: built-in interface registered (no entitlements)\\n");\n'
+             '#endif\n', 1),
+        ],
         "bsd/conf/Makefile.template": [
             ("# This provider is built into SWEET; other boards use their normal kext.\n",
              "# This provider is built into SWEET and A5XELTE diagnostic kernels.\n", 1),
