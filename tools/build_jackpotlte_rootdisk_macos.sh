@@ -2,8 +2,15 @@
 set -euo pipefail
 trap 'status=$?; echo "command failed ($status): $BASH_COMMAND" >&2; exit "$status"' ERR
 
-if [[ $# -ne 1 ]]; then
-  echo "usage: $0 OUTPUT_DIRECTORY" >&2
+if [[ $# -ne 3 ]]; then
+  echo "usage: $0 OUTPUT_DIRECTORY INIT_ASSEMBLY MKINIT_PY" >&2
+  exit 2
+fi
+
+init_assembly="$2"
+mkinit_py="$3"
+if [[ ! -f "$init_assembly" || ! -f "$mkinit_py" ]]; then
+  echo "diagnostic init source or mkinit.py is missing" >&2
   exit 2
 fi
 
@@ -11,12 +18,29 @@ mkdir -p "$1"
 out_dir="$(cd "$1" && pwd)"
 work_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/jackpotlte-root.XXXXXX")"
 source_dir="$work_dir/source"
+mount_dir="$work_dir/mount"
 image="$work_dir/root.dmg"
 raw_image="$out_dir/jackpotlte-root.cdr"
 mkdir -p "$source_dir/sbin"
+mkdir -p "$mount_dir"
+
+sed -e 's/SWEET userspace/A530N XNU/' \
+    -e 's/SWEET init/A530N XNU init/' \
+    "$init_assembly" > "$work_dir/diagnostic-init.S"
+xcrun clang -target arm64-apple-ios16.0 -c \
+  "$work_dir/diagnostic-init.S" -o "$work_dir/diagnostic-init.o"
+python3 "$mkinit_py" "$work_dir/diagnostic-init.o" "$source_dir/sbin/launchd"
+chmod 755 "$source_dir/sbin/launchd"
+launchd_sha="$(shasum -a 256 "$source_dir/sbin/launchd" | awk '{print $1}')"
+echo "diagnostic_launchd_bytes=$(stat -f %z "$source_dir/sbin/launchd") sha256=$launchd_sha"
 
 hdiutil create -size 8m -fs HFS+ -volname A8XNUROOT \
   -layout NONE -format UDRW -srcfolder "$source_dir" -o "$image"
+
+hdiutil attach -nobrowse -readonly -mountpoint "$mount_dir" "$image"
+test -x "$mount_dir/sbin/launchd"
+cmp "$source_dir/sbin/launchd" "$mount_dir/sbin/launchd"
+hdiutil detach "$mount_dir"
 
 # UDTO exports the flat sector image used by XNU's md0 RAM disk driver.
 hdiutil convert "$image" -format UDTO -o "$out_dir/jackpotlte-root"

@@ -53,9 +53,6 @@ jobs:
           python3 tools/apply_jackpotlte_bootstrap.py work/xnu-prep/xnu
           cp -a work/xnu-prep/xnu dxb/xnu
 
-      - name: Create minimal HFS+ root disk
-        run: bash tools/build_jackpotlte_rootdisk_macos.sh "$GITHUB_WORKSPACE/out"
-
       - name: Select Xcode 16.4
         run: |
           XCODE=/Applications/Xcode_16.4.app
@@ -64,6 +61,13 @@ jobs:
           echo "DEVELOPER_DIR=$XCODE/Contents/Developer" >> "$GITHUB_ENV"
           xcodebuild -version
           xcrun --find iig
+
+      - name: Build diagnostic PID 1 and HFS+ root disk
+        run: |
+          bash tools/build_jackpotlte_rootdisk_macos.sh \
+            "$GITHUB_WORKSPACE/out" \
+            reference/tools/sweet-init.S \
+            reference/tools/mkinit.py
 
       - name: Install build dependencies
         run: brew install jq gum bash cmake ninja
