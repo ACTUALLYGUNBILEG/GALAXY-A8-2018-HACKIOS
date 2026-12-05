@@ -10,17 +10,13 @@ fi
 mkdir -p "$1"
 out_dir="$(cd "$1" && pwd)"
 work_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/jackpotlte-root.XXXXXX")"
-mount_dir="$work_dir/mount"
+source_dir="$work_dir/source"
 image="$work_dir/root.dmg"
 raw_image="$out_dir/jackpotlte-root.cdr"
-mkdir -p "$mount_dir"
+mkdir -p "$source_dir/sbin"
 
 hdiutil create -size 8m -fs HFS+ -volname A8XNUROOT \
-  -layout NONE -format UDRW -o "$image"
-hdiutil attach -nobrowse -readwrite -mountpoint "$mount_dir" "$image"
-mkdir -p "$mount_dir/sbin"
-sync
-hdiutil detach "$mount_dir"
+  -layout NONE -format UDRW -srcfolder "$source_dir" -o "$image"
 
 # UDTO exports the flat sector image used by XNU's md0 RAM disk driver.
 hdiutil convert "$image" -format UDTO -o "$out_dir/jackpotlte-root"
