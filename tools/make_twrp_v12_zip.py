@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package a validated A530N XNU v12 diagnostic BOOT image as a TWRP ZIP."""
+"""Package a validated A530N XNU diagnostic BOOT image as a TWRP ZIP."""
 
 from pathlib import Path
 import argparse
@@ -33,7 +33,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--boot", type=Path, default=DEFAULT_BOOT)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--name", default="v12 framebuffer diagnostic")
+    parser.add_argument("--name", default="XNU bring-up diagnostic")
     args = parser.parse_args()
 
     if not args.boot.is_file():
@@ -63,10 +63,11 @@ def main() -> None:
         )
         archive.writestr(
             "README.txt",
-            f"Experimental {args.name} kernel-only BOOT image for Galaxy A8 2018 SM-A530N (jackpotlte).\n"
+            f"Experimental {args.name} BOOT image for Galaxy A8 2018 SM-A530N (jackpotlte).\n"
             "The installer validates the image and 32 MiB BOOT partition, writes BOOT only,\n"
             "then verifies the written image hash. Keep the TWRP BOOT backup available.\n"
-            "This is not an iOS install image and does not contain an iOS userland.\n",
+            "A diagnostic RAM disk may be included. This is not an iOS install image and\n"
+            "does not contain Apple's iOS userland.\n",
         )
 
     print(args.output)

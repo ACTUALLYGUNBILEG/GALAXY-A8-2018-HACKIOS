@@ -53,6 +53,26 @@ def adt_ram(adt_path: Path, reference_tools: Path) -> tuple[int, int]:
     return struct.unpack("<Q", base_blob)[0], struct.unpack("<Q", size_blob)[0]
 
 
+def adt_with_ramdisk(adt_blob: bytes, reference_tools: Path,
+                     physical_base: int, size: int) -> bytes:
+    sys.path.insert(0, str(reference_tools))
+    import adt  # type: ignore[import-not-found]
+
+    root, _ = adt.parse(adt_blob)
+    chosen = next((node for node in root.children if node.name == "chosen"), None)
+    if chosen is None:
+        raise SystemExit("ADT has no /chosen node")
+    memory_map = next((node for node in chosen.children
+                       if node.name == "memory-map"), None)
+    if memory_map is None:
+        raise SystemExit("ADT has no /chosen/memory-map node")
+    if memory_map.prop("RAMDisk") is not None:
+        raise SystemExit("ADT already contains a /chosen/memory-map/RAMDisk property")
+    # XNU's IOFindBSDRoot reads two native 64-bit values: physical base, size.
+    memory_map.props.append(("RAMDisk", 0, struct.pack("<QQ", physical_base, size)))
+    return adt.serialize(root)
+
+
 def parse_macho(data: bytes) -> dict[str, object]:
     if len(data) < 32:
         raise SystemExit("kernel Mach-O is truncated")
@@ -115,7 +135,8 @@ def parse_macho(data: bytes) -> dict[str, object]:
 
 
 def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
-          cmdline: str) -> tuple[bytes, dict[str, object]]:
+          cmdline: str, ramdisk_path: Path | None = None
+          ) -> tuple[bytes, dict[str, object]]:
     data = bytearray(kernel_path.read_bytes())
     macho = parse_macho(data)
     segments = [segment for segment in macho["segments"] if segment["vmsize"]]
@@ -151,19 +172,40 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
     if (macho["entry"] < virt_base or macho["entry"] >= kernel_end or
             kernel_end - virt_base > mem_size):
         raise SystemExit("kernel entry or extent lies outside the selected RAM window")
+
+    payload_segments: list[tuple[int, int, bytes]] = []
+    for segment in segments:
+        start = segment["fileoff"]
+        end = start + segment["filesize"]
+        payload_segments.append((segment["vmaddr"], segment["vmsize"], data[start:end]))
+
+    ramdisk_info = None
+    if ramdisk_path is not None:
+        ramdisk = ramdisk_path.read_bytes()
+        if not ramdisk:
+            raise SystemExit("root RAM disk image is empty")
+        ramdisk_va = kernel_end
+        ramdisk_size = align(len(ramdisk), PAGE_SIZE)
+        ramdisk_pa = phys_base + (ramdisk_va - virt_base)
+        ramdisk_offset = ramdisk_va - virt_base
+        if ramdisk_va % PAGE_SIZE or ramdisk_size > mem_size - ramdisk_offset:
+            raise SystemExit("root RAM disk exceeds the selected A8 RAM window")
+        adt_blob = adt_with_ramdisk(adt_blob, reference_tools, ramdisk_pa, ramdisk_size)
+        payload_segments.append((ramdisk_va, ramdisk_size, ramdisk))
+        kernel_end = ramdisk_va + ramdisk_size
+        ramdisk_info = (ramdisk_va, ramdisk_pa, ramdisk_size)
+
     required = (kernel_end - virt_base) + len(adt_blob) + PAGE_SIZE * 2
     if required > mem_size:
         raise SystemExit("kernel, ADT, and boot arguments do not fit in the RAM window")
 
-    output = bytearray(SEGMENT_TABLE_OFFSET + 32 * len(segments))
+    output = bytearray(SEGMENT_TABLE_OFFSET + 32 * len(payload_segments))
     table: list[tuple[int, int, int, int]] = []
-    for segment in segments:
+    for vmaddr, vmsize, segment_data in payload_segments:
         file_offset = len(output)
-        start = segment["fileoff"]
-        end = start + segment["filesize"]
-        output.extend(data[start:end])
+        output.extend(segment_data)
         output.extend(b"\0" * (-len(output) & 0xF))
-        table.append((segment["vmaddr"], segment["vmsize"], file_offset, segment["filesize"]))
+        table.append((vmaddr, vmsize, file_offset, len(segment_data)))
 
     adt_offset = len(output)
     output.extend(adt_blob)
@@ -176,7 +218,7 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
     for index, segment in enumerate(table):
         struct.pack_into("<4Q", output, SEGMENT_TABLE_OFFSET + 32 * index, *segment)
 
-    return bytes(output), {
+    info: dict[str, object] = {
         "virtual_base": virt_base,
         "entry": macho["entry"],
         "kernel_end": kernel_end,
@@ -187,6 +229,13 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
         "segments": [(segment["name"], segment["vmaddr"], segment["vmsize"])
                      for segment in segments],
     }
+    if ramdisk_info is not None:
+        ramdisk_va, ramdisk_pa, ramdisk_size = ramdisk_info
+        info["ramdisk_virtual"] = ramdisk_va
+        info["ramdisk_physical"] = ramdisk_pa
+        info["ramdisk_size"] = ramdisk_size
+        info["segments"].append(("__RAMDISK", ramdisk_va, ramdisk_size))
+    return bytes(output), info
 
 
 def main() -> int:
@@ -197,11 +246,16 @@ def main() -> int:
     parser.add_argument("--reference-tools", type=Path,
                         help="directory containing the donor adt.py helper")
     parser.add_argument("--cmdline", default="debug=0x14 cpus=1 keepsyms=1")
+    parser.add_argument("--ramdisk", type=Path,
+                        help="raw HFS+ root image; adds RAMDisk to the ADT and selects rd=md0")
     args = parser.parse_args()
     if args.output.exists():
         raise SystemExit("output already exists; choose a new payload path")
     reference_tools = reference_tools_path(args.reference_tools)
-    payload, info = build(args.kernel, args.adt, reference_tools, args.cmdline)
+    cmdline = args.cmdline
+    if args.ramdisk and not any(part.startswith("rd=") for part in cmdline.split()):
+        cmdline = f"{cmdline} rd=md0".strip()
+    payload, info = build(args.kernel, args.adt, reference_tools, cmdline, args.ramdisk)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("xb") as stream:
         stream.write(payload)
@@ -210,7 +264,7 @@ def main() -> int:
             print(f"{key}={value:#x}" if isinstance(value, int) else f"{key}={value}")
     for name, vmaddr, vmsize in info["segments"]:
         print(f"segment={name} vmaddr={vmaddr:#x} vmsize={vmsize:#x}")
-    print("format=raw SWEETXNU v1; initrd content is not a gzip/cpio archive")
+    print("format=raw SWEETXNU v1; Samsung ramdisk carries kernel payload and optional root image")
     return 0
 
 

@@ -485,6 +485,23 @@ sweet_early_map_final(void)
          "\tOSSafeReleaseNULL(matching);\n\n\tif (service && mediaProperty) {\n")
     ])
 
+    # A530N boots its first root from BSD's physical-memory md0 device. The
+    # A5XELTE diagnostic kernel has no IOStorageFamily/IOMedia classes, so
+    # retain the donor's SWEET guards for this board as well.
+    patch(tree, "iokit/Kernel/IOService.cpp", [
+        ("#if !defined(ARM64_BOARD_CONFIG_SWEET)\n\tassert(iomediaClass);\n",
+         "#if !defined(ARM64_BOARD_CONFIG_SWEET) && !defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
+         "\tassert(iomediaClass);\n"),
+        ("#if defined(ARM64_BOARD_CONFIG_SWEET)\n"
+         "\t/* SWEET has no IOStorageFamily: without the IOMedia class no media exists to unhide. */\n",
+         "#if defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
+         "\t/* SWEET/A5XELTE RAM-disk boots have no IOStorageFamily or IOMedia class. */\n"),
+        ("#if defined(ARM64_BOARD_CONFIG_SWEET)\n"
+         "\t/*\n\t * SWEET has no IOStorageFamily, so no service can be a block storage\n",
+         "#if defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
+         "\t/*\n\t * SWEET/A5XELTE RAM-disk boots have no IOStorageFamily block driver.\n")
+    ])
+
     patch(tree, "osfmk/vm/vm_init.c", [
         ("#include <vm/vm_init.h>\n", "#include <vm/vm_init.h>\n#include <arm64/sweet_early.h>\n"),
         ("\tvm_page_bootstrap(&start, &end);\n",
