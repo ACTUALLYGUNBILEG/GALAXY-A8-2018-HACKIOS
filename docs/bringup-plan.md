@@ -138,6 +138,14 @@ The newer verbose photos (IMG_0906–0908) add `bsd_utaskbootstrap`, `pal_kernel
 
 V27 enables the existing no-entitlements AMFI provider for `ARM64_BOARD_CONFIG_A5XELTE` in `tools/apply_jackpotlte_xnu.py`. It preserves code-signature checks and grants no entitlements. The next boot should first confirm the v27 BOOT hash in TWRP and then check for the provider registration line before looking for the diagnostic PID 1 heartbeat.
 
+### A8 eMMC controller preflight
+
+The SM-A530N bring-up ADT now describes the Exynos 7885 embedded-MMC host at `0x13500000` with a `0x2000`-byte register window. The Samsung A8 device DTS enables `dwmmc0` as a non-removable 8-bit eMMC host; mainline Exynos 7885 DTS independently confirms the controller base, interrupt, and host type. The Samsung vendor DTS also lists a separate command-queue window, but the initial XNU probe deliberately does not touch it.
+
+`jackpotlte_dwmmc_probe()` is compiled into the kernel but stays inactive unless the loader command line includes `emmcprobe=1`. When enabled, it maps the ADT-described controller and reads only `VERID`, `HCON`, `CTRL`, `PWREN`, `CLKENA`, `CTYPE`, and `STATUS`. It does not reset the host, issue card commands, transfer sectors, or write to eMMC. This identifies whether the controller window is readable under XNU; it is not yet an eMMC block driver or persistent root.
+
+The current loader payload builder accepts `--cmdline`, so a later diagnostic payload can opt in with `emmcprobe=1` while leaving the default boot path unchanged. Keep this probe separate from the first v27 confirmation boot: v27 AMFI behavior still needs an unambiguous device result.
+
 Values transcribed from the user's device photos of the diagnostic screen:
 
 | Field | Observed value | Interpretation |

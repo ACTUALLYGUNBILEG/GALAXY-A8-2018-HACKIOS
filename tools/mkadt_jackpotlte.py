@@ -20,6 +20,8 @@ XNU_RAM_BASE = 0x880000000
 XNU_RAM_SIZE = 0x20000000
 FB_BASE = 0xEC000000
 FB_SIZE = 0x01400000
+EMMC_BASE = 0x13500000
+EMMC_SIZE = 0x00002000
 FB_WIDTH = 1080
 FB_HEIGHT = 2220
 TIMEBASE_HZ = 26_000_000
@@ -134,6 +136,11 @@ def main():
         ("width", mkadt.u32(FB_WIDTH)),
         ("height", mkadt.u32(FB_HEIGHT)),
         ("stride", mkadt.u32(FB_WIDTH * 4)),
+    ]))
+    root.children.append(mkadt.node("jackpotlte-emmc", [
+        ("compatible", mkadt.cstr("samsung,exynos7885-dw-mshc-smu") +
+         mkadt.cstr("samsung,exynos-dw-mshc")),
+        ("reg", mkadt.u64(EMMC_BASE, EMMC_SIZE)),
     ]))
 
     blob = adt.serialize(root)

@@ -174,6 +174,19 @@ def main():
              '\tprintf("SWEET AMFI: built-in interface registered (no entitlements)\\n");\n'
              '#endif\n', 1),
         ],
+        "bsd/conf/files": [
+            ("bsd/dev/sweet_ufs.c\t\t\tstandard\n",
+             "bsd/dev/sweet_ufs.c\t\t\tstandard\n"
+             "bsd/dev/jackpotlte_dwmmc.c\t\tstandard\n", 1),
+        ],
+        "bsd/kern/bsd_init.c": [
+            ("static void\nsetconf(void)\n",
+             "extern int jackpotlte_dwmmc_probe(void);\n\n"
+             "static void\nsetconf(void)\n", 1),
+            ("\terr = IOFindBSDRoot(rootdevice, sizeof(rootdevice), &rootdev, &flags);\n",
+             "\t(void)jackpotlte_dwmmc_probe();\n"
+             "\terr = IOFindBSDRoot(rootdevice, sizeof(rootdevice), &rootdev, &flags);\n", 1),
+        ],
         "bsd/conf/Makefile.template": [
             ("# This provider is built into SWEET; other boards use their normal kext.\n",
              "# This provider is built into SWEET and A5XELTE diagnostic kernels.\n", 1),
@@ -256,6 +269,102 @@ def main():
     for path, text in pending:
         path.write_text(text)
         print(f"updated {path.relative_to(tree)}")
+
+    probe_path = tree / "bsd/dev/jackpotlte_dwmmc.c"
+    probe_source = """/*
+ * Read-only DesignWare MMC host-register preflight for Galaxy A8 2018.
+ *
+ * This diagnostic only maps the controller and reads registers. It does not
+ * reset the host, send card commands, or write to eMMC. Keep it opt-in because
+ * the controller's clock and power-domain state has not yet been confirmed
+ * under XNU on SM-A530N.
+ */
+#include <sys/param.h>
+#include <sys/errno.h>
+#include <sys/systm.h>
+#include <pexpert/pexpert.h>
+#include <pexpert/device_tree.h>
+#include <machine/machine_routines.h>
+
+extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+
+#if defined(ARM64_BOARD_CONFIG_A5XELTE)
+
+#define DW_MMC_BASE   0x13500000u
+#define DW_MMC_SIZE   0x00002000u
+#define DW_MMC_VERID   0x06c
+#define DW_MMC_HCON    0x070
+#define DW_MMC_CTRL    0x000
+#define DW_MMC_PWREN   0x004
+#define DW_MMC_CLKENA  0x010
+#define DW_MMC_CTYPE   0x018
+#define DW_MMC_STATUS  0x048
+
+int
+jackpotlte_dwmmc_probe(void)
+{
+\tuint32_t requested = 0;
+\tDTEntry node;
+\tuintptr_t const *reg = NULL;
+\tunsigned int reg_size = 0;
+\tvm_offset_t regs;
+\tvolatile uint32_t *mmio;
+\tuint32_t verid, hcon, ctrl, pwren, clkena, ctype, status;
+
+\tif (!PE_parse_boot_argn("emmcprobe", &requested, sizeof(requested)) ||
+\t    requested != 1) {
+\t\treturn 0;
+\t}
+
+\tprintf("A8 eMMC: read-only DW-MMC probe requested\\n");
+\tif (SecureDTLookupEntry(NULL, "/jackpotlte-emmc", &node) != kSuccess ||
+\t    SecureDTGetProperty(node, "reg", (void const **)&reg, &reg_size) != kSuccess ||
+\t    reg_size < 2 * sizeof(uintptr_t) || reg[0] != DW_MMC_BASE ||
+\t    reg[1] < DW_MMC_HCON + 4 || reg[1] > DW_MMC_SIZE) {
+\t\tprintf("A8 eMMC: ADT controller range missing or too small\\n");
+\t\treturn ENXIO;
+\t}
+
+\tregs = ml_io_map((vm_offset_t)reg[0], (vm_size_t)reg[1]);
+\tif (regs == 0) {
+\t\tprintf("A8 eMMC: controller register map failed\\n");
+\t\treturn ENXIO;
+\t}
+
+\tmmio = (volatile uint32_t *)regs;
+\tverid = mmio[DW_MMC_VERID / sizeof(uint32_t)];
+\thcon = mmio[DW_MMC_HCON / sizeof(uint32_t)];
+\tctrl = mmio[DW_MMC_CTRL / sizeof(uint32_t)];
+\tpwren = mmio[DW_MMC_PWREN / sizeof(uint32_t)];
+\tclkena = mmio[DW_MMC_CLKENA / sizeof(uint32_t)];
+\tctype = mmio[DW_MMC_CTYPE / sizeof(uint32_t)];
+\tstatus = mmio[DW_MMC_STATUS / sizeof(uint32_t)];
+
+\tprintf("A8 eMMC: base=%#lx verid=%#x hcon=%#x ctrl=%#x "
+\t    "pwren=%#x clkena=%#x ctype=%#x status=%#x\\n",
+\t    (unsigned long)reg[0], verid, hcon, ctrl, pwren, clkena, ctype, status);
+\tif (verid == 0 || verid == ~0U) {
+\t\tprintf("A8 eMMC: no valid DW-MMC version read; host clock/power is unresolved\\n");
+\t} else {
+\t\tprintf("A8 eMMC: DW-MMC register window is readable; no card I/O was issued\\n");
+\t}
+\treturn 0;
+}
+
+#else
+int
+jackpotlte_dwmmc_probe(void)
+{
+\treturn 0;
+}
+#endif
+"""
+    if probe_path.exists():
+        if probe_path.read_text() != probe_source:
+            raise SystemExit(f"{probe_path}: refusing to replace different source")
+    else:
+        probe_path.write_text(probe_source)
+        print(f"created {probe_path.relative_to(tree)}")
     print("jackpotlte XNU source overrides applied; kernel not built")
 
 
