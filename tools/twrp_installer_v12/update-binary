@@ -1,5 +1,5 @@
 #!/sbin/sh
-# TWRP installer for the experimental Galaxy A8 2018 XNU v12 BOOT image.
+# TWRP installer for experimental Galaxy A8 2018 XNU BOOT images.
 set -u
 
 OUTFD="$2"
@@ -63,8 +63,10 @@ ui_print "Writing only BOOT: $TARGET"
 dd if="$IMG" of="$TARGET" bs=4096 2>/dev/null || abort "BOOT write failed; restore your TWRP BOOT backup"
 sync
 
-READBACK="$(dd if="$TARGET" bs=1M count=17 2>/dev/null | head -c "$EXPECTED_SIZE" | sha256sum | awk '{print $1}')"
-[ "$READBACK" = "$EXPECTED_SHA256" ] || abort "readback verification failed; restore your TWRP BOOT backup"
+READBACK_BLOCK_SIZE=1048576
+READBACK_BLOCKS=$(((EXPECTED_SIZE + READBACK_BLOCK_SIZE - 1) / READBACK_BLOCK_SIZE))
+READBACK="$(dd if="$TARGET" bs="$READBACK_BLOCK_SIZE" count="$READBACK_BLOCKS" 2>/dev/null | head -c "$EXPECTED_SIZE" | sha256sum | awk '{print $1}')"
+[ "$READBACK" = "$EXPECTED_SHA256" ] || abort "readback verification failed (got $READBACK); restore your TWRP BOOT backup"
 
 ui_print "BOOT write and readback hash verified. Reboot to Recovery first if needed."
 exit 0
