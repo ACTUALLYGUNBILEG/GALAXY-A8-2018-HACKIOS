@@ -470,7 +470,13 @@ sweet_early_map_final(void)
          "\t\t\tsweet_early_mark(219, \"root wait log returned\");\n"),
         ("#if XNU_TARGET_OS_OSX && defined(__arm64__)\n\t\t\t// The disk isn't found - have the user pick from System Recovery.\n",
          "\t\t\tsweet_early_mark(220, \"no-root diagnostics complete\");\n"
-         "#if XNU_TARGET_OS_OSX && defined(__arm64__)\n\t\t\t// The disk isn't found - have the user pick from System Recovery.\n"),
+         "#if XNU_TARGET_OS_OSX && defined(__arm64__)\n"
+         "#if defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
+         "\t\t\tsweet_early_mark(231, \"A5XELTE: skip NVRAM Recovery reboot\");\n"
+         "#else\n"
+         "\t\t\t// The disk isn't found - have the user pick from System Recovery.\n"),
+        ("\t\t\tsweet_early_mark(230, \"recovery call returned\");\n#elif XNU_TARGET_OS_IOS\n",
+         "\t\t\tsweet_early_mark(230, \"recovery call returned\");\n#endif\n#elif XNU_TARGET_OS_IOS\n"),
         ("\t\t\tpanic(\"Failed to mount root device\");\n",
          "\t\t\tsweet_early_mark(221, \"root device panic entered\");\n"
          "\t\t\tpanic(\"Failed to mount root device\");\n"),
