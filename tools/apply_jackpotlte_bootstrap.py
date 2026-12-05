@@ -412,6 +412,42 @@ sweet_early_map_final(void)
          "\t}\n\tsweet_early_mark(207, \"root device selection complete\");\n\n#if CONFIG_NETBOOT\n\tif (flags & 1) {\n")
     ])
 
+    # Stage 107 is emitted by the bootstrap thread immediately before its
+    # non-returning vm_pageout loop. The first userspace task starts on a
+    # separate thread, so trace that handoff and PID 1 exec independently.
+    patch(tree, "bsd/kern/bsd_init.c", [
+        ("bsdinit_task(void)\n{\n\tproc_t p = current_proc();\n\n\tprocess_name(\"init\", p);\n",
+         "bsdinit_task(void)\n{\n\tproc_t p = current_proc();\n\n"
+         "\tsweet_early_mark(232, \"bsdinit_task entered\");\n"
+         "\tprocess_name(\"init\", p);\n"
+         "\tsweet_early_mark(233, \"init process named\");\n"),
+        ("\tux_handler_setup();\n", "\tux_handler_setup();\n"
+         "\tsweet_early_mark(234, \"ux_handler_setup returned\");\n"),
+        ("\tvm_init_before_launchd();\n", "\tvm_init_before_launchd();\n"
+         "\tsweet_early_mark(235, \"vm_init_before_launchd returned\");\n"),
+        ("\tload_init_program(p);\n", "\tsweet_early_mark(236, \"calling load_init_program\");\n"
+         "\tload_init_program(p);\n")
+    ])
+
+    patch(tree, "bsd/kern/kern_exec.c", [
+        ("#include <sys/reboot.h>\n",
+         "#include <arm64/sweet_early.h>\n#include <sys/reboot.h>\n"),
+        ("\treturn execve(p, &init_exec_args, retval);\n",
+         "\tsweet_early_mark(239, \"calling init execve\");\n"
+         "\terror = execve(p, &init_exec_args, retval);\n"
+         "\tsweet_early_mark(240, \"init execve returned\");\n"
+         "\treturn error;\n"),
+        ("\t(void) mach_vm_allocate_kernel(map, &scratch_addr, map_page_size, VM_FLAGS_ANYWHERE, VM_KERN_MEMORY_NONE);\n",
+         "\tkern_return_t alloc_result;\n"
+         "\tsweet_early_mark(237, \"load_init_program entered\");\n"
+         "\talloc_result = mach_vm_allocate_kernel(map, &scratch_addr, map_page_size, VM_FLAGS_ANYWHERE, VM_KERN_MEMORY_NONE);\n"
+         "\tif (alloc_result != KERN_SUCCESS) {\n"
+         "\t\tsweet_early_mark(238, \"init scratch allocation failed\");\n"
+         "\t\tpanic(\"load_init_program: scratch allocation failed (%d)\", alloc_result);\n"
+         "\t}\n"
+         "\tsweet_early_mark(238, \"init scratch page allocated\");\n")
+    ])
+
     patch(tree, "iokit/bsddev/IOKitBSDInit.cpp", [
         ("extern \"C\" {\n#include <libkern/amfi/amfi.h>\n",
          "extern \"C\" {\n#include <arm64/sweet_early.h>\n#include <libkern/amfi/amfi.h>\n"),

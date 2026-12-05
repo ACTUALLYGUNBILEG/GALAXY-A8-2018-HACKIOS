@@ -15,6 +15,11 @@ def apply_file(tree, rel, edits):
     path = tree / rel
     text = path.read_text()
     for old, new, expected in edits:
+        if old in new and text.count(new) == expected:
+            # Some insertions preserve the original anchor inside the new
+            # text. Recognize those replacements before matching that anchor,
+            # so rerunning source prep cannot duplicate the inserted code.
+            continue
         found = text.count(old)
         if found == expected:
             text = text.replace(old, new)
