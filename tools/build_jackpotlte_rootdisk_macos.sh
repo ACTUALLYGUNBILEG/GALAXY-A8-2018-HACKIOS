@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+trap 'status=$?; echo "command failed ($status): $BASH_COMMAND" >&2; exit "$status"' ERR
 
 if [[ $# -ne 1 ]]; then
   echo "usage: $0 OUTPUT_DIRECTORY" >&2
@@ -14,15 +15,15 @@ image="$work_dir/root.dmg"
 raw_image="$out_dir/jackpotlte-root.cdr"
 mkdir -p "$mount_dir"
 
-hdiutil create -quiet -size 8m -fs HFS+ -volname A8XNUROOT \
+hdiutil create -size 8m -fs HFS+ -volname A8XNUROOT \
   -layout NONE -format UDRW -o "$image"
-hdiutil attach -quiet -nobrowse -readwrite -mountpoint "$mount_dir" "$image"
+hdiutil attach -nobrowse -readwrite -mountpoint "$mount_dir" "$image"
 mkdir -p "$mount_dir/sbin"
 sync
-hdiutil detach -quiet "$mount_dir"
+hdiutil detach "$mount_dir"
 
 # UDTO exports the flat sector image used by XNU's md0 RAM disk driver.
-hdiutil convert -quiet "$image" -format UDTO -o "$out_dir/jackpotlte-root"
+hdiutil convert "$image" -format UDTO -o "$out_dir/jackpotlte-root"
 if [[ ! -f "$raw_image" && -f "$out_dir/jackpotlte-root" ]]; then
   mv "$out_dir/jackpotlte-root" "$raw_image"
 fi
