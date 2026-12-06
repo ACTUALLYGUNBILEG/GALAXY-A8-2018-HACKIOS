@@ -217,11 +217,24 @@ storage, enter XNU, or implement an automatic reboot to recovery.
 The latest photos show stages 244–245: PID 1 enters its /dev/console open,
 and the open fails. XNU 8796.141.3 calls devfs_kernel_mount("/dev") during
 BSD startup, and devfs creates its console node during initialization. The
-CI HFS+ diagnostic-root builder previously created only /sbin, leaving out
-the /dev mountpoint; this is the leading cause of the failed open. The next
-build creates /dev in the root image and records whether the devfs mount
-succeeds, fails with ENOENT or ENOTDIR, or returns another error (stages
-254–257). It retains the PID 1 open/write/sleep markers (244–251), so the next
-boot will show whether the fix reaches the greeting and heartbeat. The BOOT
-readback hash for the photographed build is unconfirmed. This remains an XNU
-bring-up diagnostic, not a working iOS 16 installation.
+CI root image builder previously omitted the /dev mountpoint, which is the
+leading cause of the failed open.
+
+GitHub Actions [run 50](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/47658943563)
+built commit 90f1a99 successfully. The CI build now creates and checks /dev
+in its HFS+ root image, and the XNU compile passed. Kernel SHA-256:
+44f4235501758cb0773ff4b849e291e856d712620f853d0c9db4babb3a1ef86e. Root
+image SHA-256: 90cc949088668b3df3194eb9eda622c02011ea38bf575afa96bb0781978be766.
+
+The local TWRP package is outputs/jackpotlte-xnu-v34-devfs-twrp.zip (6,361,798
+bytes; SHA-256 b46046ba187f3aa1aa3d8faaca46f256c47ee3e7b1cc53e8e815a95616f2d38e).
+It contains the verified 25,634,832-byte BOOT image, SHA-256
+cfd6338365721689440fd23823feab679e9dc17e9f0cdc79b6048a5836f502c6. ZIP CRC
+and embedded BOOT hash checks passed. The BOOT remains below the 32 MiB
+partition limit. The diagnostic trace reports devfs mount success, ENOENT,
+ENOTDIR, or another error at stages 254–257 and retains PID 1 markers 244–251.
+
+The phone has not yet been booted with this candidate. After installing the
+ZIP in TWRP, read BOOT back and check its SHA-256 against the value above,
+then reboot and capture stages 244–257. This package remains an XNU bring-up
+diagnostic, not iOS 16 userland.
