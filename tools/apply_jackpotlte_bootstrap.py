@@ -110,7 +110,7 @@ a5_clear_row"""),
 	a5_string(label);
 	sweet_early_putc('\\n');
 	a5_decon_flush();"""),
-        ("if (!a5_active || stage > 220) {", "if (!a5_active || stage > 240) {"),
+        ("if (!a5_active || stage > 220) {", "if (!a5_active || stage > 250) {"),
         ("""sweet_early_putc('\\n');
 	__asm__ volatile("dsb sy" ::: "memory");
 }
@@ -446,6 +446,25 @@ sweet_early_map_final(void)
          "\t\tpanic(\"load_init_program: scratch allocation failed (%d)\", alloc_result);\n"
          "\t}\n"
          "\tsweet_early_mark(238, \"init scratch page allocated\");\n")
+    ])
+
+    # bsdinit_task() is entered from the first BSD AST, not directly from the
+    # bootstrap thread. Trace this one-shot gate so a missing PID 1 trace can
+    # be separated from a failure inside load_init_program()/execve().
+    patch(tree, "bsd/kern/kern_sig.c", [
+        ("#include <sys/signalvar.h>\n",
+         "#include <arm64/sweet_early.h>\n#include <sys/signalvar.h>\n"),
+        ("\tif (!bsd_init_done) {\n"
+         "\t\tbsd_init_done = 1;\n"
+         "\t\tbsdinit_task();\n"
+         "\t}\n",
+         "\tif (!bsd_init_done) {\n"
+         "\t\tsweet_early_mark(241, \"BSD init AST gate entered\");\n"
+         "\t\tbsd_init_done = 1;\n"
+         "\t\tsweet_early_mark(242, \"calling bsdinit_task from AST\");\n"
+         "\t\tbsdinit_task();\n"
+         "\t\tsweet_early_mark(243, \"bsdinit_task returned to AST\");\n"
+         "\t}\n")
     ])
 
     patch(tree, "iokit/bsddev/IOKitBSDInit.cpp", [
