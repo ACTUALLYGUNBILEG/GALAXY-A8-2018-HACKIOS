@@ -110,7 +110,7 @@ a5_clear_row"""),
 	a5_string(label);
 	sweet_early_putc('\\n');
 	a5_decon_flush();"""),
-        ("if (!a5_active || stage > 220) {", "if (!a5_active || stage > 250) {"),
+        ("if (!a5_active || stage > 220) {", "if (!a5_active || stage > 260) {"),
         ("""sweet_early_putc('\\n');
 	__asm__ volatile("dsb sy" ::: "memory");
 }
@@ -465,6 +465,81 @@ sweet_early_map_final(void)
          "\t\tbsdinit_task();\n"
          "\t\tsweet_early_mark(243, \"bsdinit_task returned to AST\");\n"
          "\t}\n")
+    ])
+
+    # Stage 243 is visible on the phone, but the diagnostic PID 1 heartbeat
+    # is not. Trace its first console open/write, first timed sleep, and first
+    # heartbeat write. These markers are one-shot and do not spam the screen.
+    patch(tree, "bsd/vfs/vfs_syscalls.c", [
+        ("#include <sys/stdio.h>\n",
+         "#include <arm64/sweet_early.h>\n#include <sys/stdio.h>\n"),
+        ("open_nocancel(__unused proc_t p, struct open_nocancel_args *uap,\n"
+         "    int32_t *retval)\n{\n"
+         "\treturn openat_internal(vfs_context_current(), uap->path, uap->flags,\n"
+         "\t           uap->mode, AT_FDCWD, UIO_USERSPACE, retval);\n}\n",
+         "open_nocancel(proc_t p, struct open_nocancel_args *uap,\n"
+         "    int32_t *retval)\n{\n"
+         "\tint trace_pid1 = p != NULL && proc_pid(p) == 1;\n"
+         "\tint error;\n\n"
+         "\tif (trace_pid1) sweet_early_mark(244, \"PID 1 console open entered\");\n"
+         "\terror = openat_internal(vfs_context_current(), uap->path, uap->flags,\n"
+         "\t           uap->mode, AT_FDCWD, UIO_USERSPACE, retval);\n"
+         "\tif (trace_pid1) sweet_early_mark(245, error == 0 ?\n"
+         "\t    \"PID 1 console open succeeded\" : \"PID 1 console open failed\");\n"
+         "\treturn error;\n}\n")
+    ])
+
+    patch(tree, "bsd/kern/sys_generic.c", [
+        ("#include <sys/systm.h>\n",
+         "#include <sys/systm.h>\n#include <arm64/sweet_early.h>\n"),
+        ("write_nocancel(struct proc *p, struct write_nocancel_args *uap, user_ssize_t *retval)\n{\n"
+         "\treturn write_internal(p, uap->fd, uap->cbuf, uap->nbyte, (off_t)-1, 0,\n"
+         "\t           NULL, retval);\n}\n",
+         "write_nocancel(struct proc *p, struct write_nocancel_args *uap, user_ssize_t *retval)\n{\n"
+         "\tstatic int pid1_write_count;\n"
+         "\tint trace_first_write = 0;\n"
+         "\tint trace_heartbeat_write = 0;\n"
+         "\tint error;\n\n"
+         "\tif (p != NULL && proc_pid(p) == 1) {\n"
+         "\t\tpid1_write_count++;\n"
+         "\t\ttrace_first_write = pid1_write_count == 1;\n"
+         "\t\ttrace_heartbeat_write = pid1_write_count == 4;\n"
+         "\t}\n"
+         "\tif (trace_first_write) sweet_early_mark(246, \"PID 1 first console write entered\");\n"
+         "\tif (trace_heartbeat_write) sweet_early_mark(250, \"PID 1 heartbeat write entered\");\n"
+         "\terror = write_internal(p, uap->fd, uap->cbuf, uap->nbyte, (off_t)-1, 0,\n"
+         "\t           NULL, retval);\n"
+         "\tif (trace_first_write) sweet_early_mark(247, error == 0 ?\n"
+         "\t    \"PID 1 first console write succeeded\" : \"PID 1 first console write failed\");\n"
+         "\tif (trace_heartbeat_write) sweet_early_mark(251, error == 0 ?\n"
+         "\t    \"PID 1 heartbeat write succeeded\" : \"PID 1 heartbeat write failed\");\n"
+         "\treturn error;\n}\n"),
+        ("select_nocancel(struct proc *p, struct select_nocancel_args *uap, int32_t *retval)\n{\n"
+         "\tuint64_t timeout = 0;\n",
+         "select_nocancel(struct proc *p, struct select_nocancel_args *uap, int32_t *retval)\n{\n"
+         "\tstatic int pid1_select_seen;\n"
+         "\tint trace_pid1_select = 0;\n"
+         "\tint err;\n"
+         "\tuint64_t timeout = 0;\n\n"
+         "\tif (p != NULL && proc_pid(p) == 1 && !pid1_select_seen) {\n"
+         "\t\tpid1_select_seen = 1;\n"
+         "\t\ttrace_pid1_select = 1;\n"
+         "\t\tsweet_early_mark(248, \"PID 1 first sleep entered\");\n"
+         "\t}\n"),
+        ("\t\tint err;\n\t\tstruct timeval atv;\n",
+         "\t\tstruct timeval atv;\n"),
+        ("\t\tif (err) {\n\t\t\treturn err;\n\t\t}\n\n"
+         "\t\tif (itimerfix(&atv)) {\n\t\t\terr = EINVAL;\n\t\t\treturn err;\n\t\t}\n",
+         "\t\tif (err) {\n"
+         "\t\t\tif (trace_pid1_select) sweet_early_mark(249, \"PID 1 sleep returned early\");\n"
+         "\t\t\treturn err;\n\t\t}\n\n"
+         "\t\tif (itimerfix(&atv)) {\n\t\t\terr = EINVAL;\n"
+         "\t\t\tif (trace_pid1_select) sweet_early_mark(249, \"PID 1 sleep returned early\");\n"
+         "\t\t\treturn err;\n\t\t}\n"),
+        ("\treturn select_internal(p, uap, timeout, retval);\n}\n\nint\npselect(",
+         "\terr = select_internal(p, uap, timeout, retval);\n"
+         "\tif (trace_pid1_select) sweet_early_mark(249, \"PID 1 first sleep returned\");\n"
+         "\treturn err;\n}\n\nint\npselect(")
     ])
 
     patch(tree, "iokit/bsddev/IOKitBSDInit.cpp", [
