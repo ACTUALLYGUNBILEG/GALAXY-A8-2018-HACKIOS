@@ -142,13 +142,15 @@ The v29 diagnostic kernel was built successfully by [GitHub Actions run 47539687
 
 V27 enables the existing no-entitlements AMFI provider for `ARM64_BOARD_CONFIG_A5XELTE` in `tools/apply_jackpotlte_xnu.py`. It preserves code-signature checks and grants no entitlements. The new startup markers are diagnostics; they do not by themselves establish a successful iOS boot.
 
-### A8 eMMC controller preflight
+### A8 eMMC controller and GPT read probe
 
 The SM-A530N bring-up ADT now describes the Exynos 7885 embedded-MMC host at `0x13500000` with a `0x2000`-byte register window. The Samsung A8 device DTS enables `dwmmc0` as a non-removable 8-bit eMMC host; mainline Exynos 7885 DTS independently confirms the controller base, interrupt, and host type. The Samsung vendor DTS also lists a separate command-queue window, but the initial XNU probe deliberately does not touch it.
 
-`jackpotlte_dwmmc_probe()` is compiled into the kernel but stays inactive unless the loader command line includes `emmcprobe=1`. When enabled, it maps the ADT-described controller and reads only `VERID`, `HCON`, `CTRL`, `PWREN`, `CLKENA`, `CTYPE`, and `STATUS`. It does not reset the host, issue card commands, transfer sectors, or write to eMMC. This identifies whether the controller window is readable under XNU; it is not yet an eMMC block driver or persistent root.
+`jackpotlte_dwmmc_probe()` is inactive by default. `emmcprobe=1` maps the ADT-described controller and reads only `VERID`, `HCON`, `CTRL`, `PWREN`, `CLKENA`, `CTYPE`, and `STATUS`.
 
-The current loader payload builder accepts `--cmdline`, so a later diagnostic payload can opt in with `emmcprobe=1` while leaving the default boot path unchanged. Keep this probe separate from the first v27 confirmation boot: v27 AMFI behavior still needs an unambiguous device result.
+`emmcprobe=2` runs that preflight and then attempts read-only `CMD17` reads of GPT LBA 1 and the primary partition-entry sectors. The probe checks the GPT CRCs and reports the selected `SYSTEM` or `USERDATA` partition (`emmcpart=SYSTEM` by default). The host FIFO is reset and controller interrupt/status registers are changed for the PIO transfer; the code sends no eMMC write command and does not register a block device or select eMMC as root. Keep `rd=md0`, so the known diagnostic HFS RAM disk remains the root. The existing `--cmdline` payload builder can add these opt-in arguments without changing the default image.
+
+The v31 source candidate adds this bounded sector/GPT probe but has not been built or run on the phone yet. Do not add an eMMC root path until the exact A530N controller passes this read-only check. The latest verbose photos are not tied to a kernel hash; their stage 107 marker is printed immediately before the non-returning `vm_pageout()` loop and does not by itself show whether PID 1 started. Use the v29 PID 1 markers to diagnose that handoff independently.
 
 Values transcribed from the user's device photos of the diagnostic screen:
 

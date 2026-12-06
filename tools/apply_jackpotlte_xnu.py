@@ -182,14 +182,17 @@ def main():
         "bsd/conf/files": [
             ("bsd/dev/sweet_ufs.c\t\t\tstandard\n",
              "bsd/dev/sweet_ufs.c\t\t\tstandard\n"
-             "bsd/dev/jackpotlte_dwmmc.c\t\tstandard\n", 1),
+             "bsd/dev/jackpotlte_dwmmc.c\t\tstandard\n"
+             "bsd/dev/jackpotlte_emmc.c\t\tstandard\n", 1),
         ],
         "bsd/kern/bsd_init.c": [
             ("static void\nsetconf(void)\n",
-             "extern int jackpotlte_dwmmc_probe(void);\n\n"
+             "extern int jackpotlte_dwmmc_probe(void);\n"
+             "extern void jackpotlte_emmc_probe(void);\n\n"
              "static void\nsetconf(void)\n", 1),
             ("\terr = IOFindBSDRoot(rootdevice, sizeof(rootdevice), &rootdev, &flags);\n",
              "\t(void)jackpotlte_dwmmc_probe();\n"
+             "\tjackpotlte_emmc_probe();\n"
              "\terr = IOFindBSDRoot(rootdevice, sizeof(rootdevice), &rootdev, &flags);\n", 1),
         ],
         "bsd/conf/Makefile.template": [
@@ -317,7 +320,7 @@ jackpotlte_dwmmc_probe(void)
 \tuint32_t verid, hcon, ctrl, pwren, clkena, ctype, status;
 
 \tif (!PE_parse_boot_argn("emmcprobe", &requested, sizeof(requested)) ||
-\t    requested != 1) {
+\t    (requested != 1 && requested != 2)) {
 \t\treturn 0;
 \t}
 
@@ -370,6 +373,18 @@ jackpotlte_dwmmc_probe(void)
     else:
         probe_path.write_text(probe_source)
         print(f"created {probe_path.relative_to(tree)}")
+
+    emmc_path = tree / "bsd/dev/jackpotlte_emmc.c"
+    emmc_source_path = Path(__file__).resolve().with_name("jackpotlte_emmc.c")
+    if not emmc_source_path.is_file():
+        raise SystemExit(f"missing A8 eMMC source: {emmc_source_path}")
+    emmc_source = emmc_source_path.read_text()
+    if emmc_path.exists():
+        if emmc_path.read_text() != emmc_source:
+            raise SystemExit(f"{emmc_path}: refusing to replace different source")
+    else:
+        emmc_path.write_text(emmc_source)
+        print(f"created {emmc_path.relative_to(tree)}")
     print("jackpotlte XNU source overrides applied; kernel not built")
 
 

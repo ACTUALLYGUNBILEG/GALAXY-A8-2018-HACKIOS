@@ -1,0 +1,321 @@
+/*
+ * Exynos7885 DesignWare eMMC read-only bring-up.
+ *
+ * The Samsung bootloader has already selected the eMMC user area and set up
+ * its clocks and pads. Do not reset that state or send any write command.
+ * Only GPT sectors for SYSTEM or USERDATA are read for this diagnostic.
+ * The host register map and FIFO width rules follow the working downstream
+ * dw_mmc / dw_mmc-exynos driver for the SM-A510F.
+ */
+#if defined(ARM64_BOARD_CONFIG_A5XELTE)
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/errno.h>
+#include <pexpert/pexpert.h>
+#include <pexpert/device_tree.h>
+#include <libkern/libkern.h>
+
+extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+
+#define EMMC_CTRL       0x000u
+#define EMMC_PWREN      0x004u
+#define EMMC_CLKENA     0x010u
+#define EMMC_TMOUT      0x014u
+#define EMMC_BLKSIZ     0x01cu
+#define EMMC_BYTCNT     0x020u
+#define EMMC_INTMASK    0x024u
+#define EMMC_CMDARG     0x028u
+#define EMMC_CMD        0x02cu
+#define EMMC_RINTSTS    0x044u
+#define EMMC_STATUS     0x048u
+#define EMMC_TCBCNT     0x05cu
+#define EMMC_TBBCNT     0x060u
+#define EMMC_VERID      0x06cu
+#define EMMC_HCON       0x070u
+#define EMMC_CLKSEL     0x0a8u /* Exynos7885 64-bit IDMAC register map */
+
+#define CTRL_INT_ENABLE (1u << 4)
+#define CTRL_DMA_ENABLE (1u << 5)
+#define CTRL_USE_IDMAC  (1u << 25)
+#define CTRL_FIFO_RESET (1u << 1)
+#define CMD_START       (1u << 31)
+#define CMD_HOLD        (1u << 29)
+#define CMD_WAIT_DATA   (1u << 13)
+#define CMD_DATA        (1u << 9)
+#define CMD_RESP_CRC    (1u << 8)
+#define CMD_RESP       (1u << 6)
+#define INT_DATA_OVER   (1u << 3)
+#define INT_CMD_DONE    (1u << 2)
+#define INT_RXDR        (1u << 5)
+#define INT_ERRORS      ((1u << 12) | (1u << 11) | (1u << 10) | (1u << 9) | \
+                         (1u << 8) | (1u << 7) | (1u << 6) | (1u << 1))
+
+static vm_offset_t emmc_regs;
+static uint64_t emmc_first_lba, emmc_nsectors;
+static char emmc_partition_name[16] = "SYSTEM";
+
+static inline uint32_t
+emmc_rd(uint32_t off)
+{
+	return *(volatile uint32_t *)(emmc_regs + off);
+}
+
+static inline void
+emmc_wr(uint32_t off, uint32_t value)
+{
+	*(volatile uint32_t *)(emmc_regs + off) = value;
+}
+
+static int
+emmc_read_sector(uint32_t lba, uint8_t *sector)
+{
+	uint8_t data[512] = { 0 };
+	uint32_t hcon = emmc_rd(EMMC_HCON);
+	uint32_t width = (hcon >> 7) & 7u;
+	uint32_t ver = emmc_rd(EMMC_VERID) & 0xffffu;
+	uint32_t data_off = ver < 0x240au ? 0x100u : 0x200u;
+	uint32_t unit, words, read_words = 0;
+	uint32_t ctrl = emmc_rd(EMMC_CTRL);
+	uint32_t ints = emmc_rd(EMMC_INTMASK);
+	int error = 0;
+
+	if (width > 2 || ver == 0 || ver == 0xffff ||
+	    !(emmc_rd(EMMC_PWREN) & 1u) || !(emmc_rd(EMMC_CLKENA) & 1u)) {
+		printf("A8 eMMC: host unavailable (ver=%x hcon=%x clk=%x)\n",
+		    ver, hcon, emmc_rd(EMMC_CLKENA));
+		return ENXIO;
+	}
+	unit = 2u << width;
+	words = 512u / unit;
+	if (emmc_rd(EMMC_STATUS) & (1u << 9)) {
+		printf("A8 eMMC: data path busy; skipping probe\n");
+		return EBUSY;
+	}
+
+	/* Polled PIO, preserving the bootloader's clock, pads and bus timing. */
+	emmc_wr(EMMC_INTMASK, 0);
+	emmc_wr(EMMC_CTRL, (ctrl & ~(CTRL_INT_ENABLE | CTRL_DMA_ENABLE |
+	    CTRL_USE_IDMAC)) | CTRL_FIFO_RESET);
+	for (unsigned i = 0; i < 1000000; i++) {
+		if (!(emmc_rd(EMMC_CTRL) & CTRL_FIFO_RESET)) {
+			break;
+		}
+		if (i == 999999) {
+			error = ETIMEDOUT;
+			goto out;
+		}
+	}
+	/* Known-good Linux attempt23 encoding: counter [31:11], extension [10:8]. */
+	emmc_wr(EMMC_TMOUT, 0x573177ffu);
+	emmc_wr(EMMC_BLKSIZ, 512);
+	emmc_wr(EMMC_BYTCNT, 512);
+	emmc_wr(EMMC_RINTSTS, 0xffffffffu);
+	emmc_wr(EMMC_CMDARG, lba); /* high-capacity eMMC sector address */
+	uint32_t command = CMD_START | CMD_WAIT_DATA | CMD_DATA |
+	    CMD_RESP_CRC | CMD_RESP | 17u;
+	if ((emmc_rd(EMMC_CLKSEL) >> 16) & 7u) {
+		command |= CMD_HOLD;
+	}
+	emmc_wr(EMMC_CMD, command);
+	for (unsigned i = 0; i < 4000000; i++) {
+		uint32_t pending = emmc_rd(EMMC_RINTSTS);
+		if (pending & INT_ERRORS) {
+			printf("A8 eMMC: CMD17 error rint=%x status=%x words=%u/%u first=%02x tcbc=%u tbbc=%u\n",
+			    pending, emmc_rd(EMMC_STATUS), read_words, words, data[0],
+			    emmc_rd(EMMC_TCBCNT), emmc_rd(EMMC_TBBCNT));
+			error = EIO;
+			goto out;
+		}
+		uint32_t fifo = (emmc_rd(EMMC_STATUS) >> 17) & 0x1fffu;
+		while (fifo && read_words < words) {
+			if (unit == 8) {
+				/* Exynos7885 requires paired 32-bit SFR accesses for a 64-bit FIFO unit. */
+				uint32_t lo = emmc_rd(data_off);
+				uint32_t hi = emmc_rd(data_off + 4);
+				uint64_t value = (uint64_t)lo | ((uint64_t)hi << 32);
+				memcpy(data + read_words * unit, &value, sizeof(value));
+			} else if (unit == 4) {
+				uint32_t value = emmc_rd(data_off);
+				memcpy(data + read_words * unit, &value, sizeof(value));
+			} else {
+				uint16_t value = *(volatile uint16_t *)(emmc_regs + data_off);
+				memcpy(data + read_words * unit, &value, sizeof(value));
+			}
+			read_words++;
+			fifo--;
+		}
+		/* The downstream PIO handler acknowledges RXDR after each FIFO drain. */
+		if (pending & INT_RXDR) {
+			emmc_wr(EMMC_RINTSTS, INT_RXDR);
+		}
+		if (read_words == words &&
+		    (pending & INT_DATA_OVER) && (pending & INT_CMD_DONE)) {
+			break;
+		}
+		if (i == 3999999) {
+			printf("A8 eMMC: CMD17 timeout rint=%x words=%u/%u first=%02x tcbc=%u tbbc=%u\n",
+			    pending, read_words, words, data[0],
+			    emmc_rd(EMMC_TCBCNT), emmc_rd(EMMC_TBBCNT));
+			error = ETIMEDOUT;
+			goto out;
+		}
+	}
+	memcpy(sector, data, 512);
+out:
+	emmc_wr(EMMC_RINTSTS, 0xffffffffu);
+	emmc_wr(EMMC_INTMASK, ints);
+	/* Keep DMA disabled: this probe does not own the bootloader's descriptors. */
+	return error;
+}
+
+static uint32_t
+emmc_le32(const uint8_t *p)
+{
+	return (uint32_t)p[0] | (uint32_t)p[1] << 8 |
+	    (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static uint64_t
+emmc_le64(const uint8_t *p)
+{
+	return emmc_le32(p) | (uint64_t)emmc_le32(p + 4) << 32;
+}
+
+static uint32_t
+emmc_crc32(uint32_t crc, const uint8_t *data, size_t len)
+{
+	for (size_t i = 0; i < len; i++) {
+		crc ^= data[i];
+		for (unsigned bit = 0; bit < 8; bit++) {
+			crc = (crc >> 1) ^ (0xedb88320u & -(crc & 1u));
+		}
+	}
+	return crc;
+}
+
+static int
+emmc_scan_gpt(void)
+{
+	uint8_t hdr[512], entry[512];
+	(void)PE_parse_boot_argn("emmcpart", emmc_partition_name,
+	    sizeof(emmc_partition_name));
+	emmc_partition_name[sizeof(emmc_partition_name) - 1] = '\0';
+	if (strcmp(emmc_partition_name, "SYSTEM") &&
+	    strcmp(emmc_partition_name, "USERDATA")) {
+		printf("A8 eMMC: emmcpart must be SYSTEM or USERDATA\n");
+		return EINVAL;
+	}
+	emmc_first_lba = 0;
+	emmc_nsectors = 0;
+	int error = emmc_read_sector(1, hdr);
+	if (error) {
+		return error;
+	}
+	uint32_t header_size = emmc_le32(hdr + 12);
+	if (memcmp(hdr, "EFI PART", 8) ||
+	    (header_size != 92 && header_size != 512) ||
+	    emmc_le64(hdr + 24) != 1) {
+		printf("A8 eMMC: invalid GPT header\n");
+		return ENXIO;
+	}
+	uint32_t expected_header_crc = emmc_le32(hdr + 16);
+	memset(hdr + 16, 0, 4);
+	if ((emmc_crc32(~0u, hdr, header_size) ^ ~0u) != expected_header_crc) {
+		printf("A8 eMMC: GPT header CRC mismatch\n");
+		return EIO;
+	}
+	uint64_t first_usable = emmc_le64(hdr + 40);
+	uint64_t last_usable = emmc_le64(hdr + 48);
+	uint64_t entry_lba = emmc_le64(hdr + 72);
+	uint32_t nentries = emmc_le32(hdr + 80);
+	uint32_t entry_size = emmc_le32(hdr + 84);
+	if (entry_lba < 2 || entry_lba > 1024 || nentries == 0 ||
+	    nentries > 128 || (nentries & 3u) || entry_size != 128 ||
+	    first_usable > last_usable || last_usable > UINT32_MAX) {
+		printf("A8 eMMC: unsupported GPT layout\n");
+		return ENXIO;
+	}
+	uint32_t crc = ~0u;
+	for (uint32_t s = 0; s < nentries / 4; s++) {
+		error = emmc_read_sector((uint32_t)entry_lba + s, entry);
+		if (error) {
+			return error;
+		}
+		crc = emmc_crc32(crc, entry, 512);
+		for (uint32_t j = 0; j < 4; j++) {
+			const uint8_t *p = entry + j * 128;
+			bool match = true;
+			for (unsigned k = 0; k <= strlen(emmc_partition_name); k++) {
+				if (p[56 + k * 2] != (uint8_t)emmc_partition_name[k] ||
+				    p[57 + k * 2] != 0) {
+					match = false;
+					break;
+				}
+			}
+			if (match) {
+				uint64_t first = emmc_le64(p + 32);
+				uint64_t last = emmc_le64(p + 40);
+				if (first < first_usable || last > last_usable || first > last) {
+					return EINVAL;
+				}
+				emmc_first_lba = first;
+				emmc_nsectors = last - first + 1;
+			}
+		}
+	}
+	if ((crc ^ ~0u) != emmc_le32(hdr + 88)) {
+		printf("A8 eMMC: GPT entries CRC mismatch\n");
+		return EIO;
+	}
+	if (!emmc_nsectors) {
+		printf("A8 eMMC: %s partition not found\n", emmc_partition_name);
+		return ENXIO;
+	}
+	printf("A8 eMMC: GPT %s first=%llu sectors=%llu read-only\n",
+	    emmc_partition_name, emmc_first_lba, emmc_nsectors);
+	return 0;
+}
+
+static int
+emmc_map_host(void)
+{
+	DTEntry node;
+	uintptr_t const *reg = NULL;
+	unsigned int size = 0;
+	if (emmc_regs) {
+		return 0;
+	}
+	if (SecureDTLookupEntry(NULL, "/jackpotlte-emmc", &node) != kSuccess ||
+	    SecureDTGetProperty(node, "reg", (void const **)&reg, &size) != kSuccess ||
+	    size < 2 * sizeof(uintptr_t) || reg[0] != 0x13500000u || reg[1] < 0x2000u) {
+		printf("A8 eMMC: missing or unexpected ADT register window\n");
+		return ENXIO;
+	}
+	emmc_regs = ml_io_map(reg[0], reg[1]);
+	if (!emmc_regs) {
+		printf("A8 eMMC: MMIO map failed\n");
+		return ENOMEM;
+	}
+	printf("A8 eMMC: host ctrl=%x status=%x clk=%x hcon=%x\n",
+	    emmc_rd(EMMC_CTRL), emmc_rd(EMMC_STATUS),
+	    emmc_rd(EMMC_CLKENA), emmc_rd(EMMC_HCON));
+	return 0;
+}
+
+void
+jackpotlte_emmc_probe(void)
+{
+	uint32_t requested = 0;
+	if (!PE_parse_boot_argn("emmcprobe", &requested, sizeof(requested)) ||
+	    requested != 2) {
+		return;
+	}
+	if (!emmc_map_host()) {
+		int error = emmc_scan_gpt();
+		if (error) {
+			printf("A8 eMMC: read-only GPT scan failed (%d)\n", error);
+		}
+	}
+}
+
+#endif /* ARM64_BOARD_CONFIG_A5XELTE */
