@@ -345,6 +345,8 @@ sweet_early_map_final(void)
     ])
 
     patch(tree, "bsd/kern/bsd_init.c", [
+        ("#include <sys/filedesc.h>\n",
+         "#include <sys/filedesc.h>\n#include <sys/errno.h>\n"),
         ("#include <kern/startup.h>\n", "#include <kern/startup.h>\n#include <arm64/sweet_early.h>\n"),
         ("\tthrottle_init();\n", "\tsweet_early_mark(108, \"throttle_init entered\");\n\tthrottle_init();\n\tsweet_early_mark(109, \"throttle_init returned\");\n"),
         ("\tprintf(copyright);\n", "\tsweet_early_mark(110, \"copyright print entered\");\n\tprintf(copyright);\n\tsweet_early_mark(111, \"copyright print returned\");\n"),
@@ -393,7 +395,18 @@ sweet_early_map_final(void)
         ("\tIOSecureBSDRoot(rootdevice);\n", "\tsweet_early_mark(190, \"IOSecureBSDRoot entered\");\n\tIOSecureBSDRoot(rootdevice);\n\tsweet_early_mark(191, \"IOSecureBSDRoot returned\");\n"),
         ("\tif (VFS_ROOT(mountlist.tqh_first, &init_rootvnode, vfs_context_kernel())) {\n", "\tsweet_early_mark(192, \"VFS_ROOT entered\");\n\tif (VFS_ROOT(mountlist.tqh_first, &init_rootvnode, vfs_context_kernel())) {\n"),
         ("\tinit_rootvnode = NULLVP;  /* use rootvnode after this point */\n", "\tinit_rootvnode = NULLVP;  /* use rootvnode after this point */\n\tsweet_early_mark(193, \"root vnode setup returned\");\n"),
-        ("#if DEVFS\n\t{\n\t\tchar mounthere[] = \"/dev\";", "\tsweet_early_mark(194, \"devfs mount entered\");\n#if DEVFS\n\t{\n\t\tchar mounthere[] = \"/dev\";"),
+        ("#if DEVFS\n\t{\n\t\tchar mounthere[] = \"/dev\";", "\tsweet_early_mark(194, \"devfs mount entered\");\n#if DEVFS\n\t{\n\t\tint devfs_error;\n\t\tchar mounthere[] = \"/dev\";"),
+        ("\t\tdevfs_kernel_mount(mounthere);\n",
+         "\t\tdevfs_error = devfs_kernel_mount(mounthere);\n"
+         "\t\tif (devfs_error == 0) {\n"
+         "\t\t\tsweet_early_mark(254, \"devfs mount succeeded\");\n"
+         "\t\t} else if (devfs_error == ENOENT) {\n"
+         "\t\t\tsweet_early_mark(255, \"devfs mount failed ENOENT\");\n"
+         "\t\t} else if (devfs_error == ENOTDIR) {\n"
+         "\t\t\tsweet_early_mark(256, \"devfs mount failed ENOTDIR\");\n"
+         "\t\t} else {\n"
+         "\t\t\tsweet_early_mark(257, \"devfs mount failed other error\");\n"
+         "\t\t}\n"),
         ("\t}\n#endif /* DEVFS */\n\n#if CONFIG_BASESYSTEMROOT", "\t}\n#endif /* DEVFS */\n\tsweet_early_mark(195, \"devfs mount returned\");\n\n#if CONFIG_BASESYSTEMROOT"),
         ("\tsiginit(kernproc);\n", "\tsweet_early_mark(196, \"siginit entered\");\n\tsiginit(kernproc);\n\tsweet_early_mark(197, \"siginit returned\");\n"),
         ("\tbsd_utaskbootstrap();\n", "\tsweet_early_mark(198, \"bsd_utaskbootstrap entered\");\n\tbsd_utaskbootstrap();\n\tsweet_early_mark(199, \"bsd_utaskbootstrap returned\");\n"),

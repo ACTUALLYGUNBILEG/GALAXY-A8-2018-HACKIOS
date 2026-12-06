@@ -21,7 +21,7 @@ source_dir="$work_dir/source"
 mount_dir="$work_dir/mount"
 image="$work_dir/root.dmg"
 raw_image="$out_dir/jackpotlte-root.cdr"
-mkdir -p "$source_dir/sbin"
+mkdir -p "$source_dir/sbin" "$source_dir/dev"
 mkdir -p "$mount_dir"
 
 sed -e 's/SWEET userspace/A530N XNU/' \
@@ -39,6 +39,7 @@ hdiutil create -size 8m -fs HFS+ -volname A8XNUROOT \
 
 hdiutil attach -nobrowse -readonly -mountpoint "$mount_dir" "$image"
 test -x "$mount_dir/sbin/launchd"
+test -d "$mount_dir/dev"
 cmp "$source_dir/sbin/launchd" "$mount_dir/sbin/launchd"
 hdiutil detach "$mount_dir"
 

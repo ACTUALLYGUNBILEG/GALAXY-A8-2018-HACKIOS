@@ -161,7 +161,7 @@ Source review of the exact XNU 8796.141.3 tree narrows that handoff: `bsdinit_ta
 
 GitHub Actions [run 47635466532](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/47635466532) built v32 successfully from commit `c56f0833ecfa8458e441d81864b7623e5bbbefec`. The CI kernel SHA-256 is `3c1d50b8e7886cb4356581efcbc0b4715a6eabda05e2b5cbf086c00813dea96e`. The local TWRP package is `outputs/jackpotlte-xnu-v32-ast-gate-final-twrp.zip` (6,361,609 bytes; SHA-256 `69232b202c7301f51a2e984119fc13bb5576f5a5281cdb51bc7c363f441147fd`). Its BOOT image is `outputs/jackpotlte-xnu-v32-ast-gate-final.img` (25,634,832 bytes; SHA-256 `ed670c1f27a981b4dbbcd60788ac3a914af115ee41c7f4c14cc4f360a6b80113`), below the 32 MiB BOOT partition limit. Static package checks confirmed the v32 markers, ZIP integrity, preserved Samsung loader and Exynos 7885 DTBH, exact payload inclusion, and BOOT-only installer/readback hash check. The command line is `debug=0x14 cpus=1 keepsyms=1 rd=md0`; the optional eMMC probe is disabled to isolate the PID 1 handoff, and the HFS+ diagnostic RAM disk remains root. The user reports stage 243 from a boot but did not confirm the installed image readback hash; the diagnostic heartbeat remains absent.
 
-GitHub Actions [run 46](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/47639680156) built v33 successfully from commit `5db6c9a9ffba54c100ee13de1f03d26211f13d13`. Its CI XNU kernel SHA-256 is `c194a8017996661f8ab140ff1939c0a85921ca74a7733ce465cc2d9e1f6fcf6b`; the raw SWEETXNU payload with HFS+ diagnostic root is 24,709,200 bytes (SHA-256 `0e1c8e6f6091698d3f6340b028676961febba1ebb5755a9c48da6c0e27844e55`). The local TWRP package is `outputs/jackpotlte-xnu-v33-pid1-console-twrp.zip` (6,361,539 bytes; SHA-256 `b945108d3352d0b52089cd1e94b66086868566907440d53a21046ee8a1751d1b`). Its BOOT image is `outputs/jackpotlte-xnu-v33-pid1-console.img` (25,634,832 bytes; SHA-256 `78b796b9f0c3fa33db24e69d83d54c8276a79d85cf54af61b2f406adea52d963`), below the 32 MiB BOOT partition limit. Static checks confirmed ZIP integrity, exact inclusion of the BOOT image, the expected SM-A530N board and five Exynos 7885 DTBH entries, and a BOOT-only installer with readback hash verification. The payload contains the new PID 1 console-open and sleep markers. V33 is a diagnostic image, not iOS 16 userland; it has not yet been installed or verified on-device. After installing, check the BOOT readback hash in TWRP, then capture the first messages after stage 243, especially stages 244–251.
+GitHub Actions [run 46](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/47639680156) built v33 successfully from commit `5db6c9a9ffba54c100ee13de1f03d26211f13d13`. Its CI XNU kernel SHA-256 is `c194a8017996661f8ab140ff1939c0a85921ca74a7733ce465cc2d9e1f6fcf6b`; the raw SWEETXNU payload with HFS+ diagnostic root is 24,709,200 bytes (SHA-256 `0e1c8e6f6091698d3f6340b028676961febba1ebb5755a9c48da6c0e27844e55`). The local TWRP package is `outputs/jackpotlte-xnu-v33-pid1-console-twrp.zip` (6,361,539 bytes; SHA-256 `b945108d3352d0b52089cd1e94b66086868566907440d53a21046ee8a1751d1b`). Its BOOT image is `outputs/jackpotlte-xnu-v33-pid1-console.img` (25,634,832 bytes; SHA-256 `78b796b9f0c3fa33db24e69d83d54c8276a79d85cf54af61b2f406adea52d963`), below the 32 MiB BOOT partition limit. Static checks confirmed ZIP integrity, exact inclusion of the BOOT image, the expected SM-A530N board and five Exynos 7885 DTBH entries, and a BOOT-only installer with readback hash verification. New device photos show the matching PID 1 console-open markers at stages 244–245, with the open failing. The photos do not include a BOOT readback hash, so the installed image identity remains unconfirmed. V33 is a diagnostic image, not iOS 16 userland.
 
 Values transcribed from the user's device photos of the diagnostic screen:
 
@@ -211,3 +211,17 @@ addressable by this XNU configuration; verify address-width handling and add an
 early read/write memory test before general allocation. The probe does not
 initialize GIC interrupts, program a timer interrupt, test secondary CPUs, read
 storage, enter XNU, or implement an automatic reboot to recovery.
+
+### PID 1 console-open failure
+
+The latest photos show stages 244–245: PID 1 enters its /dev/console open,
+and the open fails. XNU 8796.141.3 calls devfs_kernel_mount("/dev") during
+BSD startup, and devfs creates its console node during initialization. The
+CI HFS+ diagnostic-root builder previously created only /sbin, leaving out
+the /dev mountpoint; this is the leading cause of the failed open. The next
+build creates /dev in the root image and records whether the devfs mount
+succeeds, fails with ENOENT or ENOTDIR, or returns another error (stages
+254–257). It retains the PID 1 open/write/sleep markers (244–251), so the next
+boot will show whether the fix reaches the greeting and heartbeat. The BOOT
+readback hash for the photographed build is unconfirmed. This remains an XNU
+bring-up diagnostic, not a working iOS 16 installation.
