@@ -66,14 +66,14 @@ The candidates preserve the v4 loader and its validated A530N DTBH, remove the S
 ### 4. Add CPU and basic I/O support
 
 - Bring up secondary Cortex-A53 and Cortex-A73 cores through the boot firmware's PSCI path, validating cluster power and coherency separately.
-- Probe storage and partition mapping from device evidence; choose a read-only diagnostic root before considering a writable filesystem. Linux's [Galaxy A8 eMMC bring-up patch set](https://lkml.rescloud.iu.edu/2206.0/01202.html) reports reliable reads and writes and a postmarketOS boot, while adding Exynos7885 FSYS/TREX clocks and the board's eMMC device-tree setup. It notes that Samsung's runtime pin-drive setup mattered and lv3 worked best on jackpotlte. Use this as hardware evidence, not proof of the XNU path. The latest device-confirmed image has no tested eMMC block provider. The working tree contains an unbuilt read-only provider draft; review its host initialization and block APIs before relying on it.
+- Probe storage and partition mapping from device evidence; choose a read-only diagnostic root before considering a writable filesystem. Linux's [Galaxy A8 eMMC bring-up patch set](https://lkml.rescloud.iu.edu/2206.0/01202.html) reports reliable reads and writes and a postmarketOS boot, while adding Exynos7885 FSYS/TREX clocks and the board's eMMC device-tree setup. It notes that Samsung's runtime pin-drive setup mattered and lv3 worked best on jackpotlte. Use this as hardware evidence, not proof of the XNU path. Run #61 compiled a read-only eMMC provider, but it has not been device-tested. Local v36 only probes GPT while keeping the diagnostic RAM disk as root.
 - Identify the panel controller, display engine, touch controller, regulators, and GPIOs from the exact A530N device tree and kernel sources.
 - Present a basic framebuffer and input events before attempting iOS userland.
 
 ### 5. Reach an iOS diagnostic shell, then GUI
 
 - Diagnostic PID 1 console output and heartbeat are now visible (latest photo: stages 243–251). Use the Galaxy S8 project's iPhone X 20H392 workflow as the root-image starting point: extract `OS.dmg`, `SystemOS.dmg`, `AppOS.dmg`, and `DeviceTree.d22ap.im4p` from user-supplied firmware, then build a 16 GiB case-sensitive HFS+ root image. That reference port reports the same 20H392 userland reaching the lock screen from HFS+; this validates the compatibility-root strategy, not the A8 image or its boot path. The A8 staging image has not been mounted on the phone.
-- The last confirmed device candidate uses an HFS+ diagnostic RAM disk as root. V35 is a local, untested GPT-probe package. The working tree now contains a draft read-only block-device/root-selection extension in `tools/jackpotlte_emmc.c` and `tools/apply_jackpotlte_xnu.py`; it has not been compiled, packaged, or tested on the phone. Confirm v35's GPT output first, then review and build the provider before any eMMC-root trial.
+- The latest photo confirms the older v34 diagnostic PID 1 heartbeat, but no readback hash identifies the installed BOOT. V35 is an uninstalled earlier GPT-probe package. The read-only block-device/root-selection source in `tools/jackpotlte_emmc.c` and `tools/apply_jackpotlte_xnu.py` compiled in run #61. Local v36 packages that kernel for a GPT-only probe while keeping `rd=md0`; it has not been installed. First confirm v36 BOOT readback and probe output. The block provider is only registered through opt-in eMMC-root selection, so design a non-root read test before considering root selection.
 - Use user-supplied Apple firmware; do not check IPSW contents, extracted system images, or proprietary binaries into the repository.
 - Start with launchd and diagnostics. Add display services, backboardd, and SpringBoard incrementally, recording logs and known failures.
 - Track security stubs, unavailable services, and nonfunctional hardware plainly. A booting UI is not evidence of a secure or daily-usable phone.
@@ -281,7 +281,9 @@ kernel. Commit `a4cd861` expanded into a new child directory. Run
 [60](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48974741087)
 confirmed package expansion, but the expected `.kdk` directory name was not in
 the expanded tree. KDK staging and XNU compilation did not run; its artifact
-contains no kernel. Commit `a1b11c2` changed discovery to find `System.kext` inside the expanded KDK package and derive the bundle root. Run #61 confirmed KDK setup, `Build XNU 8796`, kernel artifact collection, and upload for commit `a1b11c26a69a049767a2fc3c4e56fa55789c2752`. GitHub reports artifact `jackpotlte-xnu-kernel` at 73,699,431 bytes with archive digest `sha256:c9452895dda9b1583f287ffbcd8d07ce4726fb0d4fbe4f5146d9ed5a48090c14`; it expires 2026-12-19. This is the artifact archive digest, not the extracted kernel hash. The job-log download endpoint returned a transport error in this session, so the kernel's own SHA-256 and binary contents remain uninspected. This confirms compilation in the configured clean CI workflow; it does not establish a packaged BOOT image or device behavior.
+contains no kernel. Commit `a1b11c2` changed discovery to find `System.kext` inside the expanded KDK package and derive the bundle root. Run #61 confirmed KDK setup, `Build XNU 8796`, kernel artifact collection, and upload for commit `a1b11c26a69a049767a2fc3c4e56fa55789c2752`. GitHub reports artifact `jackpotlte-xnu-kernel` at 73,699,431 bytes with archive digest `sha256:c9452895dda9b1583f287ffbcd8d07ce4726fb0d4fbe4f5146d9ed5a48090c14`; it expires 2026-12-19. The extracted `kernel.development.a5xelte` is 16,332,784 bytes, SHA-256 `8e98bb32cccfcc9f093972b508358d5f6928e8cc0192840491e0fa95d68364a5`, matching the artifact's `SHA256SUMS`. Mach-O inspection identifies a 64-bit ARM executable (`cputype 0x0100000c`, 26 load commands). Its strings/symbols include the A8 CMD17 GPT probe, read-only `/dev/emmcroot0` provider/root hooks, and XNU's `/sbin/launchd` load path; those markers prove only that code was compiled. The artifact also contains `jackpotlte-root.cdr` (8,388,608 bytes) and `build.log` (111,806,683 bytes). The build log ends with `done building xnu` and `build.sh exit status: 0`, with non-fatal compiler/tool warnings. Run #61 confirms a clean CI compile, not a tested package or device behavior.
+
+PR run [#62](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48977790845) later completed successfully for documentation-only commit `31625198109c5787eb95d8cdbcaffe6f6ee7b43b`; the source files match run #61. It uploaded a second artifact (73,797,073 bytes; archive digest `sha256:b30b62f2b25b2e086775ac4fa1a3b8782c307b14d271a914a334cb7cc0dbf802`, expires 2026-12-19). The v36 package below uses the already-inspected run #61 artifact.
 
 ### v35: read-only USERDATA GPT probe
 
@@ -299,10 +301,40 @@ does not send an eMMC write command, expose a block device, select eMMC as
 root, or modify USERDATA. The TWRP ZIP writes BOOT only and checks the BOOT
 readback hash. The v35 artifact has not been installed or device-tested.
 
-Next device check: install the ZIP in TWRP without wiping partitions, confirm
-the BOOT readback SHA-256 above, reboot, and capture the `A8 eMMC:` lines and
-PID 1 heartbeat. This will connect the observed boot to an exact image and
-check whether the A8 controller can read the eMMC GPT.
+This earlier package has not been installed or device-tested. The newer v36
+candidate below uses the successfully built run #61 kernel and supersedes v35
+for the next hardware check.
+
+### v36: run #61 kernel, read-only USERDATA GPT probe
+
+The local ignored candidate is `outputs/jackpotlte-xnu-v36-ci61-emmc-probe-twrp.zip`
+(6,361,997 bytes; SHA-256
+`79fb71e8fb4c4afafccf712f3ea58407e6cdfde134e911ec0539b0113b172ef2`). It
+contains BOOT image `outputs/jackpotlte-xnu-v36-ci61-emmc-probe.img` (25,634,832
+bytes; SHA-256
+`212db787038c1124dffc8dc84c63dac43ec45aec4be1c08de057d38704db01f2`), below
+the 32 MiB partition limit. The package embeds this same BOOT hash and its TWRP
+installer checks the written image size and readback SHA-256. The installer
+targets BOOT (`/dev/block/mmcblk0p12` or a by-name BOOT path); it does not write
+USERDATA.
+
+The image uses the run #61 ARM64 XNU kernel and 8 MiB diagnostic root disk,
+the v28 eMMC ADT, and the v34 Samsung loader/header/DTBH. The command line is
+`debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=2 emmcpart=USERDATA`. This
+leaves the diagnostic RAM disk as root. Probe mode 2 uses CMD17 reads for the
+GPT header and entries, checks CRCs, and prints the selected partition's LBA
+and sector count. It does not issue an eMMC write command, expose/select the
+eMMC root device, mount USERDATA, or modify it. Payload SHA-256 is
+`ad60b12e27f28b28c77439e813e80b7923356e208cc677003dcf60aed0522ab5`; diagnostic
+root disk SHA-256 is
+`236b99aea5c3c63cf20058d66cb085b924b9c1f0aeea7da29bfb8d7d44533a4d`.
+
+This candidate was built locally from the run #61 artifact and validated by
+the repository's image/ZIP builders. It has not been installed or device-tested.
+The next useful result is the full `A8 eMMC:` log plus the v36 BOOT readback
+hash; the v34 photo cannot be attributed to v36. Do not set `rd=emmcroot0` as
+the provider is only registered through opt-in root selection, and an eMMC-root
+trial is not yet a safe independent block-I/O test.
 
 ### iOS 20H392 root-image preparation
 
@@ -373,15 +405,15 @@ and [signed-system-volume security](https://support.apple.com/guide/security/sig
 the [Galaxy S8 root builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),
 and its [A5XELTE bring-up record](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/A5XELTE_PROGRESS.md).
 
-This is a locally prepared candidate, not a bootable USERDATA image. The last
-device-confirmed kernel has no A8 BSD block-device provider. The working tree
-contains a read-only `/dev/emmcroot0` provider and opt-in `rd=emmcroot0`
-selection draft, but it has not been built or device-tested. The v35 probe
-reads GPT sectors only, keeps `rd=md0`, and has not been confirmed on the
-phone. No USERDATA partition has been written. Review and build the provider,
-then validate root reads before considering an iOS root mount. Any later write
-of the iOS root image to USERDATA would erase its current contents and needs
-an explicit go-ahead after the final image and restore plan are ready. See the [official ranged extraction
+This is a locally prepared candidate, not a bootable USERDATA image. The run
+#61 kernel contains a read-only `/dev/emmcroot0` provider and opt-in
+`rd=emmcroot0` selection, but the provider has not been device-tested. The v36
+candidate currently probes GPT only, keeps `rd=md0`, and has not been confirmed
+on the phone. The next step is to confirm BOOT readback and GPT logs, then
+design a read-only block-I/O check that leaves the diagnostic RAM disk as root.
+No USERDATA partition has been written. Any later write of the iOS root image to
+USERDATA would erase its current contents and requires an explicit go-ahead
+after the final image and restore plan are ready. See the [official ranged extraction
 guide](https://github.com/blacktop/ipsw/blob/master/www/docs/guides/extract.md),
 the [Galaxy S8 root-image builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),
 and [Apple's HFS verification source](https://github.com/apple-oss-distributions/hfs/blob/main/lib_fsck_hfs/dfalib/SVerify2.c).
