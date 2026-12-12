@@ -51,7 +51,11 @@ and helper configuration, then failed before XNU compilation: Apple's macOS
 artifact contains no kernel. The workflow now expands the KDK package payload
 and stages the expected `.kdk` bundle directly, with a `System.kext` check.
 That workaround is unverified until a clean CI run completes the KDK setup and
-compiles XNU. None of runs 51–56 compiled the current source draft. The
+compiles XNU. Run
+[57](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48972598205)
+failed before creating a job because the new workflow YAML had under-indented
+multiline text; the indentation is corrected in the latest source. No KDK step
+ran in that attempt. None of runs 51–57 compiled the current source draft. The
 `.gitignore` excludes the local BOOT readback, probe images, and generated ADT;
 do not add those device images to a public source repository. Download the
 artifact while signed in to GitHub and inspect its format and SHA-256 before

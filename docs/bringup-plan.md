@@ -262,6 +262,13 @@ and stages the expected `.kdk` bundle directly, with a `System.kext` check.
 This CI workaround remains unverified; the next clean run must pass KDK setup
 and compile XNU before the source draft has build evidence.
 
+The first workaround push failed before creating a job in
+[run 57](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48972598205):
+the multiline replacement text was under-indented in the workflow YAML. No
+KDK extraction or XNU compilation ran. The indentation is corrected in the
+latest source revision; keep the KDK workaround unverified until a clean run
+reaches it.
+
 ### v35: read-only USERDATA GPT probe
 
 The local package is `outputs/jackpotlte-xnu-v35-userdata-gpt-twrp.zip`

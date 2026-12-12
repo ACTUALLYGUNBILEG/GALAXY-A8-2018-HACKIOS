@@ -106,25 +106,25 @@ jobs:
           # The XNU build only needs the KDK bundle, so expand the package payload
           # and stage that bundle at the helper's expected KDKROOT.
           kdk_installer = """        sudo installer -pkg '/Volumes/Kernel Debug Kit/KernelDebugKit.pkg' -target /
-        hdiutil detach '/Volumes/Kernel Debug Kit'
-        ls -lah /Library/Developer/KDKs"""
+                  hdiutil detach '/Volumes/Kernel Debug Kit'
+                  ls -lah /Library/Developer/KDKs"""
           kdk_extraction = """        KDK_EXPANDED="$(mktemp -d /tmp/jackpotlte-kdk.XXXXXX)"
-        pkgutil --expand-full '/Volumes/Kernel Debug Kit/KernelDebugKit.pkg' "$KDK_EXPANDED"
-        KDK_BUNDLE="$(find "$KDK_EXPANDED" -name "$(basename "$KDKROOT")" -print -quit)"
-        if [ -z "$KDK_BUNDLE" ]; then
-            echo "KDK bundle $(basename "$KDKROOT") not found in expanded package" >&2
-            find "$KDK_EXPANDED" -maxdepth 6 -print | head -n 80
-            exit 1
-        fi
-        sudo mkdir -p "$(dirname "$KDKROOT")"
-        sudo ditto "$KDK_BUNDLE" "$KDKROOT"
-        if [ ! -d "$KDKROOT/System/Library/Extensions/System.kext" ]; then
-            echo "Expanded KDK is missing System.kext: $KDKROOT" >&2
-            exit 1
-        fi
-        hdiutil detach '/Volumes/Kernel Debug Kit'
-        rm -rf "$KDK_EXPANDED"
-        ls -lah "$(dirname "$KDKROOT")"""
+                  pkgutil --expand-full '/Volumes/Kernel Debug Kit/KernelDebugKit.pkg' "$KDK_EXPANDED"
+                  KDK_BUNDLE="$(find "$KDK_EXPANDED" -name "$(basename "$KDKROOT")" -print -quit)"
+                  if [ -z "$KDK_BUNDLE" ]; then
+                      echo "KDK bundle $(basename "$KDKROOT") not found in expanded package" >&2
+                      find "$KDK_EXPANDED" -maxdepth 6 -print | head -n 80
+                      exit 1
+                  fi
+                  sudo mkdir -p "$(dirname "$KDKROOT")"
+                  sudo ditto "$KDK_BUNDLE" "$KDKROOT"
+                  if [ ! -d "$KDKROOT/System/Library/Extensions/System.kext" ]; then
+                      echo "Expanded KDK is missing System.kext: $KDKROOT" >&2
+                      exit 1
+                  fi
+                  hdiutil detach '/Volumes/Kernel Debug Kit'
+                  rm -rf "$KDK_EXPANDED"
+                  ls -lah "$(dirname "$KDKROOT")"""
           if helper_text.count(kdk_installer) != 1:
               raise SystemExit('expected one pinned helper KDK installer block')
           helper_text = helper_text.replace(kdk_installer, kdk_extraction)
