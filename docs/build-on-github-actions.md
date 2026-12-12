@@ -29,8 +29,12 @@ manual **Actions → jackpotlte first XNU build → Run workflow** dispatches. T
 latest confirmed v34 build was GitHub Actions
 [run 47658943563](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/47658943563),
 which produced the diagnostic kernel and root disk. The current pull request
-adds automatic CI for its source draft; its result must be recorded after the
-run completes. The
+adds automatic CI for its source draft. Its first run,
+[48967840210](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48967840210),
+failed during source preparation: the bootstrap patcher expected a SWEET-only
+UFS root comment that is absent from the prepared XNU tree. No Xcode build or
+kernel compilation ran. The patch anchor has been changed to the actual
+RAMDisk-to-memory-root boundary; a fresh run is required to validate it. The
 `.gitignore` excludes the local BOOT readback, probe images, and generated ADT;
 do not add those device images to a public source repository. Download the
 artifact while signed in to GitHub and inspect its format and SHA-256 before

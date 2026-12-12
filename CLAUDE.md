@@ -29,9 +29,11 @@ These changes have not been built in CI, compiled against a clean XNU tree, pack
 
 A prior patch attempt against ignored `work/v18-xnu-prep/xnu` is inconclusive because that generated tree is stale: the XNU patcher refused to replace a different generated `jackpotlte_emmc.c`, and the bootstrap patcher could not find its expected early-stage cutoff anchor. Do not treat those failures as a clean-source compile result. Prepare a fresh XNU tree, then reapply the patchers in workflow order.
 
+The new PR-triggered clean run #51 prepared the pinned XNU tree, then failed in `tools/apply_jackpotlte_bootstrap.py` before Xcode or kernel compilation. Its expected SWEET-only UFS root comment is absent from the prepared source; stage 211 is now anchored to the actual RAMDisk-to-memory-root boundary. This correction is not yet validated by a successful rerun. GitHub run: [48967840210](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48967840210).
+
 ## Next steps, in order
 
-1. Run and inspect the clean macOS CI build for this PR. It compiles the unbuilt eMMC-root and iOS launch/cache source draft; a green build only validates compilation, not runtime behavior or iOS security.
+1. Rerun and inspect the clean macOS CI build after the stage-211 anchor correction. It must pass source prep before it can compile the unbuilt eMMC-root and iOS launch/cache source draft; a green build only validates compilation, not runtime behavior or iOS security.
 2. Review the build output and patch behavior against the pinned XNU tree before making a new phone image. Keep the diagnostic RAM disk as root while validating eMMC block reads; do not opt into eMMC root until geometry and read-only block I/O are independently confirmed.
 3. If proceeding with the already-built local v35 probe, use TWRP to install only its BOOT ZIP, confirm the installer and read-only BOOT readback SHA-256 above, reboot, and capture all `A8 eMMC:` output plus the PID 1 heartbeat. Do not wipe or format partitions.
 4. If GPT reading succeeds, record the exact `USERDATA` start LBA and sector count. Keep `rd=md0`; v35 is deliberately non-root and read-only.
