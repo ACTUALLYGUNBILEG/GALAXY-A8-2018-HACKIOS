@@ -58,7 +58,7 @@ The Korean `jackpotlte_kor_07` Samsung kernel device tree describes eight CPUs: 
 - Candidate v12 (`outputs/jackpotlte-xnu-8796.141.3-entry-candidate-v12-pthread-provider.img`, 17,192,976 bytes, SHA-256 `2cd53d95863631da2a8fa474af316fe6e5357dbd8ccafbc850c76390be5b96b7`) was written to BOOT by TWRP and verified by readback. The user reports that boot reached `HANDOFF TO XNU` and stopped without visible XNU stage text.
 - Candidate v12-fbfix (`outputs/jackpotlte-xnu-8796.141.3-entry-candidate-v12-fbfix.img`, 17,192,976 bytes, SHA-256 `e8915590c5e03a906675eace2fa71b512c6a8c5d7cd27000fca243d02ddbc8fd`) was installed through a TWRP ZIP with a matching BOOT readback hash. The user reports the screen goes black with one bright pixel after the Samsung splash. Binary inspection found the kernel lacked the A8 early-stage strings and final framebuffer mapping code: GitHub Actions had built without running `tools/apply_jackpotlte_bootstrap.py`. The CI workflow now applies that patch before the next kernel build. The v12-fbfix image should not be described as containing those source changes.
 
-The candidates preserve the v4 loader and its validated A530N DTBH, remove the Samsung OEM signature, and assume a live FDT `linux,initrd-start/end` range plus the provisional `0x880000000+0x20000000` XNU RAM window. Do not treat them as known-good install or recovery images. V26 remains the latest device-tested BOOT diagnostic: the HFS root mounted and BSD init returned, then a data abort occurred at stage 107. The user reports seeing v32 stage 243, followed by XNU text or a black screen without the diagnostic PID 1 heartbeat. The installer readback hash was not confirmed, so the installed candidate is not hash-verified. The image contains diagnostic PID 1, not the iOS 16 userland. Keep BOOT-only experiments, and retain the verified TWRP backup on removable storage.
+The candidates preserve the v4 loader and its validated A530N DTBH, remove the Samsung OEM signature, and assume a live FDT `linux,initrd-start/end` range plus the provisional `0x880000000+0x20000000` XNU RAM window. Do not treat them as known-good install or recovery images. V26 is the latest BOOT-readback-confirmed candidate with recorded hash evidence, but it is not the latest observed milestone. The latest user photo shows stages 243–251: BSD init returned to AST, diagnostic PID 1 opened `/dev/console`, wrote to it, slept, and successfully wrote a heartbeat. The stage labels match v34, which the user reports installing, but its BOOT readback hash was not captured; the exact image is unverified. This is diagnostic PID 1, not iOS 16 userland. Keep device trials BOOT-only, and retain the verified TWRP backup on removable storage.
 - Bring up exception vectors, memory regions, early allocator, serial/framebuffer diagnostics, GIC interrupt delivery, and the physical/architected timer.
 - Boot only the primary core first. Test the provisional high-RAM window before allocator use; do not assume the lower banks or all 2 GiB of RAM2 are free.
 - Keep logging persistent so panics can be collected after returning to recovery.
@@ -66,14 +66,14 @@ The candidates preserve the v4 loader and its validated A530N DTBH, remove the S
 ### 4. Add CPU and basic I/O support
 
 - Bring up secondary Cortex-A53 and Cortex-A73 cores through the boot firmware's PSCI path, validating cluster power and coherency separately.
-- Probe storage and partition mapping from device evidence; choose a read-only diagnostic root before considering a writable filesystem. Linux's [Galaxy A8 eMMC bring-up patch set](https://lkml.rescloud.iu.edu/2206.0/01202.html) reports reliable reads and writes and a postmarketOS boot, while adding Exynos7885 FSYS/TREX clocks and the board's eMMC device-tree setup. It notes that Samsung's runtime pin-drive setup mattered and lv3 worked best on jackpotlte. Use this as hardware evidence, not proof of the XNU path: `tools/jackpotlte_emmc.c` currently relies on the bootloader's existing host setup and does only an opt-in GPT scan; it does not expose a block device yet.
+- Probe storage and partition mapping from device evidence; choose a read-only diagnostic root before considering a writable filesystem. Linux's [Galaxy A8 eMMC bring-up patch set](https://lkml.rescloud.iu.edu/2206.0/01202.html) reports reliable reads and writes and a postmarketOS boot, while adding Exynos7885 FSYS/TREX clocks and the board's eMMC device-tree setup. It notes that Samsung's runtime pin-drive setup mattered and lv3 worked best on jackpotlte. Use this as hardware evidence, not proof of the XNU path. The latest device-confirmed image has no tested eMMC block provider. The working tree contains an unbuilt read-only provider draft; review its host initialization and block APIs before relying on it.
 - Identify the panel controller, display engine, touch controller, regulators, and GPIOs from the exact A530N device tree and kernel sources.
 - Present a basic framebuffer and input events before attempting iOS userland.
 
 ### 5. Reach an iOS diagnostic shell, then GUI
 
-- After diagnostic PID 1 console output and heartbeat are confirmed, use the pinned S8 project's iPhone X 20H392 workflow as the root-image starting point: extract `OS.dmg`, `SystemOS.dmg`, `AppOS.dmg`, and `DeviceTree.d22ap.im4p` from user-supplied firmware, then build a 16 GiB case-sensitive HFS+ root image with its `mkiosroot.sh`. That workflow preserves ownership, hard links, and Cryptex shared-cache placement; its resulting root has not been adapted or tested on the A8.
-- The A8 still needs a functioning Exynos 7885 eMMC block device before it can mount that root. `tools/jackpotlte_emmc.c` currently performs an opt-in read-only GPT scan only; v32 disables that probe and boots its 8 MiB HFS+ diagnostic RAM disk. Confirm the on-device GPT and implement/test block reads before planning an iOS root mount.
+- Diagnostic PID 1 console output and heartbeat are now visible (latest photo: stages 243–251). Use the Galaxy S8 project's iPhone X 20H392 workflow as the root-image starting point: extract `OS.dmg`, `SystemOS.dmg`, `AppOS.dmg`, and `DeviceTree.d22ap.im4p` from user-supplied firmware, then build a 16 GiB case-sensitive HFS+ root image. That reference port reports the same 20H392 userland reaching the lock screen from HFS+; this validates the compatibility-root strategy, not the A8 image or its boot path. The A8 staging image has not been mounted on the phone.
+- The last confirmed device candidate uses an HFS+ diagnostic RAM disk as root. V35 is a local, untested GPT-probe package. The working tree now contains a draft read-only block-device/root-selection extension in `tools/jackpotlte_emmc.c` and `tools/apply_jackpotlte_xnu.py`; it has not been compiled, packaged, or tested on the phone. Confirm v35's GPT output first, then review and build the provider before any eMMC-root trial.
 - Use user-supplied Apple firmware; do not check IPSW contents, extracted system images, or proprietary binaries into the repository.
 - Start with launchd and diagnostics. Add display services, backboardd, and SpringBoard incrementally, recording logs and known failures.
 - Track security stubs, unavailable services, and nonfunctional hardware plainly. A booting UI is not evidence of a secure or daily-usable phone.
@@ -131,7 +131,7 @@ The diagnostic boot, live RAM-map, and reservation-parse milestones are complete
 
 ## Live probe observations
 
-### Latest v26 result and next fix
+### Historical v26 panic diagnosis
 
 The read-only device hash matches the v26 BOOT image. Its photos show stages 208–211 returned, `vfs_mountroot` succeeded, `VFS_ROOT` completed, and BSD init returned. The kernel then panicked at stage 107 while entering `vm_pageout`: data abort at PC `0xfffffff0077d5a60`, LR `0xfffffff0077d4c64`, FAR `0x1a0`. Symbolizing with the exact run-36 kernel maps PC to `accelerate_entitlement_queries`, called from `ubc_cs_blob_add` during code-signature handling. That function dereferences `amfi->OSEntitlements.adjustContextWithoutMonitor`; the A5XELTE build left `amfi` null because `sweet_amfi.c` only registered its provider under the SWEET board guard. The HFS root mount is confirmed; the diagnostic PID 1 heartbeat is not visible.
 
@@ -212,13 +212,14 @@ early read/write memory test before general allocation. The probe does not
 initialize GIC interrupts, program a timer interrupt, test secondary CPUs, read
 storage, enter XNU, or implement an automatic reboot to recovery.
 
-### PID 1 console-open failure
+### PID 1 console and heartbeat confirmed
 
-The latest photos show stages 244–245: PID 1 enters its /dev/console open,
-and the open fails. XNU 8796.141.3 calls devfs_kernel_mount("/dev") during
-BSD startup, and devfs creates its console node during initialization. The
-CI root image builder previously omitted the /dev mountpoint, which is the
-leading cause of the failed open.
+The latest photo (IMG_0939.jpeg) shows stage 243 (`bsdinit_task returned to
+AST`), stages 244–245 (`/dev/console` open succeeded), stages 246–247 (first
+console write succeeded), stage 248 (first sleep entered), and stages 250–251
+(PID 1 heartbeat write succeeded). This confirms that the diagnostic PID 1
+task is running and can use the console. It is a meaningful boot milestone,
+but it does not show iOS 16 userland or a graphical interface.
 
 GitHub Actions [run 50](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/47658943563)
 built commit 90f1a99 successfully. The CI build now creates and checks /dev
@@ -231,10 +232,112 @@ bytes; SHA-256 b46046ba187f3aa1aa3d8faaca46f256c47ee3e7b1cc53e8e815a95616f2d38e)
 It contains the verified 25,634,832-byte BOOT image, SHA-256
 cfd6338365721689440fd23823feab679e9dc17e9f0cdc79b6048a5836f502c6. ZIP CRC
 and embedded BOOT hash checks passed. The BOOT remains below the 32 MiB
-partition limit. The diagnostic trace reports devfs mount success, ENOENT,
-ENOTDIR, or another error at stages 254–257 and retains PID 1 markers 244–251.
+partition limit. The diagnostic trace can report devfs mount success, ENOENT,
+ENOTDIR, or another error at stages 254–257 while retaining PID 1 markers
+244–251. The latest photo does not show stages 254–257, and no BOOT readback
+hash was captured, so the photo cannot prove which exact package produced it.
+Record the TWRP BOOT readback SHA-256 on the next install. This package remains
+an XNU bring-up diagnostic, not iOS 16 userland.
 
-The phone has not yet been booted with this candidate. After installing the
-ZIP in TWRP, read BOOT back and check its SHA-256 against the value above,
-then reboot and capture stages 244–257. This package remains an XNU bring-up
-diagnostic, not iOS 16 userland.
+### v35: read-only USERDATA GPT probe
+
+The local package is `outputs/jackpotlte-xnu-v35-userdata-gpt-twrp.zip`
+(6,361,790 bytes; SHA-256
+`1b8862f459b3635cc6fccd149ebea6ddf3571710e992d7dab5a6473a00df3cad`). Its
+embedded BOOT image is 25,634,832 bytes (SHA-256
+`ac334e50ee50a6796eca0a1da06b2a2332f4d16eb31f624a96ce81db72dc8eed`), below
+the 32 MiB BOOT limit. It reuses the v34 XNU kernel and diagnostic HFS+ RAM
+disk, with command line `debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=2
+emmcpart=USERDATA`. The probe reads the GPT header and primary partition
+entries with CMD17, validates CRCs, and reports USERDATA's starting LBA and
+sector count. Controller FIFO/status registers are used for PIO; the probe
+does not send an eMMC write command, expose a block device, select eMMC as
+root, or modify USERDATA. The TWRP ZIP writes BOOT only and checks the BOOT
+readback hash. The v35 artifact has not been installed or device-tested.
+
+Next device check: install the ZIP in TWRP without wiping partitions, confirm
+the BOOT readback SHA-256 above, reboot, and capture the `A8 eMMC:` lines and
+PID 1 heartbeat. This will connect the observed boot to an exact image and
+check whether the A8 controller can read the eMMC GPT.
+
+### iOS 20H392 root-image preparation
+
+The local iPhone X 16.7.16 IPSW is 6,171,035,648 bytes (SHA-256
+`ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb`). Its
+OS image member, `087-86698-044.dmg`, is 4,730,814,044 bytes (SHA-256
+`80f426d5b8fca8552f95be427434f1911dbb4c2c6d28aad94f2426ddd0c92483`). The
+APFS inspection utility identifies volume `SydneyUpdate20H392.D22D221OS`, role
+System, with 5,259,272,192 bytes reported as consumed.
+
+The full-tree `ipsw mount fs` and `ipsw extract --files --dmg fs` attempts did
+not produce a readable APFS tree. A current Windows `ipsw` 3.1.758 binary
+also succeeded with ranged extraction: it fetched `/sbin/launchd` (541,600
+bytes) using 20 HTTP range requests and 3,651,166 transferred bytes from the
+6,171,035,648-byte IPSW. Mach-O inspection reports `AARCH64, ARM64`, an iOS
+minimum version of 16.7, and dependencies on `/usr/lib/dyld`,
+`libSystem.B.dylib`, and `libobjc.A.dylib`.
+
+The full arm64 dyld cache was separately extracted from `SystemOS.dmg`. Its 44
+main, subcache, symbols, data, and link-edit files total 3,330,359,296 bytes.
+The `.28.dyldlinkedit`, `.42.dyldlinkedit`, and `.symbols` files were stored as
+APFS `decmpfs` type-14 LZBITMAP data in resource forks, which Windows 7-Zip
+initially left as zero-byte placeholders. The new helper
+`tools/restore_decmpfs_lzbitmap.py` reconstructs those streams and recognizes
+the `0xFF` raw-block marker; it restored all three to the exact uncompressed
+sizes in their APFS headers. `ipsw dyld info --dylibs` then parsed the cache
+successfully and listed the iOS 16 system libraries, including
+`libsystem_kernel.dylib` version `8796.142.1.703.8`. This validates static
+extraction and cache structure; it does not establish that launchd can run on
+the A8 kernel.
+
+The ranged `ipsw` path preserves permission bits but not owners, symlink
+aliases, or other filesystem metadata. Windows 7-Zip exposes Unix mode bits but
+does not provide owner IDs for staging the complete tree. This was resolved
+for the local build by mounting the OS, SystemOS, and AppOS APFS volumes with
+`apfs-fuse`, staging their trees with numeric ownership, and generating the
+Cryptex aliases and compatibility tweaks from the Galaxy S8 reference layout.
+
+The resulting local image is
+`F:\hackios-ios16-20H392-root-build\ios16-root.img`: a 17,179,869,184-byte
+(16 GiB) journaled, case-sensitive HFSX volume. Its SHA-256 is
+`feb814759742c73ca914b6ec21b8cd7f9980c0156670f709083d7e53af67f24e`. Read-only
+guestfish inspection confirms `/sbin/launchd`,
+`/System/Library/CoreServices/SpringBoard.app/SpringBoard`, the root dyld cache,
+and the SystemOS Cryptex dyld cache are present; the volume reports about 4.4
+GiB free. `fsck.hfsplus -f -y` reports the volume OK after repair. A subsequent
+`fsck.hfsplus -f -n` still reports `Volume header needs minor repair` and
+`invalid primary VHB at 2 result 35`, despite the repair-mode check succeeding.
+Keep this warning visible and resolve or independently validate it before
+calling the filesystem clean or using it for a device boot.
+
+#### iOS filesystem boundary
+
+This image is a HFSX compatibility copy populated from the IPSW's APFS System,
+SystemOS, and AppOS trees, not the original APFS volume group. Apple's
+platform-security documentation describes iOS storage as APFS System and Data
+volumes, with signed-system-volume protection on iOS 15 and later. However, the
+Galaxy S8 reference port reports running the same iPhone X 20H392 userland from
+a case-sensitive HFS+ root through the lock screen. That is evidence that the
+extracted HFS+ route can work without an APFS VFS driver; it does not prove this
+A8 image or its launch policy. The HFSX staging image's `fsck.hfsplus -f -n`
+warning remains unresolved. The next gates are the A8 eMMC read-only root path,
+then the iOS-platform exec and 4 KiB shared-cache compatibility changes already
+documented in the Samsung A5XELTE reference. APFS support remains a separate
+option, not a prerequisite for the current route. See Apple's [APFS volume
+roles](https://support.apple.com/guide/security/role-of-apple-file-system-seca6147599e/web)
+and [signed-system-volume security](https://support.apple.com/guide/security/signed-system-volume-security-secd698747c9/web),
+the [Galaxy S8 root builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),
+and its [A5XELTE bring-up record](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/A5XELTE_PROGRESS.md).
+
+This is a locally prepared candidate, not a bootable USERDATA image. The last
+device-confirmed kernel has no A8 BSD block-device provider. The working tree
+contains a read-only `/dev/emmcroot0` provider and opt-in `rd=emmcroot0`
+selection draft, but it has not been built or device-tested. The v35 probe
+reads GPT sectors only, keeps `rd=md0`, and has not been confirmed on the
+phone. No USERDATA partition has been written. Review and build the provider,
+then validate root reads before considering an iOS root mount. Any later write
+of the iOS root image to USERDATA would erase its current contents and needs
+an explicit go-ahead after the final image and restore plan are ready. See the [official ranged extraction
+guide](https://github.com/blacktop/ipsw/blob/master/www/docs/guides/extract.md),
+the [Galaxy S8 root-image builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),
+and [Apple's HFS verification source](https://github.com/apple-oss-distributions/hfs/blob/main/lib_fsck_hfs/dfalib/SVerify2.c).

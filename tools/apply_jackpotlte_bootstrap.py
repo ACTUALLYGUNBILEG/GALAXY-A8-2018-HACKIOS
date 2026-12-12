@@ -425,6 +425,20 @@ sweet_early_map_final(void)
          "\t}\n\tsweet_early_mark(207, \"root device selection complete\");\n\n#if CONFIG_NETBOOT\n\tif (flags & 1) {\n")
     ])
 
+    patch(tree, "bsd/kern/bsd_init.c", [
+        ("#if defined(ARM64_BOARD_CONFIG_SWEET)\n"
+         "\t\t\t/*\n"
+         "\t\t\t * SWEET has no chain of trust to extend: the kernel itself is\n",
+         "#if defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
+         "\t\t\t/* The A8 lab root is HFSX on eMMC without an Image4 chain. */\n"
+         "\t\t\tif (autherr) {\n"
+         "\t\t\t\tprintf(\"A8: root volume is not authenticated (error %d); continuing unsealed\\n\", autherr);\n"
+         "\t\t\t}\n"
+         "#elif defined(ARM64_BOARD_CONFIG_SWEET)\n"
+         "\t\t\t/*\n"
+         "\t\t\t * SWEET has no chain of trust to extend: the kernel itself is\n")
+    ])
+
     # Stage 107 is emitted by the bootstrap thread immediately before its
     # non-returning vm_pageout loop. The first userspace task starts on a
     # separate thread, so trace that handoff and PID 1 exec independently.

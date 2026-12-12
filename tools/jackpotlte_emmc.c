@@ -10,7 +10,14 @@
 #if defined(ARM64_BOARD_CONFIG_A5XELTE)
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/buf.h>
+#include <sys/conf.h>
+#include <sys/disk.h>
 #include <sys/errno.h>
+#include <sys/proc.h>
+#include <sys/uio.h>
+#include <miscfs/devfs/devfs.h>
+#include <kern/locks.h>
 #include <pexpert/pexpert.h>
 #include <pexpert/device_tree.h>
 #include <libkern/libkern.h>
@@ -53,6 +60,12 @@ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 static vm_offset_t emmc_regs;
 static uint64_t emmc_first_lba, emmc_nsectors;
 static char emmc_partition_name[16] = "SYSTEM";
+static uint32_t emmc_secsize = DEV_BSIZE;
+static uint8_t emmc_bounce[512];
+static dev_t emmc_bdev;
+static bool emmc_ready;
+static LCK_GRP_DECLARE(jackpotlte_emmc_grp, "jackpotlte_emmc");
+static LCK_MTX_DECLARE(jackpotlte_emmc_lock, &jackpotlte_emmc_grp);
 
 static inline uint32_t
 emmc_rd(uint32_t off)
@@ -194,17 +207,14 @@ emmc_crc32(uint32_t crc, const uint8_t *data, size_t len)
 }
 
 static int
-emmc_scan_gpt(void)
+emmc_find_partition(const char *want)
 {
 	uint8_t hdr[512], entry[512];
-	(void)PE_parse_boot_argn("emmcpart", emmc_partition_name,
-	    sizeof(emmc_partition_name));
-	emmc_partition_name[sizeof(emmc_partition_name) - 1] = '\0';
-	if (strcmp(emmc_partition_name, "SYSTEM") &&
-	    strcmp(emmc_partition_name, "USERDATA")) {
-		printf("A8 eMMC: emmcpart must be SYSTEM or USERDATA\n");
+	if (want == NULL || (strcmp(want, "SYSTEM") && strcmp(want, "USERDATA"))) {
+		printf("A8 eMMC: partition must be SYSTEM or USERDATA\n");
 		return EINVAL;
 	}
+	strlcpy(emmc_partition_name, want, sizeof(emmc_partition_name));
 	emmc_first_lba = 0;
 	emmc_nsectors = 0;
 	int error = emmc_read_sector(1, hdr);
@@ -255,7 +265,11 @@ emmc_scan_gpt(void)
 			if (match) {
 				uint64_t first = emmc_le64(p + 32);
 				uint64_t last = emmc_le64(p + 40);
-				if (first < first_usable || last > last_usable || first > last) {
+				if (first == 0 && last == 0) {
+					continue;
+				}
+				if (first < first_usable || last > last_usable || first > last ||
+				    last - first == UINT64_MAX) {
 					return EINVAL;
 				}
 				emmc_first_lba = first;
@@ -274,6 +288,15 @@ emmc_scan_gpt(void)
 	printf("A8 eMMC: GPT %s first=%llu sectors=%llu read-only\n",
 	    emmc_partition_name, emmc_first_lba, emmc_nsectors);
 	return 0;
+}
+
+static int
+emmc_scan_gpt(void)
+{
+	char want[sizeof(emmc_partition_name)] = "SYSTEM";
+	(void)PE_parse_boot_argn("emmcpart", want, sizeof(want));
+	want[sizeof(want) - 1] = '\0';
+	return emmc_find_partition(want);
 }
 
 static int
@@ -316,6 +339,230 @@ jackpotlte_emmc_probe(void)
 			printf("A8 eMMC: read-only GPT scan failed (%d)\n", error);
 		}
 	}
+}
+
+static int
+jackpotlte_emmc_open(__unused dev_t dev, int flags, __unused int devtype,
+    __unused struct proc *p)
+{
+	if (!emmc_ready) {
+		return ENXIO;
+	}
+	return (flags & FWRITE) ? EROFS : 0;
+}
+
+static int
+jackpotlte_emmc_close(__unused dev_t dev, __unused int flags,
+    __unused int devtype, __unused struct proc *p)
+{
+	return 0;
+}
+
+static void
+jackpotlte_emmc_strategy(buf_t bp)
+{
+	int error = 0;
+	caddr_t vaddr = NULL;
+	uint32_t count = buf_count(bp);
+	uint64_t part_bytes = emmc_nsectors * DEV_BSIZE;
+	bool rd = (buf_flags(bp) & B_READ) != 0;
+	uint64_t off = 0;
+
+	buf_setresid(bp, count);
+	if (!emmc_ready) {
+		error = ENXIO;
+		goto done;
+	}
+	if (!rd) {
+		error = EROFS;
+		goto done;
+	}
+	if (buf_blkno(bp) < 0) {
+		error = EINVAL;
+		goto done;
+	}
+	off = (uint64_t)buf_blkno(bp) * emmc_secsize;
+	if (off > part_bytes || count > part_bytes - off) {
+		error = EINVAL;
+		goto done;
+	}
+	if (count == 0) {
+		goto done;
+	}
+	if (buf_map(bp, &vaddr)) {
+		error = EIO;
+		goto done;
+	}
+
+	lck_mtx_lock(&jackpotlte_emmc_lock);
+	for (uint32_t done_bytes = 0; done_bytes < count;) {
+		uint64_t pos = off + done_bytes;
+		uint32_t skip = (uint32_t)(pos % DEV_BSIZE);
+		uint32_t want = MIN(count - done_bytes, DEV_BSIZE - skip);
+		error = emmc_read_sector((uint32_t)(emmc_first_lba + pos / DEV_BSIZE),
+		    emmc_bounce);
+		if (error) {
+			break;
+		}
+		memcpy(vaddr + done_bytes, emmc_bounce + skip, want);
+		done_bytes += want;
+		buf_setresid(bp, count - done_bytes);
+	}
+	lck_mtx_unlock(&jackpotlte_emmc_lock);
+	buf_unmap(bp);
+
+done:
+	if (error) {
+		buf_seterror(bp, error);
+	}
+	buf_biodone(bp);
+}
+
+static int
+jackpotlte_emmc_ioctl(__unused dev_t dev, u_long cmd, caddr_t data,
+    __unused int flag, __unused struct proc *p, int is_char)
+{
+	uint32_t *f = (uint32_t *)data;
+	uint64_t *o = (uint64_t *)data;
+
+	switch (cmd) {
+	case DKIOCGETBLOCKSIZE:
+		*f = emmc_secsize;
+		return 0;
+	case DKIOCSETBLOCKSIZE:
+		if (is_char) {
+			return ENODEV;
+		}
+		if (*f < DEV_BSIZE || *f > 4096 || (*f & (*f - 1))) {
+			return EINVAL;
+		}
+		emmc_secsize = *f;
+		return 0;
+	case DKIOCGETPHYSICALBLOCKSIZE:
+		*f = DEV_BSIZE;
+		return 0;
+	case DKIOCGETBLOCKCOUNT:
+		*o = emmc_nsectors * DEV_BSIZE / emmc_secsize;
+		return 0;
+	case DKIOCISWRITABLE:
+		*f = 0;
+		return 0;
+	case DKIOCSYNCHRONIZE:
+	case DKIOCSYNCHRONIZECACHE:
+		return 0;
+	case DKIOCGETMAXBLOCKCOUNTREAD:
+		*o = 1;
+		return 0;
+	case DKIOCGETMAXBLOCKCOUNTWRITE:
+		*o = 0;
+		return 0;
+	case DKIOCGETMAXSEGMENTCOUNTREAD:
+	case DKIOCGETMAXSEGMENTCOUNTWRITE:
+		*o = 1;
+		return 0;
+	default:
+		return ENOTTY;
+	}
+}
+
+static int
+jackpotlte_emmc_bioctl(dev_t dev, u_long cmd, caddr_t data, int flag,
+    struct proc *p)
+{
+	return jackpotlte_emmc_ioctl(dev, cmd, data, flag, p, 0);
+}
+
+static int
+jackpotlte_emmc_cioctl(dev_t dev, u_long cmd, caddr_t data, int flag,
+    struct proc *p)
+{
+	return jackpotlte_emmc_ioctl(dev, cmd, data, flag, p, 1);
+}
+
+static int
+jackpotlte_emmc_psize(__unused dev_t dev)
+{
+	return emmc_ready ? (int)MIN(emmc_nsectors * DEV_BSIZE / emmc_secsize,
+	    INT_MAX) : -1;
+}
+
+static int
+jackpotlte_emmc_read(dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	return physio(jackpotlte_emmc_strategy, NULL, dev, B_READ, minphys, uio,
+	    (int)emmc_secsize);
+}
+
+static int
+jackpotlte_emmc_write(__unused dev_t dev, __unused struct uio *uio,
+    __unused int ioflag)
+{
+	return EROFS;
+}
+
+static const struct bdevsw jackpotlte_emmc_bdevsw = {
+	.d_open = jackpotlte_emmc_open,
+	.d_close = jackpotlte_emmc_close,
+	.d_strategy = jackpotlte_emmc_strategy,
+	.d_ioctl = jackpotlte_emmc_bioctl,
+	.d_dump = eno_dump,
+	.d_psize = jackpotlte_emmc_psize,
+	.d_type = D_DISK,
+};
+
+static const struct cdevsw jackpotlte_emmc_cdevsw = {
+	.d_open = jackpotlte_emmc_open,
+	.d_close = jackpotlte_emmc_close,
+	.d_read = jackpotlte_emmc_read,
+	.d_write = jackpotlte_emmc_write,
+	.d_ioctl = jackpotlte_emmc_cioctl,
+	.d_stop = eno_stop,
+	.d_reset = eno_reset,
+	.d_ttys = NULL,
+	.d_select = eno_select,
+	.d_mmap = eno_mmap,
+	.d_strategy = eno_strat,
+	.d_reserved_1 = eno_getc,
+	.d_reserved_2 = eno_putc,
+	.d_type = D_DISK,
+};
+
+int
+jackpotlte_emmc_rootdev(dev_t *dev)
+{
+	int error;
+	char want[sizeof(emmc_partition_name)] = "USERDATA";
+	if (!emmc_ready) {
+		error = emmc_map_host();
+		if (error) {
+			return error;
+		}
+		(void)PE_parse_boot_argn("emmcroot", want, sizeof(want));
+		want[sizeof(want) - 1] = '\0';
+		error = emmc_find_partition(want);
+		if (error) {
+			return error;
+		}
+		int bmajor = bdevsw_add(-1, &jackpotlte_emmc_bdevsw);
+		if (bmajor < 0) {
+			return ENXIO;
+		}
+		int cmajor = cdevsw_add_with_bdev(-1, &jackpotlte_emmc_cdevsw,
+		    bmajor);
+		if (cmajor < 0) {
+			return ENXIO;
+		}
+		emmc_bdev = makedev(bmajor, 0);
+		devfs_make_node(emmc_bdev, DEVFS_BLOCK, UID_ROOT, GID_OPERATOR,
+		    0640, "emmcroot0");
+		devfs_make_node(makedev(cmajor, 0), DEVFS_CHAR, UID_ROOT,
+		    GID_OPERATOR, 0640, "remmcroot0");
+		emmc_ready = true;
+		printf("A8 eMMC: /dev/emmcroot0 ready, GPT %s read-only\n",
+		    emmc_partition_name);
+	}
+	*dev = emmc_bdev;
+	return 0;
 }
 
 #endif /* ARM64_BOARD_CONFIG_A5XELTE */
