@@ -72,8 +72,17 @@ jobs:
             reference/tools/sweet-init.S \
             reference/tools/mkinit.py
 
-      - name: Install build dependencies
-        run: brew install jq gum bash cmake ninja
+      - name: Install missing build dependencies
+        run: |
+          missing=()
+          for tool in jq gum xcodes cmake ninja; do
+            command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+          done
+          if ((${#missing[@]})); then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install "${missing[@]}"
+          else
+            echo "All pinned build dependencies are already available."
+          fi
 
       - name: Configure A53-safe code generation
         run: |

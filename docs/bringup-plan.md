@@ -239,6 +239,19 @@ hash was captured, so the photo cannot prove which exact package produced it.
 Record the TWRP BOOT readback SHA-256 on the next install. This package remains
 an XNU bring-up diagnostic, not iOS 16 userland.
 
+### Clean PR build status (2026-12-12)
+
+PR runs 51–53 failed before Xcode because the stage-211 trace patch relied on
+brace context that changed with the donor patch stack. The patch now anchors on
+the unique memory-root section heading. Run
+[54](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48968689372)
+passed clean source preparation, Xcode selection, and diagnostic root-disk
+construction. It had not started XNU compilation at the last check because the
+Homebrew dependency step was still running. The workflow was updated to check
+the pinned helper's exact required tools and install only missing packages,
+with Homebrew auto-update disabled. The replacement run still needs to compile
+XNU; no source-draft kernel or phone image is validated yet.
+
 ### v35: read-only USERDATA GPT probe
 
 The local package is `outputs/jackpotlte-xnu-v35-userdata-gpt-twrp.zip`

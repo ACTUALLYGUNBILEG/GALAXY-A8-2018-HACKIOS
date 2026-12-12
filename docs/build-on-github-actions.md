@@ -36,8 +36,13 @@ UFS root comment that is absent from the prepared XNU tree. No Xcode build or
 kernel compilation ran. Run 48968186417 also stopped before Xcode because the
 donor patch stack inserts a conditional SWEET root block, so the exact braces
 before the RAMDisk-to-memory-root boundary vary. Run 48968453744 also failed
-at that anchor. The patcher now uses the unique memory-root section heading;
-a fresh run is required to validate it. None of these runs compiled XNU. The
+at that anchor. The patcher now uses the unique memory-root section heading.
+Run 48968689372 passed source preparation, Xcode selection, and root-disk
+construction, then remained in the Homebrew dependency step; XNU compilation
+had not started at the last check. The workflow now checks the helper's exact
+dependency list and installs only missing tools with Homebrew auto-update
+disabled. The next clean PR run will validate whether the build proceeds to
+XNU compilation. None of runs 51–54 has compiled XNU. The
 `.gitignore` excludes the local BOOT readback, probe images, and generated ADT;
 do not add those device images to a public source repository. Download the
 artifact while signed in to GitHub and inspect its format and SHA-256 before
