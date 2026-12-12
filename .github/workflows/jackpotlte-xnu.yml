@@ -111,12 +111,15 @@ jobs:
           kdk_extraction = """        KDK_WORK="$(mktemp -d /tmp/jackpotlte-kdk.XXXXXX)"
                   KDK_EXPANDED="$KDK_WORK/expanded"
                   pkgutil --expand-full '/Volumes/Kernel Debug Kit/KernelDebugKit.pkg' "$KDK_EXPANDED"
-                  KDK_BUNDLE="$(find "$KDK_EXPANDED" -name "$(basename "$KDKROOT")" -print -quit)"
-                  if [ -z "$KDK_BUNDLE" ]; then
-                      echo "KDK bundle $(basename "$KDKROOT") not found in expanded package" >&2
-                      find "$KDK_EXPANDED" -maxdepth 6 -print | head -n 80
+                  KDK_SYSTEM_KEXT="$(find "$KDK_EXPANDED" -path '*/System/Library/Extensions/System.kext' -print -quit)"
+                  if [ -z "$KDK_SYSTEM_KEXT" ]; then
+                      echo "System.kext not found in expanded KDK package" >&2
+                      find "$KDK_EXPANDED" -maxdepth 3 -print | head -n 100
+                      hdiutil detach '/Volumes/Kernel Debug Kit'
+                      rm -rf "$KDK_WORK"
                       exit 1
                   fi
+                  KDK_BUNDLE="${KDK_SYSTEM_KEXT%/System/Library/Extensions/System.kext}"
                   sudo mkdir -p "$(dirname "$KDKROOT")"
                   sudo ditto "$KDK_BUNDLE" "$KDKROOT"
                   if [ ! -d "$KDKROOT/System/Library/Extensions/System.kext" ]; then

@@ -64,9 +64,13 @@ newline. Run
 passed helper parsing and entered `choose_xnu()`, but `pkgutil --expand-full`
 failed because its output directory was already created by `mktemp -d` (`File
 exists`). The KDK bundle was not staged and XNU compilation did not run; the
-artifact contains no kernel. The proposed correction expands into a fresh child
-directory below the temporary parent. None of runs 51–59 compiled the current
-source draft. The
+artifact contains no kernel. Run
+[60](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48974741087)
+used a fresh destination and expanded the package, but the search did not find
+the expected `.kdk` directory name. It did not stage a KDK or compile XNU; the
+artifact contains no kernel. The current proposal locates `System.kext` and
+derives its containing KDK root. None of runs 51–60 compiled the current source
+draft. The
 `.gitignore` excludes the local BOOT readback, probe images, and generated ADT;
 do not add those device images to a public source repository. Download the
 artifact while signed in to GitHub and inspect its format and SHA-256 before

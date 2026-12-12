@@ -280,9 +280,13 @@ passed source prep and helper parsing, entered `choose_xnu()`, and attempted
 `pkgutil --expand-full`, but failed with `File exists`: the expansion
 destination was the already-created directory returned by `mktemp -d`. The KDK
 bundle was not staged and XNU compilation did not run; the artifact contains no
-kernel. The proposed correction expands into a new child directory beneath the
-temporary parent. Keep it unverified until a clean Actions run passes KDK
-staging and compiles XNU.
+kernel. Commit `a4cd861` expanded into a new child directory. Run
+[60](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48974741087)
+confirmed package expansion, but the expected `.kdk` directory name was not in
+the expanded tree. KDK staging and XNU compilation did not run; its artifact
+contains no kernel. The current proposal finds `System.kext` and derives its
+KDK root from that path. Keep this unverified until a clean Actions run passes
+KDK staging and compiles XNU.
 
 ### v35: read-only USERDATA GPT probe
 
