@@ -607,8 +607,8 @@ sweet_early_map_final(void)
         ("\t\tOSSafeReleaseNULL(regEntry);\n\t}\n\n//\n//\tSee if we have a RAMDisk property in /chosen/memory-map.",
          "\t\tOSSafeReleaseNULL(regEntry);\n\t}\n"
          "\tsweet_early_mark(210, \"chosen root properties checked\");\n\n//\n//\tSee if we have a RAMDisk property in /chosen/memory-map."),
-        ("\t}\n\n//\n//\tNow check if we are trying to root on a memory device\n//\n",
-         "\t}\n\tsweet_early_mark(211, \"RAMDisk device check complete\");\n\n//\n//\tNow check if we are trying to root on a memory device\n//\n"),
+        ("\t}\n\t}\n\n//\n//\tNow check if we are trying to root on a memory device\n//\n",
+         "\t}\n\t}\n\tsweet_early_mark(211, \"RAMDisk device check complete\");\n\n//\n//\tNow check if we are trying to root on a memory device\n//\n"),
         ("\t}\n\n\tif (gIOKitDebug & kIOWaitQuietBeforeRoot) {\n",
          "\t}\n\tsweet_early_mark(212, \"root matching prepared\");\n\n\tif (gIOKitDebug & kIOWaitQuietBeforeRoot) {\n"),
         ("\t\tservice = IOService::waitForService( matching, &t );\n",
