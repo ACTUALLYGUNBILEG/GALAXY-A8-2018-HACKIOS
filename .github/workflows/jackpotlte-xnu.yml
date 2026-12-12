@@ -124,7 +124,8 @@ jobs:
                   fi
                   hdiutil detach '/Volumes/Kernel Debug Kit'
                   rm -rf "$KDK_EXPANDED"
-                  ls -lah "$(dirname "$KDKROOT")"""
+                  ls -lah "$(dirname "$KDKROOT")"
+          """
           if helper_text.count(kdk_installer) != 1:
               raise SystemExit('expected one pinned helper KDK installer block')
           helper_text = helper_text.replace(kdk_installer, kdk_extraction)

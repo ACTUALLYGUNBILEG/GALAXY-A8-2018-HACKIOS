@@ -269,6 +269,15 @@ KDK extraction or XNU compilation ran. The indentation is corrected in the
 latest source revision; keep the KDK workaround unverified until a clean run
 reaches it.
 
+Run
+[58](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48972972776)
+passed source prep, Xcode selection, root-disk creation, dependency verification,
+and helper configuration, then failed parsing the generated `dxb/build.sh` at
+line 491 before `choose_xnu()` ran. The replacement omitted the newline after
+the KDK block. Its artifact contains no kernel. The latest source adds the
+newline; the next run must prove the helper parses and KDK staging works before
+the draft XNU source can be considered built.
+
 ### v35: read-only USERDATA GPT probe
 
 The local package is `outputs/jackpotlte-xnu-v35-userdata-gpt-twrp.zip`

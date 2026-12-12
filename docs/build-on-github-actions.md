@@ -54,8 +54,12 @@ That workaround is unverified until a clean CI run completes the KDK setup and
 compiles XNU. Run
 [57](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48972598205)
 failed before creating a job because the new workflow YAML had under-indented
-multiline text; the indentation is corrected in the latest source. No KDK step
-ran in that attempt. None of runs 51–57 compiled the current source draft. The
+multiline text. Run
+[58](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48972972776)
+passed prep and helper configuration, then found a shell syntax error in the
+generated `dxb/build.sh` at line 491: the replacement lacked a trailing newline.
+KDK staging and XNU compilation did not run. The latest source adds that
+newline. None of runs 51–58 compiled the current source draft. The
 `.gitignore` excludes the local BOOT readback, probe images, and generated ADT;
 do not add those device images to a public source repository. Download the
 artifact while signed in to GitHub and inspect its format and SHA-256 before
