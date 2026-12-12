@@ -259,15 +259,12 @@ and helper configuration, then failed before XNU compilation: Apple's macOS
 13.5 KDK package installer reported an extraction error. Its 12,513-byte
 artifact contains no kernel. The workflow now expands the KDK package payload
 and stages the expected `.kdk` bundle directly, with a `System.kext` check.
-This CI workaround remains unverified; the next clean run must pass KDK setup
-and compile XNU before the source draft has build evidence.
+This workaround remained unverified until run #61 below passed KDK setup and compiled XNU.
 
 The first workaround push failed before creating a job in
 [run 57](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48972598205):
 the multiline replacement text was under-indented in the workflow YAML. No
-KDK extraction or XNU compilation ran. The indentation is corrected in the
-latest source revision; keep the KDK workaround unverified until a clean run
-reaches it.
+KDK extraction or XNU compilation ran. A later source revision corrected the indentation; run #58 below reached helper parsing.
 
 Run
 [58](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48972972776)
@@ -284,9 +281,7 @@ kernel. Commit `a4cd861` expanded into a new child directory. Run
 [60](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48974741087)
 confirmed package expansion, but the expected `.kdk` directory name was not in
 the expanded tree. KDK staging and XNU compilation did not run; its artifact
-contains no kernel. The current proposal finds `System.kext` and derives its
-KDK root from that path. Keep this unverified until a clean Actions run passes
-KDK staging and compiles XNU.
+contains no kernel. Commit `a1b11c2` changed discovery to find `System.kext` inside the expanded KDK package and derive the bundle root. Run #61 confirmed KDK setup, `Build XNU 8796`, kernel artifact collection, and upload for commit `a1b11c26a69a049767a2fc3c4e56fa55789c2752`. GitHub reports artifact `jackpotlte-xnu-kernel` at 73,699,431 bytes with archive digest `sha256:c9452895dda9b1583f287ffbcd8d07ce4726fb0d4fbe4f5146d9ed5a48090c14`; it expires 2026-12-19. This is the artifact archive digest, not the extracted kernel hash. The job-log download endpoint returned a transport error in this session, so the kernel's own SHA-256 and binary contents remain uninspected. This confirms compilation in the configured clean CI workflow; it does not establish a packaged BOOT image or device behavior.
 
 ### v35: read-only USERDATA GPT probe
 
