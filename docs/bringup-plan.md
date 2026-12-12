@@ -253,8 +253,14 @@ passed those same steps but remained in dependency setup and did not reach XNU
 compilation before this workflow correction. The current workflow checks only
 the command-line tools needed for CI and adjusts the pinned helper to skip its
 interactive `gum` and `xcodes` checks after Xcode and `MACOS_VERSION` are set.
-The replacement run must still compile XNU; no source-draft kernel or phone
-image is validated yet.
+Run [56](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48971263280)
+passed source prep, Xcode selection, root-disk creation, dependency verification,
+and helper configuration, then failed before XNU compilation: Apple's macOS
+13.5 KDK package installer reported an extraction error. Its 12,513-byte
+artifact contains no kernel. The workflow now expands the KDK package payload
+and stages the expected `.kdk` bundle directly, with a `System.kext` check.
+This CI workaround remains unverified; the next clean run must pass KDK setup
+and compile XNU before the source draft has build evidence.
 
 ### v35: read-only USERDATA GPT probe
 

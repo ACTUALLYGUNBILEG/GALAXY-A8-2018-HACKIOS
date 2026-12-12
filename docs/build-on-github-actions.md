@@ -43,9 +43,15 @@ commit arrived. Run 48970690472 passed the same steps but remained in
 dependency setup and did not reach XNU compilation before the next workflow
 revision. The current workflow checks only the command-line tools needed by CI
 and adjusts the pinned helper to skip its interactive `gum` and `xcodes`
-checks, since this job already sets `MACOS_VERSION` and selects Xcode. The next
-clean PR run must still complete dependency setup and compile XNU. None of runs
-51–55 compiled XNU. The
+checks, since this job already sets `MACOS_VERSION` and selects Xcode. Run
+[56](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48971263280)
+passed source prep, Xcode selection, root-disk creation, dependency verification,
+and helper configuration, then failed before XNU compilation: Apple's macOS
+13.5 KDK package installer reported an extraction error. Its 12,513-byte
+artifact contains no kernel. The workflow now expands the KDK package payload
+and stages the expected `.kdk` bundle directly, with a `System.kext` check.
+That workaround is unverified until a clean CI run completes the KDK setup and
+compiles XNU. None of runs 51–56 compiled the current source draft. The
 `.gitignore` excludes the local BOOT readback, probe images, and generated ADT;
 do not add those device images to a public source repository. Download the
 artifact while signed in to GitHub and inspect its format and SHA-256 before
