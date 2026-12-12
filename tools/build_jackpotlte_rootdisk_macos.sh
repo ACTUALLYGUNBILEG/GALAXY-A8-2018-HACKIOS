@@ -24,9 +24,7 @@ raw_image="$out_dir/jackpotlte-root.cdr"
 mkdir -p "$source_dir/sbin" "$source_dir/dev"
 mkdir -p "$mount_dir"
 
-sed -e 's/SWEET userspace/A530N XNU/' \
-    -e 's/SWEET init/A530N XNU init/' \
-    "$init_assembly" > "$work_dir/diagnostic-init.S"
+cp "$init_assembly" "$work_dir/diagnostic-init.S"
 xcrun clang -target arm64-apple-ios16.0 -c \
   "$work_dir/diagnostic-init.S" -o "$work_dir/diagnostic-init.o"
 python3 "$mkinit_py" "$work_dir/diagnostic-init.o" "$source_dir/sbin/launchd"

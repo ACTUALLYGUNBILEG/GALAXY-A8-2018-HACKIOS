@@ -20,6 +20,8 @@ The user reports TWRP 3.7.1_12 remains available after candidate runs. Recovery 
 
 The intended end goal is an experimental iOS 16.7.16 port using an iPhone X userland and an A8-specific XNU 8796 kernel, following the demonstrated S7/S8 ports. The SM-A530N is `jackpotlte` with an Exynos 7885. Live probes confirm EL1 entry, the A53 boot core, 4 KiB granule support, visible output using the Korean rev07 tree's `0xEC000000` framebuffer baseline, and three RAM banks. The v3.1 parse also captured the active reservation list. The latest phone photo, IMG_0939.jpeg, shows diagnostic PID 1 opening `/dev/console`, writing, sleeping, and successfully writing its heartbeat (stages 243–251). The installed BOOT readback hash was not captured, so the exact candidate remains unverified. This is still diagnostic PID 1; no iOS userland has booted.
 
+**Next gate (source change awaiting CI):** probe mode 3 is being added to register the read-only `/dev/emmcroot0` block provider while `rd=md0` stays the root. Diagnostic PID 1 will attempt one 512-byte read, report PASS or FAIL, and continue its heartbeat. This tests the BSD block-read path without mounting or writing USERDATA. It is not built, packaged, installed, or device-tested yet, and does not boot Apple's launchd.
+
 ## Porting approach
 
 Start with a tiny S-Boot handoff probe, then bring up XNU. The supplied `herolte` branch is a Galaxy S7 (SM-G930F / Exynos 8890) port built on the A5XELTE project; its stage-0 probe and Samsung image workflow are useful process references. The A8 is an Exynos 7885 device with a mixed Cortex-A53/Cortex-A73 CPU topology and eMMC storage, so donor memory maps, CPU startup, display drivers, and partition layouts must be re-derived.

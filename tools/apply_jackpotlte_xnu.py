@@ -423,7 +423,7 @@ jackpotlte_dwmmc_probe(void)
 \tuint32_t verid, hcon, ctrl, pwren, clkena, ctype, status;
 
 \tif (!PE_parse_boot_argn("emmcprobe", &requested, sizeof(requested)) ||
-\t    (requested != 1 && requested != 2)) {
+\t    (requested != 1 && requested != 2 && requested != 3)) {
 \t\treturn 0;
 \t}
 

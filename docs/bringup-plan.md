@@ -66,7 +66,7 @@ The candidates preserve the v4 loader and its validated A530N DTBH, remove the S
 ### 4. Add CPU and basic I/O support
 
 - Bring up secondary Cortex-A53 and Cortex-A73 cores through the boot firmware's PSCI path, validating cluster power and coherency separately.
-- Probe storage and partition mapping from device evidence; choose a read-only diagnostic root before considering a writable filesystem. Linux's [Galaxy A8 eMMC bring-up patch set](https://lkml.rescloud.iu.edu/2206.0/01202.html) reports reliable reads and writes and a postmarketOS boot, while adding Exynos7885 FSYS/TREX clocks and the board's eMMC device-tree setup. It notes that Samsung's runtime pin-drive setup mattered and lv3 worked best on jackpotlte. Use this as hardware evidence, not proof of the XNU path. Run #61 compiled a read-only eMMC provider, but it has not been device-tested. Local v36 only probes GPT while keeping the diagnostic RAM disk as root.
+- Probe storage and partition mapping from device evidence; choose a read-only diagnostic root before considering a writable filesystem. Linux's [Galaxy A8 eMMC bring-up patch set](https://lkml.rescloud.iu.edu/2206.0/01202.html) reports reliable reads and writes and a postmarketOS boot, while adding Exynos7885 FSYS/TREX clocks and the board's eMMC device-tree setup. It notes that Samsung's runtime pin-drive setup mattered and lv3 worked best on jackpotlte. Use this as hardware evidence, not proof of the XNU path. Run #61 compiled a read-only eMMC provider, but it has not been device-tested. The current unbuilt source adds probe mode 3: register the read-only block provider and test one 512-byte read while keeping the diagnostic RAM disk as root; see the v37 section below.
 - Identify the panel controller, display engine, touch controller, regulators, and GPIOs from the exact A530N device tree and kernel sources.
 - Present a basic framebuffer and input events before attempting iOS userland.
 
@@ -331,10 +331,33 @@ root disk SHA-256 is
 
 This candidate was built locally from the run #61 artifact and validated by
 the repository's image/ZIP builders. It has not been installed or device-tested.
-The next useful result is the full `A8 eMMC:` log plus the v36 BOOT readback
-hash; the v34 photo cannot be attributed to v36. Do not set `rd=emmcroot0` as
-the provider is only registered through opt-in root selection, and an eMMC-root
-trial is not yet a safe independent block-I/O test.
+The v36 package remains uninstalled and untested. The current branch adds the
+next read-only block-provider test below; do not set `rd=emmcroot0` for that
+test.
+
+### Probe mode 3: read-only block-provider check (CI pending)
+
+The current source change adds an explicit `emmcprobe=3` path. It performs the
+same GPT header and partition-entry reads with CRC validation as mode 2, then
+registers `/dev/emmcroot0` and `/dev/remmcroot0` through the BSD block/character
+switches. The provider rejects writes (`EROFS` and `DKIOCISWRITABLE=0`). The
+payload remains rooted at `rd=md0`; it does not choose the eMMC partition as
+root.
+
+The custom diagnostic PID 1 then opens `/dev/emmcroot0` read-only and requests
+one 512-byte read at offset 0. XNU's block-vnode cache may satisfy it with an
+aligned 4 KiB buffer, so the controller can read up to eight sectors from the
+partition start. PID 1 prints a short PASS/FAIL line, never sector contents,
+and continues the console heartbeat. A PASS would show the
+userspace-to-BSD-block-strategy-to-CMD17 read path worked. It would not
+establish filesystem integrity, mount USERDATA, read the full root image, or
+execute Apple's launchd. No eMMC write command is sent.
+
+These source and workflow edits have not yet been built by CI, packaged,
+installed, or tested on the phone. The next step is to inspect the completed
+CI artifact, build a new BOOT-only TWRP package, and record its hashes before
+any device trial. The package must keep `rd=md0` and use
+`emmcprobe=3 emmcpart=USERDATA`.
 
 ### iOS 20H392 root-image preparation
 
@@ -405,13 +428,7 @@ and [signed-system-volume security](https://support.apple.com/guide/security/sig
 the [Galaxy S8 root builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),
 and its [A5XELTE bring-up record](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/A5XELTE_PROGRESS.md).
 
-This is a locally prepared candidate, not a bootable USERDATA image. The run
-#61 kernel contains a read-only `/dev/emmcroot0` provider and opt-in
-`rd=emmcroot0` selection, but the provider has not been device-tested. The v36
-candidate currently probes GPT only, keeps `rd=md0`, and has not been confirmed
-on the phone. The next step is to confirm BOOT readback and GPT logs, then
-design a read-only block-I/O check that leaves the diagnostic RAM disk as root.
-No USERDATA partition has been written. Any later write of the iOS root image to
+This is a locally prepared candidate, not a bootable USERDATA image. The run #61 kernel contains a read-only `/dev/emmcroot0` provider and opt-in `rd=emmcroot0` selection, but the provider has not been device-tested. The v36 candidate probes GPT only and has not been confirmed on the phone. The current source branch implements a pending read-only provider check with `rd=md0`; CI has not built it yet. No USERDATA partition has been written. Any later write of the iOS root image to
 USERDATA would erase its current contents and requires an explicit go-ahead
 after the final image and restore plan are ready. See the [official ranged extraction
 guide](https://github.com/blacktop/ipsw/blob/master/www/docs/guides/extract.md),

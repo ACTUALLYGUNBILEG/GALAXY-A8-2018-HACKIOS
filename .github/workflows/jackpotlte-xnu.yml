@@ -69,7 +69,7 @@ jobs:
         run: |
           bash tools/build_jackpotlte_rootdisk_macos.sh \
             "$GITHUB_WORKSPACE/out" \
-            reference/tools/sweet-init.S \
+            shim/jackpotlte/diag-init.S \
             reference/tools/mkinit.py
 
       - name: Install missing build dependencies

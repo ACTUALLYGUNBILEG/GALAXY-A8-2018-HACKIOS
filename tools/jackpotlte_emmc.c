@@ -3,7 +3,8 @@
  *
  * The Samsung bootloader has already selected the eMMC user area and set up
  * its clocks and pads. Do not reset that state or send any write command.
- * Only GPT sectors for SYSTEM or USERDATA are read for this diagnostic.
+ * It reads GPT sectors and, only in explicit probe mode 3, serves a
+ * read-only block device for PID 1's one-block read check.
  * The host register map and FIFO width rules follow the working downstream
  * dw_mmc / dw_mmc-exynos driver for the SM-A510F.
  */
@@ -66,6 +67,7 @@ static dev_t emmc_bdev;
 static bool emmc_ready;
 static LCK_GRP_DECLARE(jackpotlte_emmc_grp, "jackpotlte_emmc");
 static LCK_MTX_DECLARE(jackpotlte_emmc_lock, &jackpotlte_emmc_grp);
+static int jackpotlte_emmc_register(void);
 
 static inline uint32_t
 emmc_rd(uint32_t off)
@@ -330,13 +332,21 @@ jackpotlte_emmc_probe(void)
 {
 	uint32_t requested = 0;
 	if (!PE_parse_boot_argn("emmcprobe", &requested, sizeof(requested)) ||
-	    requested != 2) {
+	    (requested != 2 && requested != 3)) {
 		return;
 	}
 	if (!emmc_map_host()) {
 		int error = emmc_scan_gpt();
 		if (error) {
 			printf("A8 eMMC: read-only GPT scan failed (%d)\n", error);
+		} else if (requested == 3) {
+			error = jackpotlte_emmc_register();
+			if (error) {
+				printf("A8 eMMC: read-only provider registration failed (%d)\n",
+				    error);
+			} else {
+				printf("A8 eMMC: read-only block provider registered; md0 remains root\n");
+			}
 		}
 	}
 }
@@ -527,39 +537,62 @@ static const struct cdevsw jackpotlte_emmc_cdevsw = {
 	.d_type = D_DISK,
 };
 
+static int
+jackpotlte_emmc_register(void)
+{
+	void *block_node, *char_node;
+	int bmajor, cmajor;
+	if (emmc_ready) {
+		return 0;
+	}
+	bmajor = bdevsw_add(-1, &jackpotlte_emmc_bdevsw);
+	if (bmajor < 0) {
+		return ENXIO;
+	}
+	cmajor = cdevsw_add_with_bdev(-1, &jackpotlte_emmc_cdevsw, bmajor);
+	if (cmajor < 0) {
+		return ENXIO;
+	}
+	emmc_bdev = makedev(bmajor, 0);
+	block_node = devfs_make_node(emmc_bdev, DEVFS_BLOCK, UID_ROOT, GID_OPERATOR,
+	    0640, "emmcroot0");
+	if (block_node == NULL) {
+		return ENOMEM;
+	}
+	char_node = devfs_make_node(makedev(cmajor, 0), DEVFS_CHAR, UID_ROOT,
+	    GID_OPERATOR, 0640, "remmcroot0");
+	if (char_node == NULL) {
+		devfs_remove(block_node);
+		return ENOMEM;
+	}
+	emmc_ready = true;
+	printf("A8 eMMC: /dev/emmcroot0 ready, GPT %s read-only\n",
+	    emmc_partition_name);
+	return 0;
+}
+
 int
 jackpotlte_emmc_rootdev(dev_t *dev)
 {
 	int error;
 	char want[sizeof(emmc_partition_name)] = "USERDATA";
-	if (!emmc_ready) {
+	(void)PE_parse_boot_argn("emmcroot", want, sizeof(want));
+	want[sizeof(want) - 1] = '\0';
+	if (!emmc_regs) {
 		error = emmc_map_host();
 		if (error) {
 			return error;
 		}
-		(void)PE_parse_boot_argn("emmcroot", want, sizeof(want));
-		want[sizeof(want) - 1] = '\0';
+	}
+	if (!emmc_ready || strcmp(want, emmc_partition_name) != 0) {
 		error = emmc_find_partition(want);
 		if (error) {
 			return error;
 		}
-		int bmajor = bdevsw_add(-1, &jackpotlte_emmc_bdevsw);
-		if (bmajor < 0) {
-			return ENXIO;
-		}
-		int cmajor = cdevsw_add_with_bdev(-1, &jackpotlte_emmc_cdevsw,
-		    bmajor);
-		if (cmajor < 0) {
-			return ENXIO;
-		}
-		emmc_bdev = makedev(bmajor, 0);
-		devfs_make_node(emmc_bdev, DEVFS_BLOCK, UID_ROOT, GID_OPERATOR,
-		    0640, "emmcroot0");
-		devfs_make_node(makedev(cmajor, 0), DEVFS_CHAR, UID_ROOT,
-		    GID_OPERATOR, 0640, "remmcroot0");
-		emmc_ready = true;
-		printf("A8 eMMC: /dev/emmcroot0 ready, GPT %s read-only\n",
-		    emmc_partition_name);
+	}
+	error = jackpotlte_emmc_register();
+	if (error) {
+		return error;
 	}
 	*dev = emmc_bdev;
 	return 0;
