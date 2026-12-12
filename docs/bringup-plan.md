@@ -246,11 +246,15 @@ brace context that changed with the donor patch stack. The patch now anchors on
 the unique memory-root section heading. Run
 [54](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48968689372)
 passed clean source preparation, Xcode selection, and diagnostic root-disk
-construction. It had not started XNU compilation at the last check because the
-Homebrew dependency step was still running. The workflow was updated to check
-the pinned helper's exact required tools and install only missing packages,
-with Homebrew auto-update disabled. The replacement run still needs to compile
-XNU; no source-draft kernel or phone image is validated yet.
+construction, then was cancelled during dependency setup when the next commit
+arrived. Run
+[55](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48970690472)
+passed those same steps but remained in dependency setup and did not reach XNU
+compilation before this workflow correction. The current workflow checks only
+the command-line tools needed for CI and adjusts the pinned helper to skip its
+interactive `gum` and `xcodes` checks after Xcode and `MACOS_VERSION` are set.
+The replacement run must still compile XNU; no source-draft kernel or phone
+image is validated yet.
 
 ### v35: read-only USERDATA GPT probe
 

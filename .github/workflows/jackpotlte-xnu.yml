@@ -75,7 +75,7 @@ jobs:
       - name: Install missing build dependencies
         run: |
           missing=()
-          for tool in jq gum xcodes cmake ninja; do
+          for tool in jq cmake ninja; do
             command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
           done
           if ((${#missing[@]})); then
@@ -84,13 +84,26 @@ jobs:
             echo "All pinned build dependencies are already available."
           fi
 
-      - name: Configure A53-safe code generation
+      - name: Configure pinned build helper for A53 CI
         run: |
           python3 - <<'PY'
           from pathlib import Path
 
+          helper = Path('dxb/build.sh')
+          helper_text = helper.read_text()
+          dependency_guard = 'if [ ! -x "$(command -v jq)" ] || [ ! -x "$(command -v gum)" ] || [ ! -x "$(command -v xcodes)" ] || [ ! -x "$(command -v cmake)" ] || [ ! -x "$(command -v ninja)" ]; then'
+          ci_dependency_guard = 'if [ ! -x "$(command -v jq)" ] || [ ! -x "$(command -v cmake)" ] || [ ! -x "$(command -v ninja)" ]; then'
+          if helper_text.count(dependency_guard) != 1:
+              raise SystemExit('expected one pinned helper dependency guard')
+          helper_text = helper_text.replace(dependency_guard, ci_dependency_guard)
+          dependency_install = 'brew install jq gum xcodes bash cmake ninja'
+          ci_dependency_install = 'HOMEBREW_NO_AUTO_UPDATE=1 brew install jq cmake ninja'
+          if helper_text.count(dependency_install) != 1:
+              raise SystemExit('expected one pinned helper dependency install command')
+          helper.write_text(helper_text.replace(dependency_install, ci_dependency_install))
+
           path = Path('dxb/build.sh')
-          text = path.read_text()
+          text = helper.read_text()
           old = 'ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"'
           new = "ARCHS=arm64 VALID_ARCHS=arm64 OTHER_CFLAGS='-mkernel -nostdinc -Wno-packed -mcpu=cortex-a53 -march=armv8-a+crypto'"
           if text.count(old) != 1:
