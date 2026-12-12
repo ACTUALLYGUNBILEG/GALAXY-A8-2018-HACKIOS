@@ -58,8 +58,15 @@ multiline text. Run
 [58](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48972972776)
 passed prep and helper configuration, then found a shell syntax error in the
 generated `dxb/build.sh` at line 491: the replacement lacked a trailing newline.
-KDK staging and XNU compilation did not run. The latest source adds that
-newline. None of runs 51–58 compiled the current source draft. The
+KDK staging and XNU compilation did not run. The source now preserves that
+newline. Run
+[59](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48973673083)
+passed helper parsing and entered `choose_xnu()`, but `pkgutil --expand-full`
+failed because its output directory was already created by `mktemp -d` (`File
+exists`). The KDK bundle was not staged and XNU compilation did not run; the
+artifact contains no kernel. The proposed correction expands into a fresh child
+directory below the temporary parent. None of runs 51–59 compiled the current
+source draft. The
 `.gitignore` excludes the local BOOT readback, probe images, and generated ADT;
 do not add those device images to a public source repository. Download the
 artifact while signed in to GitHub and inspect its format and SHA-256 before

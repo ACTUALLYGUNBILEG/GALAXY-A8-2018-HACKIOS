@@ -108,7 +108,8 @@ jobs:
           kdk_installer = """        sudo installer -pkg '/Volumes/Kernel Debug Kit/KernelDebugKit.pkg' -target /
                   hdiutil detach '/Volumes/Kernel Debug Kit'
                   ls -lah /Library/Developer/KDKs"""
-          kdk_extraction = """        KDK_EXPANDED="$(mktemp -d /tmp/jackpotlte-kdk.XXXXXX)"
+          kdk_extraction = """        KDK_WORK="$(mktemp -d /tmp/jackpotlte-kdk.XXXXXX)"
+                  KDK_EXPANDED="$KDK_WORK/expanded"
                   pkgutil --expand-full '/Volumes/Kernel Debug Kit/KernelDebugKit.pkg' "$KDK_EXPANDED"
                   KDK_BUNDLE="$(find "$KDK_EXPANDED" -name "$(basename "$KDKROOT")" -print -quit)"
                   if [ -z "$KDK_BUNDLE" ]; then
@@ -123,7 +124,7 @@ jobs:
                       exit 1
                   fi
                   hdiutil detach '/Volumes/Kernel Debug Kit'
-                  rm -rf "$KDK_EXPANDED"
+                  rm -rf "$KDK_WORK"
                   ls -lah "$(dirname "$KDKROOT")"
           """
           if helper_text.count(kdk_installer) != 1:

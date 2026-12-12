@@ -273,10 +273,16 @@ Run
 [58](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48972972776)
 passed source prep, Xcode selection, root-disk creation, dependency verification,
 and helper configuration, then failed parsing the generated `dxb/build.sh` at
-line 491 before `choose_xnu()` ran. The replacement omitted the newline after
-the KDK block. Its artifact contains no kernel. The latest source adds the
-newline; the next run must prove the helper parses and KDK staging works before
-the draft XNU source can be considered built.
+line 491 before `choose_xnu()` ran because the replacement lacked a trailing
+newline. Run
+[59](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48973673083)
+passed source prep and helper parsing, entered `choose_xnu()`, and attempted
+`pkgutil --expand-full`, but failed with `File exists`: the expansion
+destination was the already-created directory returned by `mktemp -d`. The KDK
+bundle was not staged and XNU compilation did not run; the artifact contains no
+kernel. The proposed correction expands into a new child directory beneath the
+temporary parent. Keep it unverified until a clean Actions run passes KDK
+staging and compiles XNU.
 
 ### v35: read-only USERDATA GPT probe
 
