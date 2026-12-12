@@ -17,19 +17,24 @@ helper, stages the known A5XELTE donor patch subset, then applies the local A8
 overrides. The donor's GIC patch is trimmed only to omit its conflicting board
 match; the A8 override script writes that match afterward.
 
-The workflow builds a **kernel artifact only**. It does not package Samsung
-BOOT, include an iOS root filesystem, or flash the phone. Its machine config is
+The current workflow builds XNU and a separate minimal HFS+ diagnostic root
+disk containing the diagnostic PID 1. It uploads build outputs for inspection.
+It does not package Samsung BOOT or flash the phone. Its machine config is
 still the A5XELTE donor config with A8 values overlaid, so a successful compile
-is only the next diagnostic milestone, not proof the kernel will boot on the
-A530N.
+is only a build milestone, not proof the kernel will boot on the A530N or run
+Apple's iOS userland.
 
-The workflow runs on pushes to `main` and supports **Actions → jackpotlte first
-XNU build → Run workflow**. Run 42771897514 uploaded the artifact
-`jackpotlte-xnu-kernel` (73,587,821 bytes, seven-day retention). The
+The workflow runs on pull requests targeting `main`, pushes to `main`, and
+manual **Actions → jackpotlte first XNU build → Run workflow** dispatches. The
+latest confirmed v34 build was GitHub Actions
+[run 47658943563](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/47658943563),
+which produced the diagnostic kernel and root disk. The current pull request
+adds automatic CI for its source draft; its result must be recorded after the
+run completes. The
 `.gitignore` excludes the local BOOT readback, probe images, and generated ADT;
 do not add those device images to a public source repository. Download the
 artifact while signed in to GitHub and inspect its format and SHA-256 before
-packaging it in a Samsung BOOT candidate.
+using it to package a Samsung BOOT candidate.
 
 This CI artifact is kernel-only. It has not been downloaded locally, wrapped
 in the Samsung BOOT image, or tested on the A530N. Preserve the validated
