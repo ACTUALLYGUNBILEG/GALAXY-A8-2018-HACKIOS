@@ -494,8 +494,8 @@ sweet_early_map_final(void)
          "\t}\n")
     ])
 
-    # Console output itself is not visible on the early framebuffer. Identify
-    # the heartbeat and storage result by exact messages, never write order.
+    # ARM64 copyinstr writes *lencopied even on failure. A NULL fourth
+    # argument panicked v37 before the first console open reached VFS.
     patch(tree, "bsd/vfs/vfs_syscalls.c", [
         ("#include <sys/stdio.h>\n",
          "#include <arm64/sweet_early.h>\n#include <sys/stdio.h>\n"),
@@ -506,13 +506,15 @@ sweet_early_map_final(void)
          "open_nocancel(proc_t p, struct open_nocancel_args *uap,\n"
          "    int32_t *retval)\n{\n"
          "\tstatic int console_seen;\n"
-         "\tchar path[sizeof(\"/dev/console\")];\n"
+         "\tchar path[sizeof(\"/dev/console\")], rd[16] = { 0 };\n"
+         "\tsize_t copied = 0;\n"
          "\tint trace_pid1 = !console_seen && p != NULL && proc_pid(p) == 1 &&\n"
-         "\t    copyinstr(uap->path, path, sizeof(path), NULL) == 0 &&\n"
-         "\t    strcmp(path, \"/dev/console\") == 0;\n"
+         "\t    PE_parse_boot_argn(\"rd\", rd, sizeof(rd)) && strcmp(rd, \"md0\") == 0 &&\n"
+         "\t    copyinstr(uap->path, path, sizeof(path), &copied) == 0 &&\n"
+         "\t    copied == sizeof(path) && memcmp(path, \"/dev/console\", sizeof(path)) == 0;\n"
          "\tint error;\n\n"
          "\tif (trace_pid1) console_seen = 1;\n"
-         "\tif (trace_pid1) sweet_early_mark(244, \"PID 1 console open entered\");\n"
+         "\tif (trace_pid1) sweet_early_mark(244, \"v38 PID 1 console open entered\");\n"
          "\terror = openat_internal(vfs_context_current(), uap->path, uap->flags,\n"
          "\t           uap->mode, AT_FDCWD, UIO_USERSPACE, retval);\n"
          "\tif (trace_pid1) sweet_early_mark(245, error == 0 ?\n"
@@ -520,6 +522,7 @@ sweet_early_map_final(void)
          "\treturn error;\n}\n")
     ])
 
+    # Match the heartbeat and storage result by exact messages, never order.
     patch(tree, "bsd/kern/sys_generic.c", [
         ("#include <sys/systm.h>\n",
          "#include <sys/systm.h>\n#include <arm64/sweet_early.h>\n#include <pexpert/pexpert.h>\n"),
@@ -546,7 +549,13 @@ sweet_early_map_final(void)
 #undef A8_MATCH
 		}
 	}
-	if (first) sweet_early_mark(246, "PID 1 first console write entered");
+	if (first) {
+#if defined(ARM64_BOARD_CONFIG_A5XELTE)
+		extern void jackpotlte_emmc_report_probe(void);
+		jackpotlte_emmc_report_probe();
+#endif
+		sweet_early_mark(246, "PID 1 first console write entered");
+	}
 	if (tick && !heartbeat) sweet_early_mark(250, "PID 1 heartbeat write entered");
 	int error = write_internal(p, uap->fd, uap->cbuf, uap->nbyte, (off_t)-1, 0,
 	    NULL, retval);

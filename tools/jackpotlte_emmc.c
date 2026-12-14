@@ -67,6 +67,29 @@ static uint8_t emmc_bounce[512];
 static dev_t emmc_bdev;
 static bool emmc_ready;
 static bool emmc_diag;
+/* Written during setconf, before PID 1. Keep the original probe result
+ * when the framebuffer wraps or a later strategy read fails. */
+static const char *emmc_probe_detail;
+static unsigned int emmc_probe_stage;
+void jackpotlte_emmc_report_probe(void);
+
+void
+jackpotlte_emmc_report_probe(void)
+{
+	if (emmc_probe_stage && emmc_probe_detail) {
+		sweet_early_mark(emmc_probe_stage, emmc_probe_detail);
+	}
+}
+
+static int
+emmc_probe_error(int error, const char *detail)
+{
+	if (emmc_diag && !emmc_probe_stage) {
+		emmc_probe_detail = detail;
+	}
+	return error;
+}
+
 static LCK_GRP_DECLARE(jackpotlte_emmc_grp, "jackpotlte_emmc");
 static LCK_MTX_DECLARE(jackpotlte_emmc_lock, &jackpotlte_emmc_grp);
 static int jackpotlte_emmc_register(void);
@@ -100,7 +123,9 @@ emmc_read_sector(uint32_t lba, uint8_t *sector)
 	    !(emmc_rd(EMMC_PWREN) & 1u) || !(emmc_rd(EMMC_CLKENA) & 1u)) {
 		printf("A8 eMMC: host unavailable (ver=%x hcon=%x clk=%x)\n",
 		    ver, hcon, emmc_rd(EMMC_CLKENA));
-		return ENXIO;
+		return emmc_probe_error(ENXIO, width > 2 || ver == 0 || ver == 0xffff ?
+		    "eMMC invalid host version or width" :
+		    !(emmc_rd(EMMC_PWREN) & 1u) ? "eMMC host power off" : "eMMC host clock off");
 	}
 	unit = 2u << width;
 	words = 512u / unit;
@@ -118,7 +143,7 @@ emmc_read_sector(uint32_t lba, uint8_t *sector)
 			break;
 		}
 		if (i == 999999) {
-			error = ETIMEDOUT;
+			error = emmc_probe_error(ETIMEDOUT, "eMMC FIFO reset timeout");
 			goto out;
 		}
 	}
@@ -140,7 +165,7 @@ emmc_read_sector(uint32_t lba, uint8_t *sector)
 			printf("A8 eMMC: CMD17 error rint=%x status=%x words=%u/%u tcbc=%u tbbc=%u\n",
 			    pending, emmc_rd(EMMC_STATUS), read_words, words,
 			    emmc_rd(EMMC_TCBCNT), emmc_rd(EMMC_TBBCNT));
-			error = EIO;
+			error = emmc_probe_error(EIO, "eMMC CMD17 transfer error");
 			goto out;
 		}
 		uint32_t fifo = (emmc_rd(EMMC_STATUS) >> 17) & 0x1fffu;
@@ -173,7 +198,7 @@ emmc_read_sector(uint32_t lba, uint8_t *sector)
 			printf("A8 eMMC: CMD17 timeout rint=%x words=%u/%u tcbc=%u tbbc=%u\n",
 			    pending, read_words, words,
 			    emmc_rd(EMMC_TCBCNT), emmc_rd(EMMC_TBBCNT));
-			error = ETIMEDOUT;
+			error = emmc_probe_error(ETIMEDOUT, "eMMC CMD17 timeout");
 			goto out;
 		}
 	}
@@ -228,13 +253,13 @@ emmc_find_partition(const char *want)
 	    (header_size != 92 && header_size != 512) ||
 	    emmc_le64(hdr + 24) != 1) {
 		printf("A8 eMMC: invalid GPT header\n");
-		return ENXIO;
+		return emmc_probe_error(ENXIO, "GPT header invalid");
 	}
 	uint32_t expected_header_crc = emmc_le32(hdr + 16);
 	memset(hdr + 16, 0, 4);
 	if ((emmc_crc32(~0u, hdr, header_size) ^ ~0u) != expected_header_crc) {
 		printf("A8 eMMC: GPT header CRC mismatch\n");
-		return EIO;
+		return emmc_probe_error(EIO, "GPT header CRC mismatch");
 	}
 	uint64_t first_usable = emmc_le64(hdr + 40);
 	uint64_t last_usable = emmc_le64(hdr + 48);
@@ -246,7 +271,7 @@ emmc_find_partition(const char *want)
 	    first_usable < entry_lba + nentries / 4 ||
 	    first_usable > last_usable || last_usable > UINT32_MAX) {
 		printf("A8 eMMC: unsupported GPT layout\n");
-		return ENXIO;
+		return emmc_probe_error(ENXIO, "GPT layout unsupported");
 	}
 	if (emmc_diag) {
 		sweet_early_mark(263, "GPT header CRC OK, reading entries");
@@ -276,7 +301,8 @@ emmc_find_partition(const char *want)
 				uint64_t last = emmc_le64(p + 40);
 				if (match_count || first < first_usable || last > last_usable ||
 				    first > last) {
-					return EINVAL;
+					return emmc_probe_error(EINVAL, match_count ?
+					    "GPT duplicate BOOT" : "GPT BOOT range invalid");
 				}
 				match_lba = first;
 				match_count = last - first + 1;
@@ -285,11 +311,12 @@ emmc_find_partition(const char *want)
 	}
 	if ((crc ^ ~0u) != emmc_le32(hdr + 88)) {
 		printf("A8 eMMC: GPT entries CRC mismatch\n");
-		return EIO;
+		return emmc_probe_error(EIO, "GPT entries CRC mismatch");
 	}
 	if (!match_count || (emmc_diag && match_count != 65536)) {
 		printf("A8 eMMC: missing or unexpected %s partition\n", want);
-		return ENXIO;
+		return emmc_probe_error(ENXIO, match_count ?
+		    "GPT BOOT size mismatch" : "GPT BOOT missing");
 	}
 	/* Publish only after validating the complete array. BOOT is 32 MiB. */
 	strlcpy(emmc_partition_name, want, sizeof(emmc_partition_name));
@@ -351,10 +378,12 @@ jackpotlte_emmc_probe(void)
 		emmc_diag = true;
 		if (!PE_parse_boot_argn("rd", rd, sizeof(rd)) || strcmp(rd, "md0") ||
 		    !PE_parse_boot_argn("emmcpart", part, sizeof(part)) || strcmp(part, "BOOT")) {
-			sweet_early_mark(266, "v37 requires md0 and BOOT");
+			emmc_probe_stage = 266;
+			emmc_probe_detail = "v38 requires md0 and BOOT";
+			jackpotlte_emmc_report_probe();
 			return;
 		}
-		sweet_early_mark(261, "v37 mapping eMMC host");
+		sweet_early_mark(261, "v38 mapping eMMC host");
 	}
 	int error = emmc_map_host();
 	if (!error) {
@@ -366,17 +395,20 @@ jackpotlte_emmc_probe(void)
 	if (error) {
 		printf("A8 eMMC: read-only GPT scan failed (%d)\n", error);
 		if (emmc_diag) {
-			sweet_early_mark(266, error == ETIMEDOUT ? "eMMC timeout" :
-			    error == EBUSY ? "eMMC busy" :
-			    error == EIO ? "eMMC transfer or CRC error" :
-			    "eMMC host, GPT or BOOT invalid");
+			if (!emmc_probe_detail) {
+				emmc_probe_detail = error == EBUSY ? "eMMC busy" :
+				    !emmc_regs ? "eMMC host mapping failed" : "eMMC GPT probe failed";
+			}
+			emmc_probe_stage = 266;
 		}
 	} else if (emmc_diag) {
 		sweet_early_mark(264, "GPT entries CRC OK, BOOT 32 MiB");
 		error = jackpotlte_emmc_register();
-		sweet_early_mark(error ? 266 : 265, error ?
-		    "eMMC devfs registration failed" : "BOOT 4K read-only node ready");
+		emmc_probe_detail = error ?
+		    "eMMC devfs registration failed" : "BOOT 4K read-only node ready";
+		emmc_probe_stage = error ? 266 : 265;
 	}
+	jackpotlte_emmc_report_probe();
 }
 
 static int
