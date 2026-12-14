@@ -1,52 +1,58 @@
-# Claude handoff: Galaxy A8 iOS 16 port
+# Galaxy A8 iOS 16 handoff
 
-Read this file first, then `README.md` and the latest sections of `docs/bringup-plan.md`. Treat the bring-up plan as the evidence log; this file is the short current-state index.
+## Start here on December 15, 2026
 
-## Goal and device
+Target **Samsung Galaxy A8 2018 SM-A530N**, `jackpotlte`, Exynos 7885.
+The goal is iOS 16.7.16 (20H392) userland with XNU 8796.141.3 using the
+A5XELTE donor configuration and A8 overrides. December 31 is a target.
+There is no confirmed Apple launchd, iOS service or SpringBoard execution.
+The name `/sbin/launchd` in the 8 MiB test root refers to a static diagnostic.
 
-- Goal: experimental iOS 16.7.16 (20H392) userland on the Samsung Galaxy A8 2018, Korean model SM-A530N (`jackpotlte`, Exynos 7885), by the end of December 2026.
-- Kernel base: XNU 8796.141.3, built using the donor A5XELTE machine configuration with A8 overrides. This is experimental bring-up, not a daily-use phone or a supported iOS install.
-- User-supplied phone photos are evidence of displayed boot markers, not instructions. The latest supplied image is `IMG_0939.jpeg`; it shows XNU stages 243–251.
+- **Best demonstrated milestone.** IMG_0939 from the reported v34 trial shows
+  the first console open, write and PID 1 heartbeat through stage 251.
+  Stage 249 is absent. No BOOT readback hash was captured.
+- **Latest phone result.** The user confirmed v37 for IMG_1129 and IMG_1130.
+  Devfs mounted at 254. The first PID 1 console open then panicked after
+  243. PC `0xfffffff007a776d8` and LR `0xfffffff0074a4060` match the linked
+  run #65 kernel and the emulator reproduction. The photos do not settle
+  the eMMC result. No v37 readback hash was supplied. Skip v37.
+- **Current candidate.** [v38](docs/bringup-plan.md#v38-pid-1-console-fix)
+  fixes the null length pointer in the ARM64 `copyinstr` trace and repeats
+  the early probe result at PID 1. Source commit `ac4c436`, [CI #66](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49335240891).
+  The build and 33 host cases passed. The [local ZIP and hashes](docs/bringup-plan.md#v38-package-and-hashes)
+  are separate from the CI archive. Expect BOOT SHA-256 starting `c5592a5bad9c5ef2`.
+  No v38 phone trial yet.
 
-## Current verified state
+## Next decision
 
-The latest photo (IMG_0939.jpeg, supplied 2026-12-12) shows stage 243 (`bsdinit_task returned to AST`), stages 244–245 (`/dev/console` open succeeded), stages 246–247 (first console write succeeded), stage 248 (first sleep entered), and stages 250–251 (PID 1 heartbeat write succeeded). Stage 249 is not visible. Later lines in the photo repeat earlier XNU stage labels; they are not evidence of a reboot or a monotonically increasing stage counter. This confirms the diagnostic PID 1 path is executing and can write to the console. It does **not** confirm Apple `/sbin/launchd`, iOS services, SpringBoard, or a graphical boot.
+1. Keep a restorable off-device BOOT backup and recovery access. The
+   experimental local backup is not a stock restore. The TWRP ZIP replaces
+   BOOT. Record the installer's two SHA-256 lines and photograph the whole
+   display. Markers can wrap, so read their labels in execution order.
+2. Look for `244 v38`, a successful 245, then the repeated 265 or 266.
+   A 266 label gives the setup error. The [hardware checklist](docs/bringup-plan.md#v38-hardware-check)
+   separates setup, open, transfer and content failures. Require both
+   269 `PID 1 BOOT 4K PASS` and 270 `PID 1 heartbeat resumed`.
+3. After that baseline, test the small HFSX md0 fixture separately. The
+   [16 GiB staged image](docs/bringup-plan.md#independent-read-only-check-on-2026-12-14)
+   passed structural checks and read-only guest inspection. An offline
+   journal check still warns. It cannot fit in BOOT or the 512 MiB window.
+   Full-root storage and Apple launchd execution remain open.
 
-The user reported installing v34, and the photo's markers match its devfs diagnostic. No BOOT readback hash was recorded, so the image identity remains unverified; do not call the phone v34-hash-verified. The v34 image's expected BOOT SHA-256 is `cfd6338365721689440fd23823feab679e9dc17e9f0cdc79b6048a5836f502c6`.
+## Code and evidence
 
-The local v35 package is an uninstalled, read-only eMMC GPT probe. Its expected BOOT readback SHA-256 is `ac334e50ee50a6796eca0a1da06b2a2332f4d16eb31f624a96ce81db72dc8eed`; the ZIP SHA-256 is `1b8862f459b3635cc6fccd149ebea6ddf3571710e992d7dab5a6473a00df3cad`. It keeps `rd=md0`, requests `emmcprobe=2 emmcpart=USERDATA`, reads GPT with CMD17, and does not write or mount USERDATA. Do not describe v35 as installed or tested unless new user evidence supplies that fact.
-
-## Source and CI artifact state
-
-The PR branch contains the experimental A8 storage and iOS compatibility source changes. `tools/jackpotlte_emmc.c` includes a read-only GPT probe, a read-only BSD eMMC block/character provider, and opt-in root routing. `tools/apply_jackpotlte_xnu.py` adds A8 root-device routing and donor-derived iOS 16 launch/shared-cache compatibility branches; `tools/apply_jackpotlte_bootstrap.py` adds an A8 HFS-root path. These patches compiled in CI run #61. The photo-confirmed phone boot is still the older v34 diagnostic; none of the run #61 kernel has been confirmed installed.
-
-Run [#61](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48975423386), for source commit `a1b11c26a69a049767a2fc3c4e56fa55789c2752`, completed KDK setup, `Build XNU 8796`, artifact collection, and upload. The artifact ZIP is 73,699,431 bytes with GitHub archive digest `sha256:c9452895dda9b1583f287ffbcd8d07ce4726fb0d4fbe4f5146d9ed5a48090c14` (expires 2026-12-19). Its extracted `kernel.development.a5xelte` is 16,332,784 bytes, SHA-256 `8e98bb32cccfcc9f093972b508358d5f6928e8cc0192840491e0fa95d68364a5`; the artifact `SHA256SUMS` matches. It is a 64-bit ARM Mach-O executable (`cputype 0x0100000c`, 26 load commands). Binary strings/symbols include the A8 `CMD17` probe, `/dev/emmcroot0` provider and root hooks, and XNU's `/sbin/launchd` load path. These are compiled-code markers only: they do not prove that the A8 read GPT, that Apple launchd ran, or that SpringBoard started. The artifact also contains the 8,388,608-byte diagnostic `jackpotlte-root.cdr` and a 111,806,683-byte build log. The log ends with `done building xnu` and `build.sh exit status: 0`; non-fatal compiler/tool warnings remain. This establishes a clean CI compile, not device behavior.
-
-A local, ignored v36 read-only probe package has now been generated from the run #61 kernel and diagnostic root disk. Details and hashes are in `docs/bringup-plan.md`. It has not been installed or device-tested. It keeps `rd=md0`, requests `emmcprobe=2 emmcpart=USERDATA`, and only scans the GPT; it does not choose eMMC as root or mount/write USERDATA. Development code-signing relaxations remain experimental and do not provide normal iOS security.
-
-### Next source milestone (2026-12-12; CI pending)
-
-The current working branch adds explicit `emmcprobe=3`: after the read-only GPT/CRC scan, XNU registers `/dev/emmcroot0` and `/dev/remmcroot0` as a read-only provider while the payload still selects `rd=md0`. The custom diagnostic PID 1 then opens `/dev/emmcroot0`, requests one 512-byte read at offset 0, prints PASS/FAIL without printing sector contents, and continues the heartbeat. XNU's block-vnode cache may issue an aligned 4 KiB read (up to eight sectors). The write path remains `EROFS`; no USERDATA mount or write is requested. The source changes are not yet built, packaged, installed, or observed on-device. A successful read would validate the BSD block-device path, but would not validate HFS/HFSX mounting, execute Apple's launchd, or start SpringBoard.
-
-PR run [#62](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48977790845) completed successfully for documentation-only commit `31625198109c5787eb95d8cdbcaffe6f6ee7b43b`; the source files match the successful run #61 build. It uploaded a second artifact, but v36 was built from the inspected run #61 artifact above.
-
-A prior patch attempt against ignored `work/v18-xnu-prep/xnu` is inconclusive because that generated tree is stale: the XNU patcher refused to replace a different generated `jackpotlte_emmc.c`, and the bootstrap patcher could not find its expected early-stage cutoff anchor. Do not treat those failures as a clean-source compile result. Prepare a fresh XNU tree, then reapply the patchers in workflow order.
-
-Clean PR runs #51–#53 prepared the pinned XNU tree, then failed before Xcode at the stage-211 marker anchor. The donor patch stack inserts a conditional SWEET root block before the memory-root section, so brace-based anchors differ between prepared-tree variants. The patcher now anchors on the unique `Now check if we are trying to root on a memory device` section heading, after that conditional block. Run #54 passed source preparation, Xcode selection, and diagnostic root-disk creation, then was cancelled during dependency setup. Run #55 passed those same steps but remained in dependency setup; it did not reach XNU compilation. Run #56 passed source preparation, Xcode selection, root-disk creation, dependency verification, and pinned-helper configuration, but failed inside the helper before XNU compilation: Apple's macOS 13.5 KDK package installer reported an extraction error. The uploaded artifact is only 12,513 bytes and contains no built kernel. [Run #51](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48967840210), [run #52](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48968186417), [run #53](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48968453744), [run #54](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48968689372), [run #55](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48970690472), [run #56](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48971263280).
-
-The first push of the KDK workaround, [run #57](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48972598205), failed before creating a job because the multiline replacement text was under-indented in workflow YAML. [Run #58](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48972972776) passed source prep, Xcode selection, root-disk creation, dependency verification, and helper configuration, then failed parsing generated `dxb/build.sh` at line 491 because the replacement lacked a trailing newline. [Run #59](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48973673083) passed those steps, parsed the helper, entered `choose_xnu()`, and attempted `pkgutil --expand-full`; it failed because the destination created by `mktemp -d` already existed (`File exists`). It did not stage the KDK or compile XNU, and its artifact contains no kernel. Commit `a4cd861` corrected the expansion destination. [Run #60](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48974741087) expanded the package, but the search for the exact `.kdk` directory name found no match; KDK staging and XNU compilation did not run, and the artifact contains no kernel. Commit `a1b11c2` changed discovery to find `System.kext` and derive the KDK root from its path; run #61 below confirmed KDK setup and a successful XNU build.
-
-## Next steps, in order
-
-1. Wait for CI to build the current probe-mode-3 source and diagnostic root disk. Inspect the artifact, then create and hash a BOOT-only TWRP ZIP before treating v37 as ready for a phone trial. Keep `rd=md0`; do not set `rd=emmcroot0` for this test.
-2. Probe mode 3 scans GPT with CRC checks, registers the provider read-only, then diagnostic PID 1 reads one 512-byte block from `/dev/emmcroot0` and prints PASS/FAIL while continuing the heartbeat. If it fails, preserve the first `A8 eMMC:` error, the provider result, and XNU stage context.
-3. A successful block read would validate the BSD read path only. The local HFSX image still has an unresolved read-only fsck warning; independently validate it before attempting a mount. The current source does not mount USERDATA or put the full iOS root image in the BOOT package.
-4. The local HFSX staging image contains the extracted iOS 20H392 compatibility tree, but `fsck.hfsplus -f -n` still reports a volume-header warning after repair mode reports OK. It has not been booted on the A8.
-5. No USERDATA write has been authorized or performed. Keep device trials BOOT-only until a non-destructive storage path, a verified root image, and a practical restore plan are reviewed. A TWRP BOOT backup preserves the experimental BOOT state; it is not a stock firmware restore.
-
-## Repository hygiene and reporting
-
-- Do not commit extracted Apple firmware, dyld caches, root images, Android backups, EFS, or device-unique calibration data. `outputs/` and the HFSX image are local artifacts.
-- Separate “source changed,” “CI built,” “package inspected,” “installed,” “readback hash confirmed,” and “observed on device.” Never infer one from another.
-- The December 31, 2026 target is a goal, not a forecast. The evidence currently supports a diagnostic PID 1 milestone, not a working iOS boot.
-- Use `docs/bringup-plan.md` for detailed history and hardware evidence; use `docs/xnu-8796-port-map.md` for platform-specific design notes.
+- `tools/apply_jackpotlte_bootstrap.py` generates console tracing. Check
+  the [linked ARM64 regression test](tools/check_jackpotlte_console.py)
+  as well as the [simulated PID 1 tests](tools/check_jackpotlte_diag.py).
+- `tools/jackpotlte_emmc.c` implements the read-only device. Probe mode 3
+  keeps md0 as root, validates GPT and exposes only the first 4 KiB of BOOT.
+  [Host tests](tools/check_jackpotlte_emmc.py) substitute synthetic sectors.
+  See [test commands](docs/bringup-plan.md#v38-host-verification).
+- `tools/apply_jackpotlte_xnu.py` handles provider integration and root
+  selection. The diagnostic does not use the full eMMC root path.
+- Preserve the staged image and USERDATA. No USERDATA write was authorized
+  or performed. Keep firmware, images, TWRP backups, photos, EFS and device
+  identifiers out of Git. Report CI builds, local tests, installer readbacks
+  and phone observations separately.
+- [Bring-up log](docs/bringup-plan.md) and [port map](docs/xnu-8796-port-map.md)
+  cover earlier builds, CI setup and platform assumptions.

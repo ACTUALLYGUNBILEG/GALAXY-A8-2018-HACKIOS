@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Read-only structural checks for the locally staged raw iOS HFSX image.
+
+Checks the header pair, allocation counts, catalog leaf chain, file/folder
+threads and selected executables. Does not mount, replay or repair anything.
+Only supports metadata forks covered by their inline extents. This is not a
+substitute for fsck or for testing the target kernel's HFS implementation.
+"""
+import argparse
+import hashlib
+import struct
+from pathlib import Path
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def inspect(path, diagnostic=None):
+    with path.open("rb") as stream:
+        size = stream.seek(0, 2)
+
+        def read(pos, length):
+            require(0 <= pos <= size and 0 <= length <= size - pos, "read outside image")
+            stream.seek(pos)
+            data = stream.read(length)
+            require(len(data) == length, "short image read")
+            return data
+
+        vh = read(1024, 512)
+        require(vh == read(size - 1024, 512), "header copies differ")
+        require(vh[:4] == b"HX\x00\x05", "expected HFSX version 5")
+        flags, jib = struct.unpack_from(">I4xI", vh, 4)
+        files, folders, bs, total, free = struct.unpack_from(">5I", vh, 32)
+        require(bs == 4096 and total * bs == size, "unexpected block geometry")
+        print(f"HFSX matching headers, {total} x {bs} bytes, flags {flags:#x}")
+        if flags & 0x2000:
+            jflags, start, length = struct.unpack(">I32xQQ", read(jib * bs, 52))
+            require(jflags & 1 and length and start + length <= size, "invalid journal range")
+            print(f"journal flags {jflags:#x}, offset {start}, size {length}, "
+                  f"needs initialization {bool(jflags & 4)}")
+        require(flags & 0x100 and not (flags & 0x800), "unclean unmount or inconsistent volume")
+
+        def fork(desc, limit):
+            length, _, count = struct.unpack_from(">QII", desc)
+            require(0 < length <= count * bs <= limit, "unexpected fork length")
+            parts = []
+            for start, blocks in struct.iter_unpack(">II", desc[16:80]):
+                if blocks:
+                    require(start and start + blocks <= total, "invalid inline extent")
+                    parts.append((start, blocks))
+            require(sum(n for _, n in parts) == count, "fork needs extent overflow records")
+            return b"".join(read(a * bs, n * bs) for a, n in parts)[:length]
+
+        # Small volumes pad the bitmap to an allocation block. Ignore slack
+        # beyond the recorded number of allocation blocks, including tail bits.
+        valid = (total + 7) // 8
+        bitmap = fork(vh[112:192], ((valid + bs - 1) // bs) * bs)
+        require(len(bitmap) >= valid, "bitmap size mismatch")
+        used = sum(b.bit_count() for b in bitmap[:total // 8])
+        if total % 8:
+            used += (bitmap[total // 8] >> (8 - total % 8)).bit_count()
+        require(total - used == free, "free block mismatch")
+        print(f"bitmap matches header, {free} free allocation blocks")
+
+        cat = memoryview(fork(vh[272:352], 512 << 20))
+        records, first, last, ns, _, nodes = struct.unpack_from(">IIIHHI", cat, 20)
+        require(ns in (4096, 8192, 16384, 32768) and nodes * ns <= len(cat), "bad B-tree size")
+        current, previous, seen = first, 0, set()
+        objects, threads, targets = {}, {}, {}
+        names = {"launchd", "SpringBoard"}
+        count = nf = nd = 0
+        while current:
+            require(current < nodes and current not in seen, "catalog loop or invalid node")
+            seen.add(current)
+            node = cat[current * ns:(current + 1) * ns]
+            nxt, prev, kind, height, nr = struct.unpack_from(">IIbBH", node)
+            require(prev == previous and kind == -1 and height == 1, "invalid catalog leaf")
+            require(0 < nr < ns // 2, "invalid record count")
+            offsets = struct.unpack_from(f">{nr+1}H", node, ns - 2 * (nr + 1))[::-1]
+            require(offsets[0] >= 14 and offsets[-1] <= ns - 2 * (nr + 1), "bad offsets")
+            for a, b in zip(offsets, offsets[1:]):
+                require(a + 10 <= b, "short or unordered catalog record")
+                length, parent, chars = struct.unpack_from(">HIH", node, a)
+                require(length == 6 + 2 * chars and a + length + 4 <= b, "invalid key")
+                name = bytes(node[a + 8:a + length + 2]).decode("utf-16-be")
+                body = node[a + length + 2:b]
+                typ = struct.unpack_from(">H", body)[0]
+                if typ in (1, 2):
+                    require(len(body) >= (88 if typ == 1 else 248), "short catalog object")
+                    cnid = struct.unpack_from(">I", body, 8)[0]
+                    require(cnid not in objects, "duplicate catalog ID")
+                    objects[cnid] = (typ, parent, name)
+                    nf += typ == 2
+                    nd += typ == 1
+                    if typ == 2 and name in names:
+                        targets[cnid] = bytes(body)
+                else:
+                    require(typ in (3, 4) and not chars and parent not in threads, "bad thread")
+                    require(len(body) >= 10, "short catalog thread")
+                    pid, n = struct.unpack_from(">IH", body, 4)
+                    require(10 + 2 * n <= len(body), "short thread name")
+                    label = bytes(body[10:10 + 2 * n]).decode("utf-16-be")
+                    threads[parent] = (typ - 2, pid, label)
+                count += 1
+            previous, current = current, nxt
+        require(previous == last and count == records, "leaf tail or record count mismatch")
+        require((nf, nd - 1) == (files, folders), "catalog/header count mismatch")
+        require(threads == objects, "catalog threads and objects differ")
+        print(f"{len(seen)} leaves, {count} records, {nf} files, {nd - 1} folders plus root")
+
+        selected = {}
+        for cnid, body in targets.items():
+            parts = []
+            for _ in range(256):
+                if cnid == 2:
+                    break
+                _, cnid, name = objects[cnid]
+                parts.append(name)
+            require(cnid == 2, "bad parent chain")
+            selected["/" + "/".join(reversed(parts))] = body
+        paths = ["/sbin/launchd"]
+        if diagnostic is None:
+            paths.append("/System/Library/CoreServices/SpringBoard.app/SpringBoard")
+        else:
+            require((1, 2, "dev") in objects.values(), "missing /dev directory")
+            require(not flags & 0x2000, "expected an unjournaled test disk")
+        for name in paths:
+            require(name in selected, f"missing {name}")
+            body = selected[name]
+            uid, gid, mode = struct.unpack_from(">II2xH", body, 32)
+            require(mode & 0o111, f"missing execute bits for {name}")
+            data = fork(body[88:168], 64 << 20)
+            require(data[:8] == b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01", f"unexpected Mach-O in {name}")
+            if diagnostic is not None:
+                require((uid, gid, mode) == (0, 0, 0o100755), "bad diagnostic permissions")
+                require(data == diagnostic.read_bytes(), "diagnostic executable differs")
+            print(f"{name} arm64 uid={uid} gid={gid} mode={mode:o} bytes={len(data)} "
+                  f"sha256={hashlib.sha256(data).hexdigest()}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", type=Path)
+    parser.add_argument("--diagnostic", type=Path, help="check a fixture against this PID 1 Mach-O")
+    args = parser.parse_args()
+    inspect(args.image, args.diagnostic)

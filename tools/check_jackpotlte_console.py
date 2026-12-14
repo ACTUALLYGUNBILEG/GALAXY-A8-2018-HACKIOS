@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Run the linked ARM64 PID 1 console trace.
+
+Unicorn executes open_nocancel, copyinstr and _bcopyinstr from a development
+kernel with a simulated VFS. Exercise the compiled write markers with
+simulated writes. Stub process identity, boot arguments, VM validation and the screen.
+No phone, real filesystem or kernel boot is involved.
+"""
+import argparse
+from pathlib import Path
+import struct
+
+from unicorn import Uc, UcError, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UC_ERR_WRITE_UNMAPPED
+from unicorn.arm64_const import (
+    UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3,
+    UC_ARM64_REG_SP, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_X5,
+)
+
+from mkpayload_jackpotlte import parse_macho
+from patch_v10_bootcpu_signal import parse_macho as read_symbols
+
+
+# Slide kernel addresses into low memory for Unicorn. Leave address 0 unmapped.
+SLIDE = 0xfffffff000000000
+STACK = 0x30000000
+TOP = STACK + 0x10000
+ARGS = 0x40000000
+PATH = 0x1000005c4
+CONSOLE = b"/dev/console\0"
+
+
+def machine(data, segments):
+    cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    for s in segments:
+        if s["name"] not in ("__TEXT", "__TEXT_EXEC", "__DATA", "__DATA_CONST"):
+            continue
+        addr, off = s["vmaddr"] - SLIDE, s["fileoff"]
+        cpu.mem_map(addr, s["vmsize"])
+        cpu.mem_write(addr, data[off:off + s["filesize"]])
+    cpu.mem_map(STACK, TOP - STACK)
+    cpu.mem_map(ARGS, 4096)
+    cpu.mem_map(PATH & ~4095, 4096)
+    return cpu
+
+
+def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,
+          fault=False, seen=False, reproduce=False, open_error=0):
+    cpu = machine(data, segments)
+    cpu.mem_write(PATH, path)
+    cpu.mem_write(ARGS, struct.pack("<QQQ", PATH, 2, 0))
+    cpu.mem_write(symbols["_open_nocancel.console_seen"], bytes([seen]))
+    cpu.reg_write(UC_ARM64_REG_SP, TOP)
+    cpu.reg_write(UC_ARM64_REG_X0, ARGS + 64)
+    cpu.reg_write(UC_ARM64_REG_X1, ARGS)
+    cpu.reg_write(UC_ARM64_REG_X2, ARGS + 128)
+    stop = ARGS + 1024
+    cpu.reg_write(UC_ARM64_REG_LR, stop)
+    copies, markers, opens = [], [], []
+
+    def hook(mu, addr, size, _):
+        x0, x1, x2, x3 = [mu.reg_read(reg) for reg in (
+            UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3)]
+        if addr == symbols["_proc_pid"]:
+            result = pid
+        elif addr == symbols["_PE_parse_boot_argn"]:
+            assert mu.mem_read(x0, 3) == b"rd\0" and len(rd) < x2
+            mu.mem_write(x1, rd + b"\0")
+            result = 1
+        elif addr == symbols["_copyinstr"]:
+            assert x0 == PATH and x2 == len(CONSOLE)
+            copies.append(x3)
+            if not reproduce:
+                assert mu.reg_read(UC_ARM64_REG_SP) <= x3 <= TOP - 8 and x3 % 8 == 0
+                assert x3 + 8 <= x1 or x3 >= x1 + x2
+                # A nonzero sentinel checks that XNU clears the slot even on error.
+                mu.mem_write(x3, b"\xff" * 8)
+            return
+        elif addr == symbols["_copy_validate"]:
+            result = 14 if fault else 0
+        elif addr in (symbols["_vfs_context_current"], symbols["_vfs_context_proc"]):
+            result = ARGS + 64
+        elif addr == symbols["_vfs_context_is64bit"]:
+            result = 1
+        elif addr == symbols["_kalloc_type_impl_internal"]:
+            result = ARGS + 2048
+        elif addr == symbols["_kfree_type_impl_internal"]:
+            assert x1 == ARGS + 2048
+            result = 0
+        elif addr == symbols["_open1"]:
+            assert x2 == 2 and x3 == ARGS + 2048
+            opens.append(x0)
+            result = open_error
+        elif addr == symbols["_sweet_early_mark"]:
+            markers.append((x0, bytes(mu.mem_read(x1, 64)).split(b"\0")[0]))
+            result = 0
+        else:
+            return
+        mu.reg_write(UC_ARM64_REG_X0, result)
+        mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
+
+    cpu.hook_add(UC_HOOK_CODE, hook)
+    try:
+        cpu.emu_start(symbols["_open_nocancel"], stop, count=1500)
+    except UcError as exc:
+        if not reproduce or exc.errno != UC_ERR_WRITE_UNMAPPED:
+            raise
+        pc = cpu.reg_read(UC_ARM64_REG_PC) + SLIDE
+        lr = cpu.reg_read(UC_ARM64_REG_LR) + SLIDE
+        assert copies == [0] and not markers
+        assert pc == 0xfffffff007a776d8 and lr == 0xfffffff0074a4060
+        print(f"v37 reproduced PC={pc:#x} LR={lr:#x} x3=0")
+        return
+    assert not reproduce, "did not reproduce the photographed v37 abort"
+    assert cpu.reg_read(UC_ARM64_REG_PC) == stop and cpu.reg_read(UC_ARM64_REG_SP) == TOP
+    assert len(opens) == 1 and cpu.reg_read(UC_ARM64_REG_X0) == open_error
+    trace = not seen and pid == 1 and rd == b"md0"
+    assert len(copies) == int(trace)
+    if trace:
+        length, = struct.unpack("<Q", cpu.mem_read(copies[0], 8))
+        assert length == (0 if fault else min(len(path), len(CONSOLE)))
+    expected = []
+    if trace and not fault and path == CONSOLE:
+        expected = [(244, b"v38 PID 1 console open entered"),
+                    (245, b"PID 1 console open failed" if open_error else b"PID 1 console open succeeded")]
+    assert markers == expected, markers
+    print(f"{name} OK, marks={[s for s, _ in markers]}, simulated open returned {open_error}")
+
+
+def check_writes(data, symbols, segments, outcome, *, short=False):
+    """Check the actual on-screen labels, including a wrapped probe result."""
+    cpu = machine(data, segments)
+    failed = outcome == "OPEN FAIL"
+    stage = 266 if failed else 265
+    probe = b"eMMC busy" if failed else b"BOOT 4K read-only node ready"
+    cpu.mem_write(symbols["_emmc_probe_stage"], struct.pack("<I", stage))
+    cpu.mem_write(symbols["_emmc_probe_detail"], struct.pack("<Q", ARGS + 256))
+    cpu.mem_write(ARGS + 256, probe + b"\0")
+    marks = []
+
+    def hook(mu, addr, size, _):
+        x0, x1, x2 = [mu.reg_read(reg) for reg in (
+            UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2)]
+        if addr in (symbols["_proc_pid"], symbols["_IS_64BIT_PROCESS"]):
+            result = 1
+        elif addr == symbols["_PE_parse_boot_argn"]:
+            assert mu.mem_read(x0, 3) == b"rd\0" and x2 >= 4
+            mu.mem_write(x1, b"md0\0")
+            result = 1
+        elif addr == symbols["_copyin"]:
+            assert x0 == PATH and x2 == len(message)
+            mu.mem_write(x1, bytes(mu.mem_read(x0, x2)))
+            result = 0
+        elif addr == symbols["_uio_createwithbuffer"]:
+            result = ARGS + 512
+        elif addr == symbols["_uio_addiov"]:
+            assert x1 == PATH and x2 == len(message)
+            result = 0
+        elif addr == symbols["_writev_internal"]:
+            assert x1 == 3 and mu.reg_read(UC_ARM64_REG_X5) == ARGS + 128
+            count = len(message) - int(short and message == report)
+            mu.mem_write(ARGS + 128, struct.pack("<Q", count))
+            result = 0
+        elif addr == symbols["_sweet_early_mark"]:
+            marks.append((x0, bytes(mu.mem_read(x1, 64)).split(b"\0")[0]))
+            result = 0
+        else:
+            return
+        mu.reg_write(UC_ARM64_REG_X0, result)
+        mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
+
+    cpu.hook_add(UC_HOOK_CODE, hook)
+    tick = b"A530N PID 1: heartbeat\n"
+    report = b"A8 eMMC " + outcome.encode() + b"\n"
+    for message in (b"\n*** A530N XNU diagnostic PID 1 running (pid ", b"1", b") ***\n",
+                    tick, report, tick, tick):
+        cpu.mem_write(PATH, message)
+        cpu.mem_write(ARGS, struct.pack("<QQQ", 3, PATH, len(message)))
+        cpu.reg_write(UC_ARM64_REG_SP, TOP)
+        cpu.reg_write(UC_ARM64_REG_X0, ARGS + 64)
+        cpu.reg_write(UC_ARM64_REG_X1, ARGS)
+        cpu.reg_write(UC_ARM64_REG_X2, ARGS + 128)
+        cpu.reg_write(UC_ARM64_REG_LR, ARGS + 1024)
+        cpu.emu_start(symbols["_write_nocancel"], ARGS + 1024, count=2500)
+        assert cpu.reg_read(UC_ARM64_REG_PC) == ARGS + 1024
+    expected = {
+        "BOOT 4K PASS": b"PID 1 BOOT 4K PASS",
+        "OPEN FAIL": b"PID 1 eMMC OPEN FAIL",
+        "READ FAIL": b"PID 1 eMMC READ FAIL",
+        "DATA MISMATCH": b"PID 1 BOOT DATA MISMATCH",
+    }[outcome]
+    assert [s for s, _ in marks] == [stage, 246, 247, 250, 251, 269, 270], marks
+    assert marks[0][1] == probe and marks[4][1] == b"PID 1 heartbeat write succeeded"
+    assert marks[5][1] == (b"PID 1 result write failed" if short else expected), marks
+    assert marks[6][1] == b"PID 1 heartbeat resumed"
+    print(f"{stage} / 269 {marks[5][1].decode()} / 270 OK")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kernel", type=Path)
+    parser.add_argument("--reproduce-v37", action="store_true",
+                        help="expect the exact photographed v37 PC and LR")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("run without -O to enable assertions")
+    data = args.kernel.read_bytes()
+    symbols = {k: v - SLIDE for k, v in read_symbols(data)[1].items()}
+    inputs = (data, symbols, parse_macho(data)["segments"])
+    if args.reproduce_v37:
+        check(*inputs, "v37", reproduce=True)
+        return
+    check(*inputs, "console")
+    check(*inputs, "console open denied", open_error=13)
+    check(*inputs, "short path", path=b"/dev/con\0")
+    check(*inputs, "wrong path", path=b"/dev/consolX\0")
+    check(*inputs, "long path", path=b"/dev/consoleX\0")
+    check(*inputs, "bad pointer", fault=True, open_error=14)
+    check(*inputs, "other PID", pid=2)
+    check(*inputs, "other root", rd=b"emmcroot0")
+    check(*inputs, "repeat console", seen=True)
+    for outcome in ("BOOT 4K PASS", "OPEN FAIL", "READ FAIL", "DATA MISMATCH"):
+        check_writes(*inputs, outcome)
+    check_writes(*inputs, "BOOT 4K PASS", short=True)
+
+
+if __name__ == "__main__":
+    main()
