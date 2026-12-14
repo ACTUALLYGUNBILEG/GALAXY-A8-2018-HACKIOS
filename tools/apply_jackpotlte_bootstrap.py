@@ -110,7 +110,7 @@ a5_clear_row"""),
 	a5_string(label);
 	sweet_early_putc('\\n');
 	a5_decon_flush();"""),
-        ("if (!a5_active || stage > 220) {", "if (!a5_active || stage > 260) {"),
+        ("if (!a5_active || stage > 220) {", "if (!a5_active || stage > 270) {"),
         ("""sweet_early_putc('\\n');
 	__asm__ volatile("dsb sy" ::: "memory");
 }
@@ -494,9 +494,8 @@ sweet_early_map_final(void)
          "\t}\n")
     ])
 
-    # Stage 243 is visible on the phone, but the diagnostic PID 1 heartbeat
-    # is not. Trace its first console open/write, first timed sleep, and first
-    # heartbeat write. These markers are one-shot and do not spam the screen.
+    # Console output itself is not visible on the early framebuffer. Identify
+    # the heartbeat and storage result by exact messages, never write order.
     patch(tree, "bsd/vfs/vfs_syscalls.c", [
         ("#include <sys/stdio.h>\n",
          "#include <arm64/sweet_early.h>\n#include <sys/stdio.h>\n"),
@@ -506,8 +505,13 @@ sweet_early_map_final(void)
          "\t           uap->mode, AT_FDCWD, UIO_USERSPACE, retval);\n}\n",
          "open_nocancel(proc_t p, struct open_nocancel_args *uap,\n"
          "    int32_t *retval)\n{\n"
-         "\tint trace_pid1 = p != NULL && proc_pid(p) == 1;\n"
+         "\tstatic int console_seen;\n"
+         "\tchar path[sizeof(\"/dev/console\")];\n"
+         "\tint trace_pid1 = !console_seen && p != NULL && proc_pid(p) == 1 &&\n"
+         "\t    copyinstr(uap->path, path, sizeof(path), NULL) == 0 &&\n"
+         "\t    strcmp(path, \"/dev/console\") == 0;\n"
          "\tint error;\n\n"
+         "\tif (trace_pid1) console_seen = 1;\n"
          "\tif (trace_pid1) sweet_early_mark(244, \"PID 1 console open entered\");\n"
          "\terror = openat_internal(vfs_context_current(), uap->path, uap->flags,\n"
          "\t           uap->mode, AT_FDCWD, UIO_USERSPACE, retval);\n"
@@ -518,29 +522,51 @@ sweet_early_map_final(void)
 
     patch(tree, "bsd/kern/sys_generic.c", [
         ("#include <sys/systm.h>\n",
-         "#include <sys/systm.h>\n#include <arm64/sweet_early.h>\n"),
+         "#include <sys/systm.h>\n#include <arm64/sweet_early.h>\n#include <pexpert/pexpert.h>\n"),
         ("write_nocancel(struct proc *p, struct write_nocancel_args *uap, user_ssize_t *retval)\n{\n"
          "\treturn write_internal(p, uap->fd, uap->cbuf, uap->nbyte, (off_t)-1, 0,\n"
          "\t           NULL, retval);\n}\n",
          "write_nocancel(struct proc *p, struct write_nocancel_args *uap, user_ssize_t *retval)\n{\n"
-         "\tstatic int pid1_write_count;\n"
-         "\tint trace_first_write = 0;\n"
-         "\tint trace_heartbeat_write = 0;\n"
-         "\tint error;\n\n"
-         "\tif (p != NULL && proc_pid(p) == 1) {\n"
-         "\t\tpid1_write_count++;\n"
-         "\t\ttrace_first_write = pid1_write_count == 1;\n"
-         "\t\ttrace_heartbeat_write = pid1_write_count == 4;\n"
-         "\t}\n"
-         "\tif (trace_first_write) sweet_early_mark(246, \"PID 1 first console write entered\");\n"
-         "\tif (trace_heartbeat_write) sweet_early_mark(250, \"PID 1 heartbeat write entered\");\n"
-         "\terror = write_internal(p, uap->fd, uap->cbuf, uap->nbyte, (off_t)-1, 0,\n"
-         "\t           NULL, retval);\n"
-         "\tif (trace_first_write) sweet_early_mark(247, error == 0 ?\n"
-         "\t    \"PID 1 first console write succeeded\" : \"PID 1 first console write failed\");\n"
-         "\tif (trace_heartbeat_write) sweet_early_mark(251, error == 0 ?\n"
-         "\t    \"PID 1 heartbeat write succeeded\" : \"PID 1 heartbeat write failed\");\n"
-         "\treturn error;\n}\n"),
+         r"""	static unsigned int seen;
+	static int heartbeat, result, finished;
+	char message[32], rd[16] = { 0 };
+	int first = 0, tick = 0;
+	const char *status = NULL;
+	if (!finished && seen < 10 && p && proc_pid(p) == 1 &&
+	    PE_parse_boot_argn("rd", rd, sizeof(rd)) && strcmp(rd, "md0") == 0) {
+		first = ++seen == 1;
+		if (uap->nbyte <= sizeof(message) &&
+		    copyin(uap->cbuf, message, uap->nbyte) == 0) {
+#define A8_MATCH(s) (uap->nbyte == sizeof(s) - 1 && memcmp(message, s, sizeof(s) - 1) == 0)
+			tick = A8_MATCH("A530N PID 1: heartbeat\n");
+			if (A8_MATCH("A8 eMMC BOOT 4K PASS\n")) status = "PID 1 BOOT 4K PASS";
+			if (A8_MATCH("A8 eMMC OPEN FAIL\n")) status = "PID 1 eMMC OPEN FAIL";
+			if (A8_MATCH("A8 eMMC READ FAIL\n")) status = "PID 1 eMMC READ FAIL";
+			if (A8_MATCH("A8 eMMC DATA MISMATCH\n")) status = "PID 1 BOOT DATA MISMATCH";
+#undef A8_MATCH
+		}
+	}
+	if (first) sweet_early_mark(246, "PID 1 first console write entered");
+	if (tick && !heartbeat) sweet_early_mark(250, "PID 1 heartbeat write entered");
+	int error = write_internal(p, uap->fd, uap->cbuf, uap->nbyte, (off_t)-1, 0,
+	    NULL, retval);
+	int ok = error == 0 && (user_size_t)*retval == uap->nbyte;
+	if (first) sweet_early_mark(247, ok ?
+	    "PID 1 first console write succeeded" : "PID 1 first console write failed");
+	if (tick && !heartbeat) {
+		sweet_early_mark(251, ok ? "PID 1 heartbeat write succeeded" : "PID 1 heartbeat write failed");
+		heartbeat = 1;
+	}
+	if (status && !result) {
+		sweet_early_mark(269, ok ? status : "PID 1 result write failed");
+		result = 1;
+	} else if (tick && result) {
+		sweet_early_mark(270, ok ? "PID 1 heartbeat resumed" : "PID 1 next heartbeat failed");
+		finished = 1;
+	}
+	return error;
+}
+"""),
         ("select_nocancel(struct proc *p, struct select_nocancel_args *uap, int32_t *retval)\n{\n"
          "\tuint64_t timeout = 0;\n",
          "select_nocancel(struct proc *p, struct select_nocancel_args *uap, int32_t *retval)\n{\n"

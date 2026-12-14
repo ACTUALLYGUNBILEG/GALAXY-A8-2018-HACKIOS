@@ -3,12 +3,13 @@
  *
  * The Samsung bootloader has already selected the eMMC user area and set up
  * its clocks and pads. Do not reset that state or send any write command.
- * It reads GPT sectors and, only in explicit probe mode 3, serves a
- * read-only block device for PID 1's one-block read check.
+ * Probe mode 3 exports only the first 4 KiB of BOOT to diagnostic md0.
+ * The independent root path never accepts BOOT.
  * The host register map and FIFO width rules follow the working downstream
  * dw_mmc / dw_mmc-exynos driver for the SM-A510F.
  */
 #if defined(ARM64_BOARD_CONFIG_A5XELTE)
+#include <arm64/sweet_early.h>
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/buf.h>
@@ -65,6 +66,7 @@ static uint32_t emmc_secsize = DEV_BSIZE;
 static uint8_t emmc_bounce[512];
 static dev_t emmc_bdev;
 static bool emmc_ready;
+static bool emmc_diag;
 static LCK_GRP_DECLARE(jackpotlte_emmc_grp, "jackpotlte_emmc");
 static LCK_MTX_DECLARE(jackpotlte_emmc_lock, &jackpotlte_emmc_grp);
 static int jackpotlte_emmc_register(void);
@@ -135,8 +137,8 @@ emmc_read_sector(uint32_t lba, uint8_t *sector)
 	for (unsigned i = 0; i < 4000000; i++) {
 		uint32_t pending = emmc_rd(EMMC_RINTSTS);
 		if (pending & INT_ERRORS) {
-			printf("A8 eMMC: CMD17 error rint=%x status=%x words=%u/%u first=%02x tcbc=%u tbbc=%u\n",
-			    pending, emmc_rd(EMMC_STATUS), read_words, words, data[0],
+			printf("A8 eMMC: CMD17 error rint=%x status=%x words=%u/%u tcbc=%u tbbc=%u\n",
+			    pending, emmc_rd(EMMC_STATUS), read_words, words,
 			    emmc_rd(EMMC_TCBCNT), emmc_rd(EMMC_TBBCNT));
 			error = EIO;
 			goto out;
@@ -168,8 +170,8 @@ emmc_read_sector(uint32_t lba, uint8_t *sector)
 			break;
 		}
 		if (i == 3999999) {
-			printf("A8 eMMC: CMD17 timeout rint=%x words=%u/%u first=%02x tcbc=%u tbbc=%u\n",
-			    pending, read_words, words, data[0],
+			printf("A8 eMMC: CMD17 timeout rint=%x words=%u/%u tcbc=%u tbbc=%u\n",
+			    pending, read_words, words,
 			    emmc_rd(EMMC_TCBCNT), emmc_rd(EMMC_TBBCNT));
 			error = ETIMEDOUT;
 			goto out;
@@ -212,13 +214,11 @@ static int
 emmc_find_partition(const char *want)
 {
 	uint8_t hdr[512], entry[512];
-	if (want == NULL || (strcmp(want, "SYSTEM") && strcmp(want, "USERDATA"))) {
-		printf("A8 eMMC: partition must be SYSTEM or USERDATA\n");
+	uint64_t match_lba = 0, match_count = 0;
+	if (emmc_ready || !want || (emmc_diag ? strcmp(want, "BOOT") :
+	    (strcmp(want, "SYSTEM") && strcmp(want, "USERDATA")))) {
 		return EINVAL;
 	}
-	strlcpy(emmc_partition_name, want, sizeof(emmc_partition_name));
-	emmc_first_lba = 0;
-	emmc_nsectors = 0;
 	int error = emmc_read_sector(1, hdr);
 	if (error) {
 		return error;
@@ -243,9 +243,13 @@ emmc_find_partition(const char *want)
 	uint32_t entry_size = emmc_le32(hdr + 84);
 	if (entry_lba < 2 || entry_lba > 1024 || nentries == 0 ||
 	    nentries > 128 || (nentries & 3u) || entry_size != 128 ||
+	    first_usable < entry_lba + nentries / 4 ||
 	    first_usable > last_usable || last_usable > UINT32_MAX) {
 		printf("A8 eMMC: unsupported GPT layout\n");
 		return ENXIO;
+	}
+	if (emmc_diag) {
+		sweet_early_mark(263, "GPT header CRC OK, reading entries");
 	}
 	uint32_t crc = ~0u;
 	for (uint32_t s = 0; s < nentries / 4; s++) {
@@ -256,9 +260,12 @@ emmc_find_partition(const char *want)
 		crc = emmc_crc32(crc, entry, 512);
 		for (uint32_t j = 0; j < 4; j++) {
 			const uint8_t *p = entry + j * 128;
+			if (!emmc_le64(p) && !emmc_le64(p + 8)) {
+				continue; /* Unused entry, irrespective of stale name. */
+			}
 			bool match = true;
-			for (unsigned k = 0; k <= strlen(emmc_partition_name); k++) {
-				if (p[56 + k * 2] != (uint8_t)emmc_partition_name[k] ||
+			for (unsigned k = 0; k <= strlen(want); k++) {
+				if (p[56 + k * 2] != (uint8_t)want[k] ||
 				    p[57 + k * 2] != 0) {
 					match = false;
 					break;
@@ -267,15 +274,12 @@ emmc_find_partition(const char *want)
 			if (match) {
 				uint64_t first = emmc_le64(p + 32);
 				uint64_t last = emmc_le64(p + 40);
-				if (first == 0 && last == 0) {
-					continue;
-				}
-				if (first < first_usable || last > last_usable || first > last ||
-				    last - first == UINT64_MAX) {
+				if (match_count || first < first_usable || last > last_usable ||
+				    first > last) {
 					return EINVAL;
 				}
-				emmc_first_lba = first;
-				emmc_nsectors = last - first + 1;
+				match_lba = first;
+				match_count = last - first + 1;
 			}
 		}
 	}
@@ -283,10 +287,14 @@ emmc_find_partition(const char *want)
 		printf("A8 eMMC: GPT entries CRC mismatch\n");
 		return EIO;
 	}
-	if (!emmc_nsectors) {
-		printf("A8 eMMC: %s partition not found\n", emmc_partition_name);
+	if (!match_count || (emmc_diag && match_count != 65536)) {
+		printf("A8 eMMC: missing or unexpected %s partition\n", want);
 		return ENXIO;
 	}
+	/* Publish only after validating the complete array. BOOT is 32 MiB. */
+	strlcpy(emmc_partition_name, want, sizeof(emmc_partition_name));
+	emmc_first_lba = match_lba;
+	emmc_nsectors = emmc_diag ? 4096 / DEV_BSIZE : match_count;
 	printf("A8 eMMC: GPT %s first=%llu sectors=%llu read-only\n",
 	    emmc_partition_name, emmc_first_lba, emmc_nsectors);
 	return 0;
@@ -312,7 +320,7 @@ emmc_map_host(void)
 	}
 	if (SecureDTLookupEntry(NULL, "/jackpotlte-emmc", &node) != kSuccess ||
 	    SecureDTGetProperty(node, "reg", (void const **)&reg, &size) != kSuccess ||
-	    size < 2 * sizeof(uintptr_t) || reg[0] != 0x13500000u || reg[1] < 0x2000u) {
+	    size != 2 * sizeof(uintptr_t) || reg[0] != 0x13500000u || reg[1] != 0x2000u) {
 		printf("A8 eMMC: missing or unexpected ADT register window\n");
 		return ENXIO;
 	}
@@ -335,19 +343,39 @@ jackpotlte_emmc_probe(void)
 	    (requested != 2 && requested != 3)) {
 		return;
 	}
-	if (!emmc_map_host()) {
-		int error = emmc_scan_gpt();
-		if (error) {
-			printf("A8 eMMC: read-only GPT scan failed (%d)\n", error);
-		} else if (requested == 3) {
-			error = jackpotlte_emmc_register();
-			if (error) {
-				printf("A8 eMMC: read-only provider registration failed (%d)\n",
-				    error);
-			} else {
-				printf("A8 eMMC: read-only block provider registered; md0 remains root\n");
-			}
+	if (emmc_ready || emmc_diag) {
+		return;
+	}
+	if (requested == 3) {
+		char rd[16] = { 0 }, part[16] = { 0 };
+		emmc_diag = true;
+		if (!PE_parse_boot_argn("rd", rd, sizeof(rd)) || strcmp(rd, "md0") ||
+		    !PE_parse_boot_argn("emmcpart", part, sizeof(part)) || strcmp(part, "BOOT")) {
+			sweet_early_mark(266, "v37 requires md0 and BOOT");
+			return;
 		}
+		sweet_early_mark(261, "v37 mapping eMMC host");
+	}
+	int error = emmc_map_host();
+	if (!error) {
+		if (emmc_diag) {
+			sweet_early_mark(262, "eMMC reading GPT header");
+		}
+		error = emmc_scan_gpt();
+	}
+	if (error) {
+		printf("A8 eMMC: read-only GPT scan failed (%d)\n", error);
+		if (emmc_diag) {
+			sweet_early_mark(266, error == ETIMEDOUT ? "eMMC timeout" :
+			    error == EBUSY ? "eMMC busy" :
+			    error == EIO ? "eMMC transfer or CRC error" :
+			    "eMMC host, GPT or BOOT invalid");
+		}
+	} else if (emmc_diag) {
+		sweet_early_mark(264, "GPT entries CRC OK, BOOT 32 MiB");
+		error = jackpotlte_emmc_register();
+		sweet_early_mark(error ? 266 : 265, error ?
+		    "eMMC devfs registration failed" : "BOOT 4K read-only node ready");
 	}
 }
 
@@ -387,7 +415,7 @@ jackpotlte_emmc_strategy(buf_t bp)
 		error = EROFS;
 		goto done;
 	}
-	if (buf_blkno(bp) < 0) {
+	if (buf_blkno(bp) < 0 || (uint64_t)buf_blkno(bp) > part_bytes / emmc_secsize) {
 		error = EINVAL;
 		goto done;
 	}
@@ -404,6 +432,9 @@ jackpotlte_emmc_strategy(buf_t bp)
 		goto done;
 	}
 
+	if (emmc_diag) {
+		sweet_early_mark(267, "eMMC BOOT strategy read entered");
+	}
 	lck_mtx_lock(&jackpotlte_emmc_lock);
 	for (uint32_t done_bytes = 0; done_bytes < count;) {
 		uint64_t pos = off + done_bytes;
@@ -422,6 +453,9 @@ jackpotlte_emmc_strategy(buf_t bp)
 	buf_unmap(bp);
 
 done:
+	if (emmc_diag) {
+		sweet_early_mark(268, error ? "BOOT block read failed" : "BOOT block read returned");
+	}
 	if (error) {
 		buf_seterror(bp, error);
 	}
@@ -442,6 +476,10 @@ jackpotlte_emmc_ioctl(__unused dev_t dev, u_long cmd, caddr_t data,
 	case DKIOCSETBLOCKSIZE:
 		if (is_char) {
 			return ENODEV;
+		}
+		/* spec_open sets 512, asks for the count, then restores 512. */
+		if (emmc_diag) {
+			return *f == DEV_BSIZE ? 0 : EINVAL;
 		}
 		if (*f < DEV_BSIZE || *f > 4096 || (*f & (*f - 1))) {
 			return EINVAL;
@@ -549,20 +587,29 @@ jackpotlte_emmc_register(void)
 	if (bmajor < 0) {
 		return ENXIO;
 	}
-	cmajor = cdevsw_add_with_bdev(-1, &jackpotlte_emmc_cdevsw, bmajor);
-	if (cmajor < 0) {
-		return ENXIO;
-	}
 	emmc_bdev = makedev(bmajor, 0);
 	block_node = devfs_make_node(emmc_bdev, DEVFS_BLOCK, UID_ROOT, GID_OPERATOR,
-	    0640, "emmcroot0");
+	    emmc_diag ? 0400 : 0440, "emmcroot0");
 	if (block_node == NULL) {
+		bdevsw_remove(bmajor, &jackpotlte_emmc_bdevsw);
 		return ENOMEM;
 	}
+	if (emmc_diag) {
+		emmc_ready = true;
+		return 0;
+	}
+	cmajor = cdevsw_add_with_bdev(-1, &jackpotlte_emmc_cdevsw, bmajor);
+	if (cmajor < 0) {
+		devfs_remove(block_node);
+		bdevsw_remove(bmajor, &jackpotlte_emmc_bdevsw);
+		return ENXIO;
+	}
 	char_node = devfs_make_node(makedev(cmajor, 0), DEVFS_CHAR, UID_ROOT,
-	    GID_OPERATOR, 0640, "remmcroot0");
+	    GID_OPERATOR, 0440, "remmcroot0");
 	if (char_node == NULL) {
 		devfs_remove(block_node);
+		cdevsw_remove(cmajor, &jackpotlte_emmc_cdevsw);
+		bdevsw_remove(bmajor, &jackpotlte_emmc_bdevsw);
 		return ENOMEM;
 	}
 	emmc_ready = true;
@@ -578,13 +625,16 @@ jackpotlte_emmc_rootdev(dev_t *dev)
 	char want[sizeof(emmc_partition_name)] = "USERDATA";
 	(void)PE_parse_boot_argn("emmcroot", want, sizeof(want));
 	want[sizeof(want) - 1] = '\0';
+	if (emmc_diag || (emmc_ready && strcmp(want, emmc_partition_name))) {
+		return EINVAL;
+	}
 	if (!emmc_regs) {
 		error = emmc_map_host();
 		if (error) {
 			return error;
 		}
 	}
-	if (!emmc_ready || strcmp(want, emmc_partition_name) != 0) {
+	if (!emmc_ready) {
 		error = emmc_find_partition(want);
 		if (error) {
 			return error;

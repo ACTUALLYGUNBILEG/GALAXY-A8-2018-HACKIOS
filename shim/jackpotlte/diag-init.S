@@ -53,7 +53,8 @@ _start:
 	sub	x2, x2, x1
 	bl	write_console
 
-	bl	emmc_read_test
+	/* Keep the baseline heartbeat even if the block device stalls. */
+	mov	x21, #1
 
 tick:
 	/* select(0, NULL, NULL, NULL, &5s) as a portable sleep. */
@@ -69,48 +70,76 @@ tick:
 	adr	x2, alive_end
 	sub	x2, x2, x1
 	bl	write_console
+	cbz	x21, tick
+	mov	x21, #0
+	bl	emmc_read_test
 	b	tick
 
-/* Try exactly one 512-byte read from the selected read-only GPT partition. */
+/* Check the bytes delivered to userspace, not just a successful syscall.
+ * Tail-branch to write_console so its ret uses the caller's link register. */
 emmc_read_test:
 	adr	x0, emmc_path
 	mov	x1, #O_RDONLY
 	mov	x2, #0
 	mov	x16, #SYS_open
 	svc	#0x80
-	b.cs	emmc_fail
+	b.cs	emmc_open_fail
 	mov	x20, x0
 
-	sub	sp, sp, #512
+	sub	sp, sp, #4096
 	mov	x0, x20
 	mov	x1, sp
-	mov	x2, #512
+	mov	x2, #4096
 	mov	x16, #SYS_read
 	svc	#0x80
-	add	sp, sp, #512
-	b.cs	emmc_close_fail
-	cmp	x0, #512
-	b.ne	emmc_close_fail
+	b.cs	emmc_read_fail
+	cmp	x0, #4096
+	b.ne	emmc_read_fail
 
-	mov	x0, x20
-	mov	x16, #SYS_close
-	svc	#0x80
+	/* Android boot v0 magic, page size, padded A530N board and ARM64 shim. */
+	adr	x9, expected_header
+	ldr	x10, [x9]
+	ldr	x11, [sp]
+	cmp	x10, x11
+	b.ne	emmc_mismatch
+	ldr	w10, [sp, #36]
+	cmp	w10, #2048
+	b.ne	emmc_mismatch
+	ldp	x10, x11, [x9, #8]
+	ldp	x12, x13, [sp, #48]
+	cmp	x10, x12
+	ccmp	x11, x13, #0, eq
+	b.ne	emmc_mismatch
+	ldr	w10, [x9, #24]
+	ldr	w11, [sp, #2104]
+	cmp	w10, w11
+	b.ne	emmc_mismatch
 	adr	x1, emmc_pass
-	adr	x2, emmc_pass_end
-	sub	x2, x2, x1
-	bl	write_console
-	ret
-
-emmc_close_fail:
+	adr	x2, emmc_read_error
+	b	emmc_close
+emmc_read_fail:
+	adr	x1, emmc_read_error
+	adr	x2, emmc_wrong_data
+	b	emmc_close
+emmc_mismatch:
+	adr	x1, emmc_wrong_data
+	adr	x2, emmc_open_error
+emmc_close:
+	add	sp, sp, #4096
+	mov	x22, x1
+	sub	x23, x2, x1
 	mov	x0, x20
 	mov	x16, #SYS_close
 	svc	#0x80
-emmc_fail:
-	adr	x1, emmc_failure
-	adr	x2, emmc_failure_end
+	mov	x1, x22
+	mov	x2, x23
+	b	write_console
+
+emmc_open_fail:
+	adr	x1, emmc_open_error
+	adr	x2, emmc_end
 	sub	x2, x2, x1
-	bl	write_console
-	ret
+	b	write_console
 
 /* write(x19, x1, x2) */
 write_console:
@@ -126,6 +155,8 @@ hang:
 five_sec:
 	.quad	5
 	.quad	0
+expected_header:
+	.ascii	"ANDROID!SRPQH21B008KU\0\0\0ARMd"
 console_path:
 	.asciz	"/dev/console"
 emmc_path:
@@ -138,8 +169,11 @@ alive:
 	.ascii	"A530N PID 1: heartbeat\n"
 alive_end:
 emmc_pass:
-	.ascii	"A8 eMMC block read: PASS (512 bytes, read-only)\n"
-emmc_pass_end:
-emmc_failure:
-	.ascii	"A8 eMMC block read: FAIL (provider missing or read error)\n"
-emmc_failure_end:
+	.ascii	"A8 eMMC BOOT 4K PASS\n"
+emmc_read_error:
+	.ascii	"A8 eMMC READ FAIL\n"
+emmc_wrong_data:
+	.ascii	"A8 eMMC DATA MISMATCH\n"
+emmc_open_error:
+	.ascii	"A8 eMMC OPEN FAIL\n"
+emmc_end:
