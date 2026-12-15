@@ -34,6 +34,12 @@ echo "diagnostic_launchd_bytes=$(stat -f %z "$source_dir/sbin/launchd") sha256=$
 # Keep the CI HFS+ control and export its exact executable for the HFSX build.
 cp "$source_dir/sbin/launchd" "$out_dir/jackpotlte-diag.mach"
 
+# Keep the BOOT-header diagnostic in the HFS+ control. The direct root
+# trial must use the VFS readback program on its own HFSX volume.
+xcrun clang -target arm64-apple-ios16.0 -DA8_EMMC_ROOT=1 -c \
+  "$work_dir/diagnostic-init.S" -o "$work_dir/emmc-init.o"
+python3 "$mkinit_py" "$work_dir/emmc-init.o" "$out_dir/jackpotlte-emmc-init.mach"
+
 hdiutil create -size 8m -fs HFS+ -volname A8XNUROOT \
   -layout NONE -format UDRW -srcfolder "$source_dir" -o "$image"
 

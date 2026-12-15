@@ -4,7 +4,8 @@
  * The Samsung bootloader has already selected the eMMC user area and set up
  * its clocks and pads. Do not reset that state or send any write command.
  * Probe mode 3 exports only the first 4 KiB of BOOT to diagnostic md0.
- * The independent root path never accepts BOOT.
+ * A8HFSX selects only a fixed, validated 8 MiB filesystem in BOOT.
+ * No boot argument can specify an arbitrary BOOT offset or size.
  * The host register map and FIFO width rules follow the working downstream
  * dw_mmc / dw_mmc-exynos driver for the SM-A510F.
  */
@@ -67,6 +68,8 @@ static uint8_t emmc_bounce[512];
 static dev_t emmc_bdev;
 static bool emmc_ready;
 static bool emmc_diag;
+static bool emmc_fixture;
+static bool emmc_first_read;
 /* Written during setconf, before PID 1. Keep the original probe result
  * when the framebuffer wraps or a later strategy read fails. */
 static const char *emmc_probe_detail;
@@ -235,13 +238,44 @@ emmc_crc32(uint32_t crc, const uint8_t *data, size_t len)
 	return crc;
 }
 
+/* BOOT bytes [16,24) MiB. The loader ignores the disk after the ADT.
+ * Check both headers before exposing the range to the filesystem. */
+#define A8_ROOT_START (16u * 1024u * 1024u / DEV_BSIZE)
+#define A8_ROOT_COUNT (8u * 1024u * 1024u / DEV_BSIZE)
+static int
+emmc_check_fixture(uint64_t first)
+{
+	uint8_t primary[512], alternate[512];
+	int error = emmc_read_sector((uint32_t)(first + 2), primary);
+	if (!error) {
+		error = emmc_read_sector((uint32_t)(first + A8_ROOT_COUNT - 2), alternate);
+	}
+	if (error) {
+		return error;
+	}
+	/* HX, version 5, clean unjournaled fixture, 4096 x 2048 bytes.
+	 * The private disk contains only the diagnostic and three directories. */
+	static const uint8_t signature[] = { 'H', 'X', 0, 5, 0x80, 0, 1, 0 };
+	static const uint8_t geometry[] = {
+		0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0x10, 0, 0, 0, 8, 0
+	};
+	if (memcmp(primary, alternate, sizeof(primary)) ||
+	    memcmp(primary, signature, sizeof(signature)) ||
+	    memcmp(primary + 32, geometry, sizeof(geometry))) {
+		return EINVAL;
+	}
+	return 0;
+}
+
 static int
 emmc_find_partition(const char *want)
 {
 	uint8_t hdr[512], entry[512];
 	uint64_t match_lba = 0, match_count = 0;
-	if (emmc_ready || !want || (emmc_diag ? strcmp(want, "BOOT") :
-	    (strcmp(want, "SYSTEM") && strcmp(want, "USERDATA")))) {
+	bool fixture = want && !emmc_diag && !strcmp(want, "A8HFSX");
+	const char *label = fixture ? "BOOT" : want;
+	if (emmc_ready || !want || (!fixture && (emmc_diag ? strcmp(want, "BOOT") :
+	    (strcmp(want, "SYSTEM") && strcmp(want, "USERDATA"))))) {
 		return EINVAL;
 	}
 	int error = emmc_read_sector(1, hdr);
@@ -289,14 +323,17 @@ emmc_find_partition(const char *want)
 				continue; /* Unused entry, irrespective of stale name. */
 			}
 			bool match = true;
-			for (unsigned k = 0; k <= strlen(want); k++) {
-				if (p[56 + k * 2] != (uint8_t)want[k] ||
+			for (unsigned k = 0; k <= strlen(label); k++) {
+				if (p[56 + k * 2] != (uint8_t)label[k] ||
 				    p[57 + k * 2] != 0) {
 					match = false;
 					break;
 				}
 			}
 			if (match) {
+				if (fixture && s * 4 + j != 11) {
+					return EINVAL; /* BOOT must be mmcblk0p12 */
+				}
 				uint64_t first = emmc_le64(p + 32);
 				uint64_t last = emmc_le64(p + 40);
 				if (match_count || first < first_usable || last > last_usable ||
@@ -313,15 +350,28 @@ emmc_find_partition(const char *want)
 		printf("A8 eMMC: GPT entries CRC mismatch\n");
 		return emmc_probe_error(EIO, "GPT entries CRC mismatch");
 	}
-	if (!match_count || (emmc_diag && match_count != 65536)) {
+	if (!match_count || ((emmc_diag || fixture) && match_count != 65536)) {
 		printf("A8 eMMC: missing or unexpected %s partition\n", want);
 		return emmc_probe_error(ENXIO, match_count ?
 		    "GPT BOOT size mismatch" : "GPT BOOT missing");
 	}
-	/* Publish only after validating the complete array. BOOT is 32 MiB. */
+	if (fixture) {
+		sweet_early_mark(273, "v40 BOOT GPT OK, checking HFSX headers");
+		match_lba += A8_ROOT_START;
+		error = emmc_check_fixture(match_lba);
+		if (error) {
+			sweet_early_mark(274, error == EINVAL ?
+			    "HFSX slice header mismatch" : "HFSX header read failed");
+			return error;
+		}
+		match_count = A8_ROOT_COUNT;
+		sweet_early_mark(274, "HFSX primary and alternate headers OK");
+	}
+	/* Publish only after validating the complete array and any slice. */
 	strlcpy(emmc_partition_name, want, sizeof(emmc_partition_name));
 	emmc_first_lba = match_lba;
 	emmc_nsectors = emmc_diag ? 4096 / DEV_BSIZE : match_count;
+	emmc_fixture = fixture;
 	printf("A8 eMMC: GPT %s first=%llu sectors=%llu read-only\n",
 	    emmc_partition_name, emmc_first_lba, emmc_nsectors);
 	return 0;
@@ -333,6 +383,9 @@ emmc_scan_gpt(void)
 	char want[sizeof(emmc_partition_name)] = "SYSTEM";
 	(void)PE_parse_boot_argn("emmcpart", want, sizeof(want));
 	want[sizeof(want) - 1] = '\0';
+	if (!strcmp(want, "A8HFSX")) {
+		return EINVAL; /* Only the explicit root path may select this. */
+	}
 	return emmc_find_partition(want);
 }
 
@@ -436,6 +489,7 @@ jackpotlte_emmc_strategy(buf_t bp)
 	uint32_t count = buf_count(bp);
 	uint64_t part_bytes = emmc_nsectors * DEV_BSIZE;
 	bool rd = (buf_flags(bp) & B_READ) != 0;
+	bool first = false;
 	uint64_t off = 0;
 
 	buf_setresid(bp, count);
@@ -468,6 +522,11 @@ jackpotlte_emmc_strategy(buf_t bp)
 		sweet_early_mark(267, "eMMC BOOT strategy read entered");
 	}
 	lck_mtx_lock(&jackpotlte_emmc_lock);
+	if (emmc_fixture && !emmc_first_read) {
+		first = true;
+		emmc_first_read = true;
+		sweet_early_mark(277, "first eMMC root strategy read");
+	}
 	for (uint32_t done_bytes = 0; done_bytes < count;) {
 		uint64_t pos = off + done_bytes;
 		uint32_t skip = (uint32_t)(pos % DEV_BSIZE);
@@ -487,6 +546,13 @@ jackpotlte_emmc_strategy(buf_t bp)
 done:
 	if (emmc_diag) {
 		sweet_early_mark(268, error ? "BOOT block read failed" : "BOOT block read returned");
+	}
+	if (first) {
+		sweet_early_mark(278, error ? "first root read failed" : "first root read OK");
+	}
+	if (error && emmc_fixture) {
+		sweet_early_mark(279, error == EROFS ? "root write refused" :
+		    error == EINVAL ? "root read outside slice" : "root I/O failed");
 	}
 	if (error) {
 		buf_seterror(bp, error);
@@ -525,20 +591,37 @@ jackpotlte_emmc_ioctl(__unused dev_t dev, u_long cmd, caddr_t data,
 		*o = emmc_nsectors * DEV_BSIZE / emmc_secsize;
 		return 0;
 	case DKIOCISWRITABLE:
+	case DKIOCGETFEATURES:
+	case DKIOCISVIRTUAL:
+	case DKIOCGETBSDUNIT:
 		*f = 0;
+		return 0;
+	case DKIOCGETCOMMANDPOOLSIZE:
+	case DKIOCISSOLIDSTATE:
+		*f = 1;
+		return 0;
+	case DKIOCGETTHROTTLEMASK:
+	case DKIOCGETMINSEGMENTALIGNMENTBYTECOUNT:
+		*o = 1;
 		return 0;
 	case DKIOCSYNCHRONIZE:
 	case DKIOCSYNCHRONIZECACHE:
 		return 0;
 	case DKIOCGETMAXBLOCKCOUNTREAD:
-		*o = 1;
+		*o = emmc_diag ? 1 : 65536 / emmc_secsize;
+		return 0;
+	case DKIOCGETMAXBYTECOUNTREAD:
+	case DKIOCGETMAXSEGMENTBYTECOUNTREAD:
+		*o = emmc_diag ? DEV_BSIZE : 65536;
 		return 0;
 	case DKIOCGETMAXBLOCKCOUNTWRITE:
+	case DKIOCGETMAXBYTECOUNTWRITE:
+	case DKIOCGETMAXSEGMENTBYTECOUNTWRITE:
+	case DKIOCGETMAXSEGMENTCOUNTWRITE:
 		*o = 0;
 		return 0;
 	case DKIOCGETMAXSEGMENTCOUNTREAD:
-	case DKIOCGETMAXSEGMENTCOUNTWRITE:
-		*o = 1;
+		*o = emmc_diag ? 1 : 16;
 		return 0;
 	default:
 		return ENOTTY;
@@ -621,12 +704,12 @@ jackpotlte_emmc_register(void)
 	}
 	emmc_bdev = makedev(bmajor, 0);
 	block_node = devfs_make_node(emmc_bdev, DEVFS_BLOCK, UID_ROOT, GID_OPERATOR,
-	    emmc_diag ? 0400 : 0440, "emmcroot0");
+	    (emmc_diag || emmc_fixture) ? 0400 : 0440, "emmcroot0");
 	if (block_node == NULL) {
 		bdevsw_remove(bmajor, &jackpotlte_emmc_bdevsw);
 		return ENOMEM;
 	}
-	if (emmc_diag) {
+	if (emmc_diag || emmc_fixture) {
 		emmc_ready = true;
 		return 0;
 	}
@@ -651,14 +734,24 @@ jackpotlte_emmc_register(void)
 }
 
 int
-jackpotlte_emmc_rootdev(dev_t *dev)
+jackpotlte_emmc_rootdev(dev_t *dev, int use_fixture)
 {
 	int error;
 	char want[sizeof(emmc_partition_name)] = "USERDATA";
-	(void)PE_parse_boot_argn("emmcroot", want, sizeof(want));
-	want[sizeof(want) - 1] = '\0';
+	if (use_fixture) {
+		strlcpy(want, "A8HFSX", sizeof(want));
+	} else {
+		(void)PE_parse_boot_argn("emmcroot", want, sizeof(want));
+		want[sizeof(want) - 1] = '\0';
+		if (!strcmp(want, "A8HFSX")) {
+			return EINVAL;
+		}
+	}
 	if (emmc_diag || (emmc_ready && strcmp(want, emmc_partition_name))) {
 		return EINVAL;
+	}
+	if (!strcmp(want, "A8HFSX")) {
+		sweet_early_mark(272, "v40 locating read-only BOOT slice");
 	}
 	if (!emmc_regs) {
 		error = emmc_map_host();
@@ -677,6 +770,11 @@ jackpotlte_emmc_rootdev(dev_t *dev)
 		return error;
 	}
 	*dev = emmc_bdev;
+	if (emmc_fixture) {
+		emmc_probe_stage = 275;
+		emmc_probe_detail = "v40 eMMC HFSX 8 MiB root selected";
+		jackpotlte_emmc_report_probe();
+	}
 	return 0;
 }
 

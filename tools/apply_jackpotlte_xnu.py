@@ -123,18 +123,18 @@ def main():
             ("extern boolean_t cpuid_vmm_present(void);\n",
              "extern boolean_t cpuid_vmm_present(void);\n"
              "#if defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
-             "extern int jackpotlte_emmc_rootdev(dev_t *dev);\n"
+             "extern int jackpotlte_emmc_rootdev(dev_t *dev, int use_fixture);\n"
              "#endif\n", 1),
             ("#if defined(ARM64_BOARD_CONFIG_SWEET)\n//\n//\tSWEET: root on a GPT partition of the internal UFS",
              "#if defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
              "// A8: opt-in root on the selected read-only eMMC GPT partition.\n"
-             "\tif (strcmp(rdBootVar, \"emmcroot0\") == 0) {\n"
+             "\tif (!strcmp(rdBootVar, \"emmcroot0\") || !strcmp(rdBootVar, \"a8hfsx\")) {\n"
              "\t\tOSSafeReleaseNULL(matching);\n"
-             "\t\tint emmc_error = jackpotlte_emmc_rootdev(root);\n"
+             "\t\tint emmc_error = jackpotlte_emmc_rootdev(root, !strcmp(rdBootVar, \"a8hfsx\"));\n"
              "\t\tif (emmc_error) {\n"
              "\t\t\tpanic(\"IOFindBSDRoot: A8 eMMC root unavailable: %d\", emmc_error);\n"
              "\t\t}\n"
-             "\t\tstrlcpy(rootName, rdBootVar, rootNameSize);\n"
+             "\t\tstrlcpy(rootName, \"emmcroot0\", rootNameSize);\n"
              "\t\tIOLog(\"BSD root: %s, major %d, minor %d\\n\", rootName, major(*root), minor(*root));\n"
              "\t\t*oflags = 0;\n"
              "\t\tgoto iofrootx;\n"

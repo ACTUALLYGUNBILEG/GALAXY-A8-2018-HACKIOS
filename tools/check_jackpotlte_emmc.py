@@ -79,7 +79,7 @@ struct buffer {
     char data[4096];
 };
 typedef struct buffer *buf_t;
-static bool emmc_diag=true, emmc_ready;
+static bool emmc_diag=true, emmc_ready, emmc_fixture, emmc_first_read;
 static uint8_t disk[33][512], emmc_bounce[512];
 static uint32_t emmc_secsize=512, reads, fail;
 static char emmc_partition_name[16];

@@ -1,7 +1,8 @@
 /*
  * First userspace program for Galaxy A8 XNU bring-up. This static PID 1
- * keeps the diagnostic console heartbeat and optionally verifies one
- * read-only block-device read from the A8 eMMC provider.
+ * keeps the diagnostic console heartbeat. The md0 build checks a BOOT
+ * read. The eMMC root build reopens PID 1 through VFS and compares it
+ * with the running text page.
  *
  * tools/mkinit.py wraps this position-independent __text as a static Mach-O.
  * Keep all references PC-relative and avoid relocations or writable globals.
@@ -119,7 +120,11 @@ case_report:
 /* Check the bytes delivered to userspace, not just a successful syscall.
  * Tail-branch to write_console so its ret uses the caller's link register. */
 emmc_read_test:
+#ifdef A8_EMMC_ROOT
+	adr	x0, init_path
+#else
 	adr	x0, emmc_path
+#endif
 	mov	x1, #O_RDONLY
 	mov	x2, #0
 	mov	x16, #SYS_open
@@ -137,6 +142,21 @@ emmc_read_test:
 	cmp	x0, #4096
 	b.ne	emmc_read_fail
 
+#ifdef A8_EMMC_ROOT
+	/* mkinit.py places the entry at byte 0x400 of the first 4K page. */
+	adr	x9, emmc_read_test
+	and	x9, x9, #~4095
+	mov	x10, sp
+	mov	x11, #256
+compare_text:
+	ldp	x12, x13, [x9], #16
+	ldp	x14, x15, [x10], #16
+	cmp	x12, x14
+	ccmp	x13, x15, #0, eq
+	b.ne	emmc_mismatch
+	subs	x11, x11, #1
+	b.ne	compare_text
+#else
 	/* Android boot v0 magic, page size, padded A530N board and ARM64 shim. */
 	adr	x9, expected_header
 	ldr	x10, [x9]
@@ -155,6 +175,7 @@ emmc_read_test:
 	ldr	w11, [sp, #2104]
 	cmp	w10, w11
 	b.ne	emmc_mismatch
+#endif
 	adr	x1, emmc_pass
 	adr	x2, emmc_read_error
 	b	emmc_close
@@ -196,12 +217,16 @@ hang:
 five_sec:
 	.quad	5
 	.quad	0
+#ifndef A8_EMMC_ROOT
 expected_header:
 	.ascii	"ANDROID!SRPQH21B008KU\0\0\0ARMd"
+#endif
 console_path:
 	.asciz	"/dev/console"
+#ifndef A8_EMMC_ROOT
 emmc_path:
 	.asciz	"/dev/emmcroot0"
+#endif
 hello:
 	.ascii	"\n*** A530N XNU diagnostic PID 1 running (pid "
 hello_end:
@@ -209,6 +234,16 @@ hello_end:
 alive:
 	.ascii	"A530N PID 1: heartbeat\n"
 alive_end:
+#ifdef A8_EMMC_ROOT
+emmc_pass:
+	.ascii	"A8 VFS TEXT 4K PASS\n"
+emmc_read_error:
+	.ascii	"A8 VFS READ FAIL\n"
+emmc_wrong_data:
+	.ascii	"A8 VFS DATA MISMATCH\n"
+emmc_open_error:
+	.ascii	"A8 VFS OPEN FAIL\n"
+#else
 emmc_pass:
 	.ascii	"A8 eMMC BOOT 4K PASS\n"
 emmc_read_error:
@@ -217,6 +252,7 @@ emmc_wrong_data:
 	.ascii	"A8 eMMC DATA MISMATCH\n"
 emmc_open_error:
 	.ascii	"A8 eMMC OPEN FAIL\n"
+#endif
 emmc_end:
 init_path:
 	.asciz	"/sbin/launchd"

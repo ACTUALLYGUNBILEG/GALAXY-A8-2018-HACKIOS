@@ -392,6 +392,11 @@ sweet_early_map_final(void)
         ("\tinittodr(0);\n", "\tsweet_early_mark(184, \"inittodr entered\");\n\tinittodr(0);\n\tsweet_early_mark(185, \"inittodr returned\");\n"),
         ("\t\tsetconf();\n", "\t\tsweet_early_mark(186, \"setconf entered\");\n\t\tsetconf();\n\t\tsweet_early_mark(187, \"setconf returned\");\n"),
         ("\t\tif (0 == (err = vfs_mountroot())) {\n", "\t\tsweet_early_mark(188, \"vfs_mountroot entered\");\n\t\tif (0 == (err = vfs_mountroot())) {\n\t\t\tsweet_early_mark(189, \"vfs_mountroot returned\");\n"),
+        ("\t\tprintf(\"cannot mount root, errno = %d\\n\", err);\n",
+         "\t\tsweet_early_mark(276, err == EINVAL ? \"mountroot failed EINVAL\" :\n"
+         "\t\t    err == EIO ? \"mountroot failed EIO\" : err == EROFS ? \"mountroot failed EROFS\" :\n"
+         "\t\t    err == ENXIO ? \"mountroot failed ENXIO\" : \"mountroot failed other\");\n"
+         "\t\tprintf(\"cannot mount root, errno = %d\\n\", err);\n"),
         ("\tIOSecureBSDRoot(rootdevice);\n", "\tsweet_early_mark(190, \"IOSecureBSDRoot entered\");\n\tIOSecureBSDRoot(rootdevice);\n\tsweet_early_mark(191, \"IOSecureBSDRoot returned\");\n"),
         ("\tif (VFS_ROOT(mountlist.tqh_first, &init_rootvnode, vfs_context_kernel())) {\n", "\tsweet_early_mark(192, \"VFS_ROOT entered\");\n\tif (VFS_ROOT(mountlist.tqh_first, &init_rootvnode, vfs_context_kernel())) {\n"),
         ("\tinit_rootvnode = NULLVP;  /* use rootvnode after this point */\n", "\tinit_rootvnode = NULLVP;  /* use rootvnode after this point */\n\tsweet_early_mark(193, \"root vnode setup returned\");\n"),
@@ -509,12 +514,14 @@ sweet_early_map_final(void)
          "\tchar path[sizeof(\"/dev/console\")], rd[16] = { 0 };\n"
          "\tsize_t copied = 0;\n"
          "\tint trace_pid1 = !console_seen && p != NULL && proc_pid(p) == 1 &&\n"
-         "\t    PE_parse_boot_argn(\"rd\", rd, sizeof(rd)) && strcmp(rd, \"md0\") == 0 &&\n"
+         "\t    PE_parse_boot_argn(\"rd\", rd, sizeof(rd)) &&\n"
+         "\t    (!strcmp(rd, \"md0\") || !strcmp(rd, \"a8hfsx\")) &&\n"
          "\t    copyinstr(uap->path, path, sizeof(path), &copied) == 0 &&\n"
          "\t    copied == sizeof(path) && memcmp(path, \"/dev/console\", sizeof(path)) == 0;\n"
          "\tint error;\n\n"
          "\tif (trace_pid1) console_seen = 1;\n"
-         "\tif (trace_pid1) sweet_early_mark(244, \"v39 PID 1 console open entered\");\n"
+         "\tif (trace_pid1) sweet_early_mark(244, !strcmp(rd, \"a8hfsx\") ?\n"
+         "\t    \"v40 eMMC PID 1 console open entered\" : \"v39 PID 1 console open entered\");\n"
          "\terror = openat_internal(vfs_context_current(), uap->path, uap->flags,\n"
          "\t           uap->mode, AT_FDCWD, UIO_USERSPACE, retval);\n"
          "\tif (trace_pid1) sweet_early_mark(245, error == 0 ?\n"
@@ -537,20 +544,29 @@ sweet_early_map_final(void)
 	const char *status = NULL;
 	const char *lookup = NULL;
 	if (!finished && seen < 10 && p && proc_pid(p) == 1 &&
-	    PE_parse_boot_argn("rd", rd, sizeof(rd)) && strcmp(rd, "md0") == 0) {
+	    PE_parse_boot_argn("rd", rd, sizeof(rd)) &&
+	    (!strcmp(rd, "md0") || !strcmp(rd, "a8hfsx"))) {
 		first = ++seen == 1;
 		if (uap->nbyte <= sizeof(message) &&
 		    copyin(uap->cbuf, message, uap->nbyte) == 0) {
 #define A8_MATCH(s) (uap->nbyte == sizeof(s) - 1 && memcmp(message, s, sizeof(s) - 1) == 0)
 			tick = A8_MATCH("A530N PID 1: heartbeat\n");
-			if (A8_MATCH("A8 HFSX CASE PASS\n")) lookup = "v39 HFSX CASE PASS";
-			if (A8_MATCH("A8 HFSX CASE FOLDED\n")) lookup = "v39 HFSX CASE FOLDED";
-			if (A8_MATCH("A8 HFSX EXACT FAIL\n")) lookup = "v39 HFSX EXACT FAIL";
-			if (A8_MATCH("A8 HFSX LOOKUP ERROR\n")) lookup = "v39 HFSX LOOKUP ERROR";
-			if (A8_MATCH("A8 eMMC BOOT 4K PASS\n")) status = "PID 1 BOOT 4K PASS";
-			if (A8_MATCH("A8 eMMC OPEN FAIL\n")) status = "PID 1 eMMC OPEN FAIL";
-			if (A8_MATCH("A8 eMMC READ FAIL\n")) status = "PID 1 eMMC READ FAIL";
-			if (A8_MATCH("A8 eMMC DATA MISMATCH\n")) status = "PID 1 BOOT DATA MISMATCH";
+			int fixture = !strcmp(rd, "a8hfsx");
+			if (A8_MATCH("A8 HFSX CASE PASS\n")) lookup = fixture ? "v40 HFSX CASE PASS" : "v39 HFSX CASE PASS";
+			if (A8_MATCH("A8 HFSX CASE FOLDED\n")) lookup = fixture ? "v40 HFSX CASE FOLDED" : "v39 HFSX CASE FOLDED";
+			if (A8_MATCH("A8 HFSX EXACT FAIL\n")) lookup = fixture ? "v40 HFSX EXACT FAIL" : "v39 HFSX EXACT FAIL";
+			if (A8_MATCH("A8 HFSX LOOKUP ERROR\n")) lookup = fixture ? "v40 HFSX LOOKUP ERROR" : "v39 HFSX LOOKUP ERROR";
+			if (fixture) {
+				if (A8_MATCH("A8 VFS TEXT 4K PASS\n")) status = "PID 1 root file 4K PASS";
+				if (A8_MATCH("A8 VFS OPEN FAIL\n")) status = "PID 1 root file open failed";
+				if (A8_MATCH("A8 VFS READ FAIL\n")) status = "PID 1 root file read failed";
+				if (A8_MATCH("A8 VFS DATA MISMATCH\n")) status = "PID 1 root file mismatch";
+			} else {
+				if (A8_MATCH("A8 eMMC BOOT 4K PASS\n")) status = "PID 1 BOOT 4K PASS";
+				if (A8_MATCH("A8 eMMC OPEN FAIL\n")) status = "PID 1 eMMC OPEN FAIL";
+				if (A8_MATCH("A8 eMMC READ FAIL\n")) status = "PID 1 eMMC READ FAIL";
+				if (A8_MATCH("A8 eMMC DATA MISMATCH\n")) status = "PID 1 BOOT DATA MISMATCH";
+			}
 #undef A8_MATCH
 		}
 	}
@@ -571,9 +587,10 @@ sweet_early_map_final(void)
 		sweet_early_mark(251, ok ? "PID 1 heartbeat write succeeded" : "PID 1 heartbeat write failed");
 		heartbeat = 1;
 	}
-	if (lookup) sweet_early_mark(271, ok ? lookup : "v39 lookup report write failed");
+	if (lookup) sweet_early_mark(271, ok ? lookup :
+	    !strcmp(rd, "a8hfsx") ? "v40 lookup report write failed" : "v39 lookup report write failed");
 	if (status && !result) {
-		sweet_early_mark(269, ok ? status : "PID 1 result write failed");
+		sweet_early_mark(!strcmp(rd, "a8hfsx") ? 280 : 269, ok ? status : "PID 1 result write failed");
 		result = 1;
 	} else if (tick && result) {
 		sweet_early_mark(270, ok ? "PID 1 heartbeat resumed" : "PID 1 next heartbeat failed");
