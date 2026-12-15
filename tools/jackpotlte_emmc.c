@@ -254,10 +254,10 @@ emmc_check_fixture(uint64_t first)
 		return error;
 	}
 	/* HX, version 5, clean unjournaled fixture, 4096 x 2048 bytes.
-	 * The private disk contains only the diagnostic and three directories. */
+	 * The private test disk has three files and five directories. */
 	static const uint8_t signature[] = { 'H', 'X', 0, 5, 0x80, 0, 1, 0 };
 	static const uint8_t geometry[] = {
-		0, 0, 0, 1, 0, 0, 0, 3, 0, 0, 0x10, 0, 0, 0, 8, 0
+		0, 0, 0, 3, 0, 0, 0, 5, 0, 0, 0x10, 0, 0, 0, 8, 0
 	};
 	if (memcmp(primary, alternate, sizeof(primary)) ||
 	    memcmp(primary, signature, sizeof(signature)) ||
@@ -356,7 +356,7 @@ emmc_find_partition(const char *want)
 		    "GPT BOOT size mismatch" : "GPT BOOT missing");
 	}
 	if (fixture) {
-		sweet_early_mark(273, "v40 BOOT GPT OK, checking HFSX headers");
+		sweet_early_mark(273, "v41 BOOT GPT OK, checking HFSX headers");
 		match_lba += A8_ROOT_START;
 		error = emmc_check_fixture(match_lba);
 		if (error) {
@@ -751,7 +751,7 @@ jackpotlte_emmc_rootdev(dev_t *dev, int use_fixture)
 		return EINVAL;
 	}
 	if (!strcmp(want, "A8HFSX")) {
-		sweet_early_mark(272, "v40 locating read-only BOOT slice");
+		sweet_early_mark(272, "v41 locating read-only BOOT slice");
 	}
 	if (!emmc_regs) {
 		error = emmc_map_host();
@@ -772,7 +772,7 @@ jackpotlte_emmc_rootdev(dev_t *dev, int use_fixture)
 	*dev = emmc_bdev;
 	if (emmc_fixture) {
 		emmc_probe_stage = 275;
-		emmc_probe_detail = "v40 eMMC HFSX 8 MiB root selected";
+		emmc_probe_detail = "v41 eMMC HFSX 8 MiB root selected";
 		jackpotlte_emmc_report_probe();
 	}
 	return 0;

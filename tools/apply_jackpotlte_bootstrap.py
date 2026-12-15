@@ -110,7 +110,7 @@ a5_clear_row"""),
 	a5_string(label);
 	sweet_early_putc('\\n');
 	a5_decon_flush();"""),
-        ("if (!a5_active || stage > 220) {", "if (!a5_active || stage > 271) {"),
+        ("if (!a5_active || stage > 220) {", "if (!a5_active || stage > 999) {"),
         ("""sweet_early_putc('\\n');
 	__asm__ volatile("dsb sy" ::: "memory");
 }
@@ -461,9 +461,72 @@ sweet_early_map_final(void)
          "\tload_init_program(p);\n")
     ])
 
+    # v41 uses a single child on the small eMMC test root. Observe
+    # exec, the kernel dyld load and a later syscall from the new image
+    # separately. An exec return alone cannot prove user code ran.
+    patch(tree, "bsd/kern/mach_loader.c", [
+        ("#include <sys/param.h>\n",
+         "#include <sys/param.h>\n#include <arm64/sweet_early.h>\n#include <pexpert/pexpert.h>\n"),
+        ("\t\t\tret = load_dylinker(dlp, header->cputype, map, thread, depth,\n"
+         "\t\t\t    dyld_aslr_offset, result, imgp);\n",
+         r"""			char a8_rd[16] = { 0 };
+			int a8_child = p && proc_pid(p) > 1 && proc_ppid(p) == 1 &&
+			    PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) && !strcmp(a8_rd, "a8hfsx");
+			if (a8_child) sweet_early_mark(283, "child load_dylinker entered");
+			ret = load_dylinker(dlp, header->cputype, map, thread, depth,
+			    dyld_aslr_offset, result, imgp);
+			if (a8_child) sweet_early_mark(284, ret == LOAD_SUCCESS ? "child dyld mapped" :
+			    ret == LOAD_BADMACHO ? "child dyld bad Mach-O" :
+			    ret == LOAD_BADARCH ? "child dyld bad architecture" :
+			    ret == LOAD_IOERROR ? "child dyld I/O error" : "child dyld load failed");
+""")
+    ])
+
+    patch(tree, "bsd/dev/arm/systemcalls.c", [
+        ("#include <sys/syscall.h>\n",
+         "#include <sys/syscall.h>\n#include <arm64/sweet_early.h>\n#include <libkern/libkern.h>\n"),
+        ("\tpid = proc_pid(proc);\n\n#ifdef CONFIG_IOCOUNT_TRACE\n", r"""	pid = proc_pid(proc);
+	if (pid > 1 && !strcmp(proc->p_comm, "a8launchd")) {
+		static int first, cache, mapped, aborted;
+		char a8_rd[16] = { 0 };
+		if (PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) && !strcmp(a8_rd, "a8hfsx")) {
+			if (!first) {
+				first = 1;
+				sweet_early_mark(286, "a8launchd first BSD syscall");
+			}
+			if (!cache && code == SYS_shared_region_check_np) {
+				cache = 1;
+				sweet_early_mark(287, "child shared region check entered");
+			}
+			if (!mapped && code == SYS_shared_region_map_and_slide_2_np) {
+				mapped = 1;
+				sweet_early_mark(288, "child shared cache map requested");
+			}
+			if (!aborted && code == SYS_abort_with_payload) {
+				aborted = 1;
+				sweet_early_mark(289, "child abort_with_payload entered");
+			}
+		}
+	}
+
+#ifdef CONFIG_IOCOUNT_TRACE
+""")
+    ])
+
     patch(tree, "bsd/kern/kern_exec.c", [
-        ("#include <sys/reboot.h>\n",
-         "#include <arm64/sweet_early.h>\n#include <sys/reboot.h>\n"),
+        ("#include <pexpert/pexpert.h>\n",
+         "#include <pexpert/pexpert.h>\n#include <arm64/sweet_early.h>\n"),
+        ("\terr = __mac_execve(p, &muap, retval);\n", r"""	char a8_rd[16] = { 0 };
+	int a8_child = proc_pid(p) > 1 && proc_ppid(p) == 1 &&
+	    PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) && !strcmp(a8_rd, "a8hfsx");
+	if (a8_child) sweet_early_mark(282, "v41 child execve entered");
+	err = __mac_execve(p, &muap, retval);
+	if (a8_child) sweet_early_mark(285, err == 0 ? "child execve returned success" :
+	    err == ENOENT ? "child execve ENOENT" : err == ENOEXEC ? "child execve ENOEXEC" :
+	    err == EACCES ? "child execve EACCES" : err == EPERM ? "child execve EPERM" :
+	    err == ENOMEM ? "child execve ENOMEM" : err == EBADEXEC ? "child execve EBADEXEC" :
+	    err == EBADARCH ? "child execve EBADARCH" : "child execve other error");
+"""),
         ("\treturn execve(p, &init_exec_args, retval);\n",
          "\tsweet_early_mark(239, \"calling init execve\");\n"
          "\terror = execve(p, &init_exec_args, retval);\n"
@@ -521,7 +584,7 @@ sweet_early_map_final(void)
          "\tint error;\n\n"
          "\tif (trace_pid1) console_seen = 1;\n"
          "\tif (trace_pid1) sweet_early_mark(244, !strcmp(rd, \"a8hfsx\") ?\n"
-         "\t    \"v40 eMMC PID 1 console open entered\" : \"v39 PID 1 console open entered\");\n"
+         "\t    \"v41 eMMC PID 1 console open entered\" : \"v39 PID 1 console open entered\");\n"
          "\terror = openat_internal(vfs_context_current(), uap->path, uap->flags,\n"
          "\t           uap->mode, AT_FDCWD, UIO_USERSPACE, retval);\n"
          "\tif (trace_pid1) sweet_early_mark(245, error == 0 ?\n"
@@ -538,12 +601,12 @@ sweet_early_map_final(void)
          "\t           NULL, retval);\n}\n",
          "write_nocancel(struct proc *p, struct write_nocancel_args *uap, user_ssize_t *retval)\n{\n"
          r"""	static unsigned int seen;
-	static int heartbeat, result, finished;
+	static int heartbeat, result, resumed, finished, waiting;
 	char message[32], rd[16] = { 0 };
-	int first = 0, tick = 0;
+	int first = 0, tick = 0, child_fork = 0;
 	const char *status = NULL;
-	const char *lookup = NULL;
-	if (!finished && seen < 10 && p && proc_pid(p) == 1 &&
+	const char *lookup = NULL, *child = NULL;
+	if (!finished && seen < 64 && p && proc_pid(p) == 1 &&
 	    PE_parse_boot_argn("rd", rd, sizeof(rd)) &&
 	    (!strcmp(rd, "md0") || !strcmp(rd, "a8hfsx"))) {
 		first = ++seen == 1;
@@ -552,11 +615,19 @@ sweet_early_map_final(void)
 #define A8_MATCH(s) (uap->nbyte == sizeof(s) - 1 && memcmp(message, s, sizeof(s) - 1) == 0)
 			tick = A8_MATCH("A530N PID 1: heartbeat\n");
 			int fixture = !strcmp(rd, "a8hfsx");
-			if (A8_MATCH("A8 HFSX CASE PASS\n")) lookup = fixture ? "v40 HFSX CASE PASS" : "v39 HFSX CASE PASS";
-			if (A8_MATCH("A8 HFSX CASE FOLDED\n")) lookup = fixture ? "v40 HFSX CASE FOLDED" : "v39 HFSX CASE FOLDED";
-			if (A8_MATCH("A8 HFSX EXACT FAIL\n")) lookup = fixture ? "v40 HFSX EXACT FAIL" : "v39 HFSX EXACT FAIL";
-			if (A8_MATCH("A8 HFSX LOOKUP ERROR\n")) lookup = fixture ? "v40 HFSX LOOKUP ERROR" : "v39 HFSX LOOKUP ERROR";
+			if (A8_MATCH("A8 HFSX CASE PASS\n")) lookup = fixture ? "v41 HFSX CASE PASS" : "v39 HFSX CASE PASS";
+			if (A8_MATCH("A8 HFSX CASE FOLDED\n")) lookup = fixture ? "v41 HFSX CASE FOLDED" : "v39 HFSX CASE FOLDED";
+			if (A8_MATCH("A8 HFSX EXACT FAIL\n")) lookup = fixture ? "v41 HFSX EXACT FAIL" : "v39 HFSX EXACT FAIL";
+			if (A8_MATCH("A8 HFSX LOOKUP ERROR\n")) lookup = fixture ? "v41 HFSX LOOKUP ERROR" : "v39 HFSX LOOKUP ERROR";
 			if (fixture) {
+				if (A8_MATCH("A8 CHILD FORK OK\n")) {
+					child = "PID 1 fork succeeded";
+					child_fork = 1;
+				}
+				if (A8_MATCH("A8 CHILD FORK FAIL\n")) child = "PID 1 fork failed";
+				if (A8_MATCH("A8 CHILD EXITED\n")) child = "child exited and reaped";
+				if (A8_MATCH("A8 CHILD SIGNAL\n")) child = "child signaled and reaped";
+				if (A8_MATCH("A8 CHILD WAIT FAIL\n")) child = "PID 1 wait4 failed";
 				if (A8_MATCH("A8 VFS TEXT 4K PASS\n")) status = "PID 1 root file 4K PASS";
 				if (A8_MATCH("A8 VFS OPEN FAIL\n")) status = "PID 1 root file open failed";
 				if (A8_MATCH("A8 VFS READ FAIL\n")) status = "PID 1 root file read failed";
@@ -588,13 +659,19 @@ sweet_early_map_final(void)
 		heartbeat = 1;
 	}
 	if (lookup) sweet_early_mark(271, ok ? lookup :
-	    !strcmp(rd, "a8hfsx") ? "v40 lookup report write failed" : "v39 lookup report write failed");
+	    !strcmp(rd, "a8hfsx") ? "v41 lookup report write failed" : "v39 lookup report write failed");
 	if (status && !result) {
 		sweet_early_mark(!strcmp(rd, "a8hfsx") ? 280 : 269, ok ? status : "PID 1 result write failed");
 		result = 1;
-	} else if (tick && result) {
+	} else if (child) {
+		int fork_report = !resumed && !waiting;
+		sweet_early_mark(fork_report ? 281 : 290, ok ? child : "PID 1 child report write failed");
+		waiting = fork_report && child_fork;
+		if (!fork_report) finished = 1;
+	} else if (tick && result && !resumed) {
 		sweet_early_mark(270, ok ? "PID 1 heartbeat resumed" : "PID 1 next heartbeat failed");
-		finished = 1;
+		resumed = 1;
+		if (!waiting) finished = 1;
 	}
 	return error;
 }

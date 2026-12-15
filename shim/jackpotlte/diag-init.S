@@ -8,7 +8,11 @@
  * Keep all references PC-relative and avoid relocations or writable globals.
  * Raw XNU syscalls: number in x16, svc #0x80, carry set on error.
  */
+#define SYS_exit	1
+#define SYS_fork	2
 #define SYS_read	3
+#define SYS_wait4	7
+#define SYS_execve	59
 #define SYS_write	4
 #define SYS_open	5
 #define SYS_close	6
@@ -56,6 +60,10 @@ _start:
 
 	/* Keep the baseline heartbeat even if the block device stalls. */
 	mov	x21, #1
+#ifdef A8_EMMC_ROOT
+	mov	x24, #0			/* child PID, zero when idle */
+	mov	x25, #0			/* both filesystem tests must pass */
+#endif
 
 tick:
 	/* select(0, NULL, NULL, NULL, &5s) as a portable sleep. */
@@ -71,10 +79,78 @@ tick:
 	adr	x2, alive_end
 	sub	x2, x2, x1
 	bl	write_console
+#ifdef A8_EMMC_ROOT
+	cbnz	x24, poll_child
+#endif
 	cbz	x21, tick
 	mov	x21, #0
 	bl	case_test
 	bl	emmc_read_test
+#ifdef A8_EMMC_ROOT
+	cmp	x25, #3
+	b.ne	tick
+	/* Keep the static PID 1 alive. A child can fail to exec or exit
+	 * without taking the parent down. Darwin fork sets x1 in the child. */
+	mov	x16, #SYS_fork
+	svc	#0x80
+	b.cs	fork_failed
+	cbnz	x1, exec_child
+	mov	x24, x0
+	adr	x1, fork_ok
+	adr	x2, fork_error
+	b	report_child
+exec_child:
+	adr	x0, child_path
+	sub	sp, sp, #32
+	stp	x0, xzr, [sp]
+	str	xzr, [sp, #16]
+	mov	x1, sp
+	add	x2, sp, #16
+	mov	x16, #SYS_execve
+	svc	#0x80
+	/* An exec error returns here. The kernel logs the errno category. */
+	mov	x0, #127
+	mov	x16, #SYS_exit
+	svc	#0x80
+	b	hang
+fork_failed:
+	adr	x1, fork_error
+	adr	x2, wait_error
+	b	report_child
+poll_child:
+	/* One WNOHANG poll per heartbeat until the child is reaped. */
+	sub	sp, sp, #16
+	str	xzr, [sp]
+	mov	x0, x24
+	mov	x1, sp
+	mov	x2, #1
+	mov	x3, #0
+	mov	x16, #SYS_wait4
+	svc	#0x80
+	ldr	w9, [sp]
+	add	sp, sp, #16
+	b.cs	wait_failed
+	cbz	x0, tick
+	mov	x24, #0
+	tst	w9, #0x7f
+	b.ne	child_signal
+	adr	x1, child_exit
+	adr	x2, child_killed
+	b	report_child
+child_signal:
+	adr	x1, child_killed
+	adr	x2, child_end
+	b	report_child
+wait_failed:
+	cmp	x0, #4			/* EINTR */
+	b.eq	tick
+	mov	x24, #0
+	adr	x1, wait_error
+	adr	x2, child_exit
+report_child:
+	sub	x2, x2, x1
+	bl	write_console
+#endif
 	b	tick
 
 /* Check the running fixture's catalog through VFS. Only an exact open
@@ -97,6 +173,9 @@ case_test:
 	b.cc	case_folded
 	cmp	x0, #2			/* ENOENT */
 	b.ne	case_io_fail
+#ifdef A8_EMMC_ROOT
+	orr	x25, x25, #1
+#endif
 	adr	x1, case_pass
 	adr	x2, case_alias
 	b	case_report
@@ -156,6 +235,7 @@ compare_text:
 	b.ne	emmc_mismatch
 	subs	x11, x11, #1
 	b.ne	compare_text
+	orr	x25, x25, #2
 #else
 	/* Android boot v0 magic, page size, padded A530N board and ARM64 shim. */
 	adr	x9, expected_header
@@ -267,3 +347,18 @@ case_missing:
 case_error:
 	.ascii	"A8 HFSX LOOKUP ERROR\n"
 case_end:
+#ifdef A8_EMMC_ROOT
+child_path:
+	.asciz	"/sbin/a8launchd"
+fork_ok:
+	.ascii	"A8 CHILD FORK OK\n"
+fork_error:
+	.ascii	"A8 CHILD FORK FAIL\n"
+wait_error:
+	.ascii	"A8 CHILD WAIT FAIL\n"
+child_exit:
+	.ascii	"A8 CHILD EXITED\n"
+child_killed:
+	.ascii	"A8 CHILD SIGNAL\n"
+child_end:
+#endif
