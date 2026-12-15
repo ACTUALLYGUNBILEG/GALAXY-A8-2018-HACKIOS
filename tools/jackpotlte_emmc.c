@@ -379,11 +379,11 @@ jackpotlte_emmc_probe(void)
 		if (!PE_parse_boot_argn("rd", rd, sizeof(rd)) || strcmp(rd, "md0") ||
 		    !PE_parse_boot_argn("emmcpart", part, sizeof(part)) || strcmp(part, "BOOT")) {
 			emmc_probe_stage = 266;
-			emmc_probe_detail = "v38 requires md0 and BOOT";
+			emmc_probe_detail = "v39 requires md0 and BOOT";
 			jackpotlte_emmc_report_probe();
 			return;
 		}
-		sweet_early_mark(261, "v38 mapping eMMC host");
+		sweet_early_mark(261, "v39 mapping eMMC host");
 	}
 	int error = emmc_map_host();
 	if (!error) {

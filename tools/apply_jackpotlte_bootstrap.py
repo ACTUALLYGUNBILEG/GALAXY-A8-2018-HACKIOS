@@ -110,7 +110,7 @@ a5_clear_row"""),
 	a5_string(label);
 	sweet_early_putc('\\n');
 	a5_decon_flush();"""),
-        ("if (!a5_active || stage > 220) {", "if (!a5_active || stage > 270) {"),
+        ("if (!a5_active || stage > 220) {", "if (!a5_active || stage > 271) {"),
         ("""sweet_early_putc('\\n');
 	__asm__ volatile("dsb sy" ::: "memory");
 }
@@ -514,7 +514,7 @@ sweet_early_map_final(void)
          "\t    copied == sizeof(path) && memcmp(path, \"/dev/console\", sizeof(path)) == 0;\n"
          "\tint error;\n\n"
          "\tif (trace_pid1) console_seen = 1;\n"
-         "\tif (trace_pid1) sweet_early_mark(244, \"v38 PID 1 console open entered\");\n"
+         "\tif (trace_pid1) sweet_early_mark(244, \"v39 PID 1 console open entered\");\n"
          "\terror = openat_internal(vfs_context_current(), uap->path, uap->flags,\n"
          "\t           uap->mode, AT_FDCWD, UIO_USERSPACE, retval);\n"
          "\tif (trace_pid1) sweet_early_mark(245, error == 0 ?\n"
@@ -535,6 +535,7 @@ sweet_early_map_final(void)
 	char message[32], rd[16] = { 0 };
 	int first = 0, tick = 0;
 	const char *status = NULL;
+	const char *lookup = NULL;
 	if (!finished && seen < 10 && p && proc_pid(p) == 1 &&
 	    PE_parse_boot_argn("rd", rd, sizeof(rd)) && strcmp(rd, "md0") == 0) {
 		first = ++seen == 1;
@@ -542,6 +543,10 @@ sweet_early_map_final(void)
 		    copyin(uap->cbuf, message, uap->nbyte) == 0) {
 #define A8_MATCH(s) (uap->nbyte == sizeof(s) - 1 && memcmp(message, s, sizeof(s) - 1) == 0)
 			tick = A8_MATCH("A530N PID 1: heartbeat\n");
+			if (A8_MATCH("A8 HFSX CASE PASS\n")) lookup = "v39 HFSX CASE PASS";
+			if (A8_MATCH("A8 HFSX CASE FOLDED\n")) lookup = "v39 HFSX CASE FOLDED";
+			if (A8_MATCH("A8 HFSX EXACT FAIL\n")) lookup = "v39 HFSX EXACT FAIL";
+			if (A8_MATCH("A8 HFSX LOOKUP ERROR\n")) lookup = "v39 HFSX LOOKUP ERROR";
 			if (A8_MATCH("A8 eMMC BOOT 4K PASS\n")) status = "PID 1 BOOT 4K PASS";
 			if (A8_MATCH("A8 eMMC OPEN FAIL\n")) status = "PID 1 eMMC OPEN FAIL";
 			if (A8_MATCH("A8 eMMC READ FAIL\n")) status = "PID 1 eMMC READ FAIL";
@@ -566,6 +571,7 @@ sweet_early_map_final(void)
 		sweet_early_mark(251, ok ? "PID 1 heartbeat write succeeded" : "PID 1 heartbeat write failed");
 		heartbeat = 1;
 	}
+	if (lookup) sweet_early_mark(271, ok ? lookup : "v39 lookup report write failed");
 	if (status && !result) {
 		sweet_early_mark(269, ok ? status : "PID 1 result write failed");
 		result = 1;

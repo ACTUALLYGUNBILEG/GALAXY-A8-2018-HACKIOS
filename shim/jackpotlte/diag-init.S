@@ -72,8 +72,49 @@ tick:
 	bl	write_console
 	cbz	x21, tick
 	mov	x21, #0
+	bl	case_test
 	bl	emmc_read_test
 	b	tick
+
+/* Check the running fixture's catalog through VFS. Only an exact open
+ * followed by ENOENT for the case variant counts as a pass. */
+case_test:
+	adr	x0, init_path
+	mov	x1, #O_RDONLY
+	mov	x2, #0
+	mov	x16, #SYS_open
+	svc	#0x80
+	b.cs	case_exact_fail
+	mov	x16, #SYS_close
+	svc	#0x80
+	b.cs	case_io_fail
+	adr	x0, variant_path
+	mov	x1, #O_RDONLY
+	mov	x2, #0
+	mov	x16, #SYS_open
+	svc	#0x80
+	b.cc	case_folded
+	cmp	x0, #2			/* ENOENT */
+	b.ne	case_io_fail
+	adr	x1, case_pass
+	adr	x2, case_alias
+	b	case_report
+case_folded:
+	mov	x16, #SYS_close
+	svc	#0x80
+	adr	x1, case_alias
+	adr	x2, case_missing
+	b	case_report
+case_exact_fail:
+	adr	x1, case_missing
+	adr	x2, case_error
+	b	case_report
+case_io_fail:
+	adr	x1, case_error
+	adr	x2, case_end
+case_report:
+	sub	x2, x2, x1
+	b	write_console
 
 /* Check the bytes delivered to userspace, not just a successful syscall.
  * Tail-branch to write_console so its ret uses the caller's link register. */
@@ -177,3 +218,16 @@ emmc_wrong_data:
 emmc_open_error:
 	.ascii	"A8 eMMC OPEN FAIL\n"
 emmc_end:
+init_path:
+	.asciz	"/sbin/launchd"
+variant_path:
+	.asciz	"/sbin/Launchd"
+case_pass:
+	.ascii	"A8 HFSX CASE PASS\n"
+case_alias:
+	.ascii	"A8 HFSX CASE FOLDED\n"
+case_missing:
+	.ascii	"A8 HFSX EXACT FAIL\n"
+case_error:
+	.ascii	"A8 HFSX LOOKUP ERROR\n"
+case_end:

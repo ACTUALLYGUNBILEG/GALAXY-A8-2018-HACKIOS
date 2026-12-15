@@ -31,6 +31,8 @@ python3 "$mkinit_py" "$work_dir/diagnostic-init.o" "$source_dir/sbin/launchd"
 chmod 755 "$source_dir/sbin/launchd"
 launchd_sha="$(shasum -a 256 "$source_dir/sbin/launchd" | awk '{print $1}')"
 echo "diagnostic_launchd_bytes=$(stat -f %z "$source_dir/sbin/launchd") sha256=$launchd_sha"
+# Keep the CI HFS+ control and export its exact executable for the HFSX build.
+cp "$source_dir/sbin/launchd" "$out_dir/jackpotlte-diag.mach"
 
 hdiutil create -size 8m -fs HFS+ -volname A8XNUROOT \
   -layout NONE -format UDRW -srcfolder "$source_dir" -o "$image"
