@@ -13,6 +13,8 @@ import struct
 import subprocess
 import tempfile
 
+from inspect_jackpotlte_hfsx import inspect
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -46,7 +48,6 @@ chown 0 0 /sbin/launchd
 sync
 umount-all
 """)
-        subprocess.run(["fsck.hfsplus", "-f", "-n", str(raw)], check=True)
         # Linux can leave the alternate header at its pre-population counts.
         # Only synchronize the freshly built, unmounted temporary fixture.
         image = raw.read_bytes()
@@ -64,16 +65,29 @@ umount-all
             with raw.open("r+b") as f:
                 f.seek(-1024, 2)
                 f.write(primary)
-            subprocess.run(["fsck.hfsplus", "-f", "-n", str(raw)], check=True)
+        # mkfs.hfsplus can omit the root's HFSX folder count. Populate only
+        # those two fields, after validating the unmounted private fixture.
+        edits = inspect(raw, work / "init", plan_root_count=True)
+        if edits:
+            with raw.open("r+b") as f:
+                for pos, before, after in edits:
+                    f.seek(pos)
+                    if f.read(len(before)) != before:
+                        raise SystemExit("fixture changed during inspection")
+                    f.seek(pos)
+                    f.write(after)
+        inspect(raw, work / "init")
+        subprocess.run(["fsck.hfsplus", "-f", "-n", str(raw)], check=True)
         check = subprocess.run([*guest, "--ro"], cwd=work, env=env, check=True, text=True,
                                stdout=subprocess.PIPE, input="""run
 mount-ro /dev/sda /
 is-dir /dev
+is-file /sbin/Launchd
 checksum sha256 /sbin/launchd
 stat /sbin/launchd
 umount-all
 """).stdout.splitlines()
-        if check[:2] != ["true", digest] or not {"uid: 0", "gid: 0", "mode: 33261"} <= set(check):
+        if check[:3] != ["true", "false", digest] or not {"uid: 0", "gid: 0", "mode: 33261"} <= set(check):
             raise SystemExit("unexpected guest permissions, /dev or diagnostic contents")
         image = raw.read_bytes()
         if image[1024:1536] != primary or image[-1024:-512] != primary:

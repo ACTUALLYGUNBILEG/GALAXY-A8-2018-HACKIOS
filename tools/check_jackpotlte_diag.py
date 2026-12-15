@@ -27,22 +27,31 @@ def check(image, page, case, expected):
     cpu.mem_map(STACK, 0x10000)
     top = STACK + 0x10000
     cpu.reg_write(UC_ARM64_REG_SP, top)
-    calls, writes = [], []
+    calls, writes, paths, closed = [], [], [], []
+    lookup = b"/sbin/Launchd\0" in image
 
     def syscall(mu, interrupt, _):
         assert interrupt == 2, interrupt
         nr = mu.reg_read(UC_ARM64_REG_X16)
         fd, buf, count = map(mu.reg_read, (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
         calls.append(nr)
-        result, failed = 0, False
+        result, failed, errno = 0, False, 5
         if nr == 5:
             path = bytes(mu.mem_read(fd, 16)).split(b"\0")[0]
+            paths.append(path)
             if len(calls) == 1:
                 assert path == b"/dev/console" and buf == 2
                 result = 3
+            elif path in (b"/sbin/launchd", b"/sbin/Launchd"):
+                assert lookup and buf == count == 0 and writes[-1] == TICK
+                if path == b"/sbin/launchd":
+                    result, failed = 5, case == "exact"
+                else:
+                    result, failed = 6, case != "folded"
+                    errno = 13 if case == "denied" else 2
             else:
                 assert path == b"/dev/emmcroot0" and buf == 0
-                assert writes[-1] == TICK
+                assert writes[-1].startswith(b"A8 HFSX ") if lookup else writes[-1] == TICK
                 result, failed = 4, case == "missing"
         elif nr == 20:
             result = 1
@@ -61,17 +70,31 @@ def check(image, page, case, expected):
             if not failed:
                 mu.mem_write(buf, page[:result])
         elif nr == 6:
-            assert fd == 4
+            closed.append(fd)
+            failed = fd == 5 and case == "close"
         else:
             raise AssertionError(f"unexpected syscall {nr}")
-        mu.reg_write(UC_ARM64_REG_X0, 5 if failed else result)
+        mu.reg_write(UC_ARM64_REG_X0, errno if failed else result)
         mu.reg_write(UC_ARM64_REG_NZCV, (1 << 29) if failed else 0)
 
     cpu.hook_add(UC_HOOK_INTR, syscall)
     cpu.emu_start(BASE + 0x400, BASE + 0x4000, count=2000)
-    assert calls.count(5) == 2 and calls.count(93) == 3, (case, calls)
-    assert calls.count(3) == calls.count(6) == int(case != "missing"), (case, calls)
-    assert writes[3:] == [TICK, b"A8 eMMC " + expected + b"\n", TICK, TICK], (case, writes)
+    probes, fds, reports = [], [], []
+    if lookup:
+        probes = [b"/sbin/launchd"]
+        if case not in ("exact", "close"):
+            probes.append(b"/sbin/Launchd")
+        if case != "exact":
+            fds.append(5)
+        if case == "folded":
+            fds.append(6)
+        label = {"exact": b"EXACT FAIL", "folded": b"CASE FOLDED",
+                 "denied": b"LOOKUP ERROR", "close": b"LOOKUP ERROR"}.get(case, b"CASE PASS")
+        reports.append(b"A8 HFSX " + label + b"\n")
+    assert paths == [b"/dev/console", *probes, b"/dev/emmcroot0"]
+    assert closed == fds + ([] if case == "missing" else [4])
+    assert calls.count(93) == 3 and calls.count(3) == int(case != "missing"), (case, calls)
+    assert writes[3:] == [TICK, *reports, b"A8 eMMC " + expected + b"\n", TICK, TICK], (case, writes)
     print(f"{case}: {expected.decode()}, two subsequent heartbeats")
 
 
@@ -87,6 +110,9 @@ def main():
         page = f.read(4096)
     assert len(page) == 4096 and image[:4] == b"\xcf\xfa\xed\xfe"
     check(image, page, "valid", b"BOOT 4K PASS")
+    if b"/sbin/Launchd\0" in image:
+        for case in ("exact", "folded", "denied", "close"):
+            check(image, page, case, b"BOOT 4K PASS")
     check(image, page, "missing", b"OPEN FAIL")
     for case in ("short", "error"):
         check(image, page, case, b"READ FAIL")

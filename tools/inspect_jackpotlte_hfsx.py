@@ -2,11 +2,13 @@
 """Read-only structural checks for the locally staged raw iOS HFSX image.
 
 Checks the header pair, allocation counts, catalog leaf chain, file/folder
-threads and selected executables. Does not mount, replay or repair anything.
+threads, folder counts and selected executables. Does not mount, replay or
+repair anything. Directory hard links are outside this staging layout.
 Only supports metadata forks covered by their inline extents. This is not a
 substitute for fsck or for testing the target kernel's HFS implementation.
 """
 import argparse
+from collections import Counter
 import hashlib
 import struct
 from pathlib import Path
@@ -17,12 +19,15 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def inspect(path, diagnostic=None):
+def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None):
+    """Return proposed field edits only for an uninitialized root folder count."""
     with path.open("rb") as stream:
         size = stream.seek(0, 2)
 
         def read(pos, length):
             require(0 <= pos <= size and 0 <= length <= size - pos, "read outside image")
+            if sectors is not None and length:
+                sectors.update(range(pos // 4096, (pos + length - 1) // 4096 + 1))
             stream.seek(pos)
             data = stream.read(length)
             require(len(data) == length, "short image read")
@@ -65,11 +70,15 @@ def inspect(path, diagnostic=None):
         print(f"bitmap matches header, {free} free allocation blocks")
 
         cat = memoryview(fork(vh[272:352], 512 << 20))
+        # BTHeaderRec.keyCompareType after the 14-byte BTNodeDescriptor.
+        require(len(cat) >= 52 and cat[51] == 0xBC, "catalog is not binary case-sensitive")
         records, first, last, ns, _, nodes = struct.unpack_from(">IIIHHI", cat, 20)
         require(ns in (4096, 8192, 16384, 32768) and nodes * ns <= len(cat), "bad B-tree size")
         current, previous, seen = first, 0, set()
         objects, threads, targets = {}, {}, {}
-        names = {"launchd", "SpringBoard"}
+        directories, entries, children = {}, Counter(), Counter()
+        root_offset = None
+        names = {"launchd", "SpringBoard", "dyld"}
         count = nf = nd = 0
         while current:
             require(current < nodes and current not in seen, "catalog loop or invalid node")
@@ -92,6 +101,18 @@ def inspect(path, diagnostic=None):
                     cnid = struct.unpack_from(">I", body, 8)[0]
                     require(cnid not in objects, "duplicate catalog ID")
                     objects[cnid] = (typ, parent, name)
+                    entries[parent] += 1
+                    recflags = struct.unpack_from(">H", body, 2)[0]
+                    if typ == 1:
+                        children[parent] += 1
+                        valence, subdirs = struct.unpack_from(">I76xI", body, 4)
+                        directories[cnid] = (recflags, valence, subdirs)
+                        if cnid == 2:
+                            require(parent == 1, "bad root parent")
+                            root_offset = current * ns + a + length + 2
+                    else:
+                        require(not (recflags & 0x20 and body[48:56] == b"fdrpMACS"),
+                                "directory hard links unsupported")
                     nf += typ == 2
                     nd += typ == 1
                     if typ == 2 and name in names:
@@ -109,6 +130,23 @@ def inspect(path, diagnostic=None):
         require((nf, nd - 1) == (files, folders), "catalog/header count mismatch")
         require(threads == objects, "catalog threads and objects differ")
         print(f"{len(seen)} leaves, {count} records, {nf} files, {nd - 1} folders plus root")
+        require(root_offset is not None and entries[1] == 1, "missing or duplicate root")
+        require(all(p == 1 or p in directories for p in entries), "bad catalog parent")
+        edits = ()
+        for cnid, (recflags, valence, subdirs) in directories.items():
+            require(valence == entries[cnid], f"bad valence for directory {cnid}")
+            if not recflags & 0x10:
+                require(plan_root_count and cnid == 2 and subdirs == 0,
+                        f"missing folder count flag for directory {cnid}")
+                # Both known images have the root record in the first inline extent.
+                start, blocks = struct.unpack_from(">II", vh, 288)
+                require(root_offset + 88 <= blocks * bs, "root outside first extent")
+                pos = start * bs + root_offset
+                edits = ((pos + 2, struct.pack(">H", recflags), struct.pack(">H", recflags | 0x10)),
+                         (pos + 84, bytes(4), struct.pack(">I", children[2])))
+            else:
+                require(subdirs == children[cnid], f"wrong folder count for directory {cnid}")
+        print(f"{nd} directories checked, {entries[2]} root entries, {children[2]} subfolders")
 
         selected = {}
         for cnid, body in targets.items():
@@ -122,9 +160,11 @@ def inspect(path, diagnostic=None):
             selected["/" + "/".join(reversed(parts))] = body
         paths = ["/sbin/launchd"]
         if diagnostic is None:
+            paths.append("/usr/lib/dyld")
             paths.append("/System/Library/CoreServices/SpringBoard.app/SpringBoard")
         else:
             require((1, 2, "dev") in objects.values(), "missing /dev directory")
+            require(threads[2][1] == 1 and (nf, nd) == (1, 4), "unexpected fixture layout")
             require(not flags & 0x2000, "expected an unjournaled test disk")
         for name in paths:
             require(name in selected, f"missing {name}")
@@ -138,6 +178,7 @@ def inspect(path, diagnostic=None):
                 require(data == diagnostic.read_bytes(), "diagnostic executable differs")
             print(f"{name} arm64 uid={uid} gid={gid} mode={mode:o} bytes={len(data)} "
                   f"sha256={hashlib.sha256(data).hexdigest()}")
+        return edits
 
 
 if __name__ == "__main__":

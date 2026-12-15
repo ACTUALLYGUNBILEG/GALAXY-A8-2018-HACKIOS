@@ -8,36 +8,41 @@ A5XELTE donor configuration and A8 overrides. December 31 is a target.
 There is no confirmed Apple launchd, iOS service or SpringBoard execution.
 The name `/sbin/launchd` in the 8 MiB test root refers to a static diagnostic.
 
-- **Best demonstrated milestone.** IMG_0939 from the reported v34 trial shows
-  the first console open, write and PID 1 heartbeat through stage 251.
-  Stage 249 is absent. No BOOT readback hash was captured.
-- **Latest phone result.** The user confirmed v37 for IMG_1129 and IMG_1130.
-  Devfs mounted at 254. The first PID 1 console open then panicked after
-  243. PC `0xfffffff007a776d8` and LR `0xfffffff0074a4060` match the linked
-  run #65 kernel and the emulator reproduction. The photos do not settle
-  the eMMC result. No v37 readback hash was supplied. Skip v37.
-- **Current candidate.** [v38](docs/bringup-plan.md#v38-pid-1-console-fix)
-  fixes the null length pointer in the ARM64 `copyinstr` trace and repeats
-  the early probe result at PID 1. Source commit `ac4c436`, [CI #66](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49335240891).
-  The build and 33 host cases passed. The [local ZIP and hashes](docs/bringup-plan.md#v38-package-and-hashes)
-  are separate from the CI archive. Expect BOOT SHA-256 starting `c5592a5bad9c5ef2`.
-  No v38 phone trial yet.
+- **Phone baseline.** IMG_1146 and IMG_1145 show [v38](docs/bringup-plan.md#v39-hfsx-lookup-test)
+  at 261 and 244. The kernel validated both primary GPT CRCs, found a
+  32 MiB BOOT, mounted md0 and exposed the bounded read-only device.
+  PID 1 checked selected fields in the first 4096 bytes (269) and wrote
+  another heartbeat (270). No installer readback or long uptime evidence.
+  [v37](docs/bringup-plan.md#v37-read-only-boot-header-diagnostic) is retired
+  after the reproduced console panic. Keep v38 as the comparison build.
+- **Next phone test.** [v39](docs/bringup-plan.md#v39-hfsx-lookup-test)
+  runs the diagnostic on a case-sensitive 8 MiB HFSX disk. Source
+  `0d4b59f`, [CI #67](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49454598693).
+  CI also ships an HFS+ control. Use the local HFSX package for this trial.
+  [Package and test evidence](docs/bringup-plan.md#v39-package-and-verification)
+  includes both TWRP readback lines. BOOT SHA-256 starts `da6c90331dd4934f`.
+  No v39 hardware result yet.
+- **Full image, host only.** [The 16 GiB 20H392 copies](docs/bringup-plan.md#full-root-checks-on-2026-12-15)
+  resolve the root folder count issue without modifying the original.
+  The non-journaled copy passed both offline checker builds and the
+  simulated storage path at 512 and 4096 byte block sizes. It cannot fit
+  in BOOT or the current 512 MiB memory window.
 
 ## Next decision
 
-1. Keep a restorable off-device BOOT backup and recovery access. The
-   experimental local backup is not a stock restore. The TWRP ZIP replaces
-   BOOT. Record the installer's two SHA-256 lines and photograph the whole
-   display. Markers can wrap, so read their labels in execution order.
-2. Look for `244 v38`, a successful 245, then the repeated 265 or 266.
-   A 266 label gives the setup error. The [hardware checklist](docs/bringup-plan.md#v38-hardware-check)
-   separates setup, open, transfer and content failures. Require both
-   269 `PID 1 BOOT 4K PASS` and 270 `PID 1 heartbeat resumed`.
-3. After that baseline, test the small HFSX md0 fixture separately. The
-   [16 GiB staged image](docs/bringup-plan.md#independent-read-only-check-on-2026-12-14)
-   passed structural checks and read-only guest inspection. An offline
-   journal check still warns. It cannot fit in BOOT or the 512 MiB window.
-   Full-root storage and Apple launchd execution remain open.
+1. Keep a known-good off-device BOOT backup and recovery access. The
+   experimental local backup is not a stock restore. The TWRP installer
+   replaces BOOT. Record both SHA-256 lines and photograph the full screen.
+2. Check the v39 label at 244 and read the wrapped display in execution
+   order. After the first heartbeat at 251, look for 271 `v39 HFSX CASE PASS`,
+   then 269 and 270. The [decision table](docs/bringup-plan.md#v39-hfsx-lookup-test)
+   covers failures. A successful BOOT read alone cannot establish case
+   sensitivity. Preserve any panic footer with PC and LR.
+3. If all three pass, investigate a read-only root of the correct size.
+   The host GPT simulation assumed an exact 16 GiB partition. Confirm
+   real geometry and alternate-header placement before a device test.
+   A full-root mount and Apple launchd execution are independent goals.
+   Keep any deployment decision separate from the diagnostic.
 
 ## Code and evidence
 
@@ -47,7 +52,7 @@ The name `/sbin/launchd` in the 8 MiB test root refers to a static diagnostic.
 - `tools/jackpotlte_emmc.c` implements the read-only device. Probe mode 3
   keeps md0 as root, validates GPT and exposes only the first 4 KiB of BOOT.
   [Host tests](tools/check_jackpotlte_emmc.py) substitute synthetic sectors.
-  See [test commands](docs/bringup-plan.md#v38-host-verification).
+  See [test commands](docs/bringup-plan.md#v39-package-and-verification).
 - `tools/apply_jackpotlte_xnu.py` handles provider integration and root
   selection. The diagnostic does not use the full eMMC root path.
 - Preserve the staged image and USERDATA. No USERDATA write was authorized

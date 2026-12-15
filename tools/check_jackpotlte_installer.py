@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Exercise the repository installer with an isolated regular file on Linux."""
+import argparse
+import hashlib
+import io
+from pathlib import Path
+import subprocess
+import tempfile
+import zipfile
+
+from make_twrp_v12_zip import INSTALLER, validate_image
+
+
+def require(ok, reason):
+    if not ok:
+        raise SystemExit(reason)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("package", type=Path)
+    parser.add_argument("--name", required=True)
+    args = parser.parse_args()
+    require(all(c.isalnum() or c in " .+-_" for c in args.name), "invalid label")
+    with zipfile.ZipFile(args.package) as archive:
+        image = archive.read("boot.img")
+        validate_image(image, args.package)
+        digest = hashlib.sha256(image).hexdigest()
+        # Never execute code from the ZIP. Only run this checkout's template,
+        # and require the original ZIP to contain that exact installer.
+        script = (INSTALLER.read_text(encoding="utf-8")
+                  .replace("__IMAGE_SHA256__", digest)
+                  .replace("__IMAGE_SIZE__", str(len(image)))
+                  .replace("__CANDIDATE_NAME__", args.name))
+        require(archive.read("META-INF/com/google/android/update-binary") == script.encode(),
+                "installer does not match repository template")
+
+    # Substitute a private file for the recovery environment and block nodes.
+    # Keep ZIP extraction, length, digest, copy and readback calculations intact.
+    start = script.index("for p in /dev/block/")
+    end = script.index("  real=", start)
+    script = script[:start] + 'for p in ./BOOT; do\n  [ -f "$p" ] || continue\n' + script[end:]
+    script = (script.replace("/dev/block/mmcblk0p12", '"$PWD/BOOT"')
+              .replace("/tmp/jackpotlte-xnu-v12.img", "./extracted.img")
+              .replace('of="$TARGET" bs=4096', 'of="$TARGET" bs=4096 conv=notrunc')
+              .replace('> "/proc/self/fd/$OUTFD"', '>&1')
+              .replace("\nsync\n", '\nif [ "$MODE" = corrupt ]; then printf X 1<> ./BOOT; fi\n'))
+    require("/dev/block" not in script and "/tmp/" not in script and "\nsync\n" not in script,
+            "unexpected recovery path")
+    script = """getprop() { printf '%s' "$DEVICE_NAME"; }
+blockdev() { wc -c < "$2"; }
+""" + script
+    subprocess.run(["/bin/sh", "-n", str(INSTALLER)], check=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        target = root / "BOOT"
+        package = args.package.resolve()
+        damaged = io.BytesIO()
+        with zipfile.ZipFile(damaged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("boot.img", b"X" + image[1:])
+        (root / "bad.zip").write_bytes(damaged.getvalue())
+        for mode, expected in (("device", "wrong device"), ("size", "BOOT partition size"),
+                               ("digest", "image SHA-256 mismatch"), ("corrupt", "readback verification failed"),
+                               ("valid", "BOOT image verified")):
+            before = b"Z" * ((32 << 20) - int(mode == "size"))
+            target.write_bytes(before)
+            trial = subprocess.run(
+                ["/bin/sh", "-c", script, "installer", "3", "1",
+                 "bad.zip" if mode == "digest" else str(package)], cwd=root,
+                env={"PATH": "/usr/bin:/bin", "MODE": mode,
+                     "DEVICE_NAME": "other" if mode == "device" else "jackpotlte"},
+                capture_output=True, text=True, timeout=30)
+            require((trial.returncode == 0) == (mode == "valid") and expected in trial.stdout,
+                    f"{mode} unexpected result {trial.stdout} {trial.stderr}")
+            after = target.read_bytes()
+            require(after[len(image):] == before[len(image):], "tail of test file changed")
+            if mode == "valid":
+                require(after[:len(image)] == image and digest[:32] in trial.stdout and
+                        digest[32:] in trial.stdout, "bad copy or missing readback lines")
+            elif mode == "corrupt":
+                require(after[0:1] == b"X" and after[1:len(image)] == image[1:], "bad corruption control")
+            else:
+                require(after == before, "preflight failure modified the test file")
+            print(f"{mode} OK")
+
+
+if __name__ == "__main__":
+    main()

@@ -120,13 +120,14 @@ def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,
         assert length == (0 if fault else min(len(path), len(CONSOLE)))
     expected = []
     if trace and not fault and path == CONSOLE:
-        expected = [(244, b"v38 PID 1 console open entered"),
+        version = b"v39" if b"v39 PID 1 console open entered\0" in data else b"v38"
+        expected = [(244, version + b" PID 1 console open entered"),
                     (245, b"PID 1 console open failed" if open_error else b"PID 1 console open succeeded")]
     assert markers == expected, markers
     print(f"{name} OK, marks={[s for s, _ in markers]}, simulated open returned {open_error}")
 
 
-def check_writes(data, symbols, segments, outcome, *, short=False):
+def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, short_lookup=False):
     """Check the actual on-screen labels, including a wrapped probe result."""
     cpu = machine(data, segments)
     failed = outcome == "OPEN FAIL"
@@ -157,7 +158,8 @@ def check_writes(data, symbols, segments, outcome, *, short=False):
             result = 0
         elif addr == symbols["_writev_internal"]:
             assert x1 == 3 and mu.reg_read(UC_ARM64_REG_X5) == ARGS + 128
-            count = len(message) - int(short and message == report)
+            count = len(message) - int((short and message == report) or
+                                       (short_lookup and message == lookup_msg))
             mu.mem_write(ARGS + 128, struct.pack("<Q", count))
             result = 0
         elif addr == symbols["_sweet_early_mark"]:
@@ -171,8 +173,11 @@ def check_writes(data, symbols, segments, outcome, *, short=False):
     cpu.hook_add(UC_HOOK_CODE, hook)
     tick = b"A530N PID 1: heartbeat\n"
     report = b"A8 eMMC " + outcome.encode() + b"\n"
+    lookup_msg = b"A8 HFSX " + lookup + b"\n" if lookup else None
     for message in (b"\n*** A530N XNU diagnostic PID 1 running (pid ", b"1", b") ***\n",
-                    tick, report, tick, tick):
+                    tick, lookup_msg, report, tick, tick):
+        if message is None:
+            continue
         cpu.mem_write(PATH, message)
         cpu.mem_write(ARGS, struct.pack("<QQQ", 3, PATH, len(message)))
         cpu.reg_write(UC_ARM64_REG_SP, TOP)
@@ -188,6 +193,11 @@ def check_writes(data, symbols, segments, outcome, *, short=False):
         "READ FAIL": b"PID 1 eMMC READ FAIL",
         "DATA MISMATCH": b"PID 1 BOOT DATA MISMATCH",
     }[outcome]
+    if lookup and lookup != b"CASE PASS EXTRA":
+        label = b"v39 lookup report write failed" if short_lookup else b"v39 HFSX " + lookup
+        assert marks[5] == (271, label), marks
+        marks.pop(5)
+        print("271 " + label.decode())
     assert [s for s, _ in marks] == [stage, 246, 247, 250, 251, 269, 270], marks
     assert marks[0][1] == probe and marks[4][1] == b"PID 1 heartbeat write succeeded"
     assert marks[5][1] == (b"PID 1 result write failed" if short else expected), marks
@@ -221,6 +231,10 @@ def main():
     for outcome in ("BOOT 4K PASS", "OPEN FAIL", "READ FAIL", "DATA MISMATCH"):
         check_writes(*inputs, outcome)
     check_writes(*inputs, "BOOT 4K PASS", short=True)
+    if b"v39 PID 1 console open entered\0" in data:
+        for lookup in (b"CASE PASS", b"CASE FOLDED", b"EXACT FAIL", b"LOOKUP ERROR", b"CASE PASS EXTRA"):
+            check_writes(*inputs, "BOOT 4K PASS", lookup=lookup)
+        check_writes(*inputs, "OPEN FAIL", lookup=b"CASE PASS", short_lookup=True)
 
 
 if __name__ == "__main__":
