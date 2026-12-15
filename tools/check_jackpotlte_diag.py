@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the built md0 PID 1 in Unicorn with simulated Darwin syscalls.
+"""Exercise the built diagnostic PID 1 in Unicorn with simulated Darwin syscalls.
 
 Pass the static Mach-O from the diagnostic root and the actual packed BOOT.
 This checks PID 1 control flow and buffer validation, not XNU or the eMMC host.
@@ -29,6 +29,8 @@ def check(image, page, case, expected):
     cpu.reg_write(UC_ARM64_REG_SP, top)
     calls, writes, paths, closed = [], [], [], []
     lookup = b"/sbin/Launchd\0" in image
+    fixture = b"A8 VFS TEXT 4K PASS\n" in image
+    target = b"/sbin/launchd" if fixture else b"/dev/emmcroot0"
 
     def syscall(mu, interrupt, _):
         assert interrupt == 2, interrupt
@@ -42,15 +44,15 @@ def check(image, page, case, expected):
             if len(calls) == 1:
                 assert path == b"/dev/console" and buf == 2
                 result = 3
-            elif path in (b"/sbin/launchd", b"/sbin/Launchd"):
-                assert lookup and buf == count == 0 and writes[-1] == TICK
+            elif lookup and writes[-1] == TICK and path in (b"/sbin/launchd", b"/sbin/Launchd"):
+                assert buf == count == 0
                 if path == b"/sbin/launchd":
                     result, failed = 5, case == "exact"
                 else:
                     result, failed = 6, case != "folded"
                     errno = 13 if case == "denied" else 2
             else:
-                assert path == b"/dev/emmcroot0" and buf == 0
+                assert path == target and buf == count == 0
                 assert writes[-1].startswith(b"A8 HFSX ") if lookup else writes[-1] == TICK
                 result, failed = 4, case == "missing"
         elif nr == 20:
@@ -78,7 +80,7 @@ def check(image, page, case, expected):
         mu.reg_write(UC_ARM64_REG_NZCV, (1 << 29) if failed else 0)
 
     cpu.hook_add(UC_HOOK_INTR, syscall)
-    cpu.emu_start(BASE + 0x400, BASE + 0x4000, count=2000)
+    cpu.emu_start(BASE + 0x400, BASE + 0x4000, count=6000)
     probes, fds, reports = [], [], []
     if lookup:
         probes = [b"/sbin/launchd"]
@@ -91,10 +93,11 @@ def check(image, page, case, expected):
         label = {"exact": b"EXACT FAIL", "folded": b"CASE FOLDED",
                  "denied": b"LOOKUP ERROR", "close": b"LOOKUP ERROR"}.get(case, b"CASE PASS")
         reports.append(b"A8 HFSX " + label + b"\n")
-    assert paths == [b"/dev/console", *probes, b"/dev/emmcroot0"]
+    assert paths == [b"/dev/console", *probes, target]
     assert closed == fds + ([] if case == "missing" else [4])
     assert calls.count(93) == 3 and calls.count(3) == int(case != "missing"), (case, calls)
-    assert writes[3:] == [TICK, *reports, b"A8 eMMC " + expected + b"\n", TICK, TICK], (case, writes)
+    prefix = b"A8 VFS " if fixture else b"A8 eMMC "
+    assert writes[3:] == [TICK, *reports, prefix + expected + b"\n", TICK, TICK], (case, writes)
     print(f"{case}: {expected.decode()}, two subsequent heartbeats")
 
 
@@ -106,18 +109,28 @@ def main():
     if not __debug__:
         parser.error("run without -O to enable assertions")
     image = args.init.read_bytes()
+    fixture = b"A8 VFS TEXT 4K PASS\n" in image
+    success = b"TEXT 4K PASS" if fixture else b"BOOT 4K PASS"
     with args.boot.open("rb") as f:
-        page = f.read(4096)
+        if fixture:
+            f.seek(16 << 20)
+            root = f.read(8 << 20)
+            assert len(root) == 8 << 20 and root.count(image) == 1
+            offset = root.index(image)
+            page = root[offset:offset + 4096]
+        else:
+            page = f.read(4096)
     assert len(page) == 4096 and image[:4] == b"\xcf\xfa\xed\xfe"
-    check(image, page, "valid", b"BOOT 4K PASS")
+    check(image, page, "valid", success)
     if b"/sbin/Launchd\0" in image:
         for case in ("exact", "folded", "denied", "close"):
-            check(image, page, case, b"BOOT 4K PASS")
+            check(image, page, case, success)
     check(image, page, "missing", b"OPEN FAIL")
     for case in ("short", "error"):
         check(image, page, case, b"READ FAIL")
-    for case, offset in (("magic", 0), ("page size", 36), ("board", 48),
-                         ("board padding", 63), ("shim", 2104)):
+    checks = [("first byte", 0), ("middle", 2048), ("last byte", 4095)] if fixture else [
+        ("magic", 0), ("page size", 36), ("board", 48), ("board padding", 63), ("shim", 2104)]
+    for case, offset in checks:
         corrupt = bytearray(page)
         corrupt[offset] ^= 1
         check(image, bytes(corrupt), case, b"DATA MISMATCH")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a disposable unjournaled HFSX md0 on Linux using a diagnostic Mach-O.
+"""Build a disposable unjournaled HFSX diagnostic disk on Linux using a diagnostic Mach-O.
 
 Use a regular file under a private temporary directory for all guest writes.
 An existing output is never replaced. No physical device is passed to guestfish.
@@ -25,7 +25,8 @@ def main():
         parser.error("supply a diagnostic Mach-O and a new output filename")
     data = args.diag.read_bytes()
     if (not data.startswith(b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01") or
-            b"A530N PID 1: heartbeat\n" not in data or b"A8 eMMC BOOT 4K PASS\n" not in data):
+            b"A530N PID 1: heartbeat\n" not in data or
+            sum(label in data for label in (b"A8 eMMC BOOT 4K PASS\n", b"A8 VFS TEXT 4K PASS\n")) != 1):
         parser.error("expected the A530N diagnostic init")
     digest = hashlib.sha256(data).hexdigest()
     with tempfile.TemporaryDirectory(prefix="a8-hfsx-") as tmp:
@@ -94,7 +95,7 @@ umount-all
             raise SystemExit("volume headers differ after verification")
         with args.output.open("xb") as dst, raw.open("rb") as src:
             shutil.copyfileobj(src, dst)
-        print(f"md0 bytes={len(image)} sha256={hashlib.sha256(image).hexdigest()}")
+        print(f"HFSX bytes={len(image)} sha256={hashlib.sha256(image).hexdigest()}")
         print(f"PID 1 sha256={digest}")
 
 

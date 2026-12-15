@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v38 device result and v39 trial](#v39-hfsx-lookup-test). Earlier sections record historical trials.
+Start with the [v39 device result](#v39-device-result) and [v40 trial](#v40-emmc-root-trial). Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -550,7 +550,7 @@ IMG_1145 shows v38 at 244, console success at 245 and 247, heartbeat at
 fault. The two 239/240 pairs give no errno. The photographs contain no
 installer hash or sustained timing measurement. PID 1 is the test binary.
 
-**Next phone trial.** Keep the v38 package available for comparison.
+**v39 comparison trial.** Keep the v38 package available for comparison.
 The v39 TWRP ZIP replaces BOOT on the SM-A530N. Keep recovery access
 and a known-good off-device BOOT backup. No data wipe or USERDATA write.
 Record both installer hash lines and photograph the display after the
@@ -578,7 +578,7 @@ passed at `0d4b59f22e8d1501bbdc8997355b54b231841587`. The archive digest
 matches GitHub and the kernel matches the enclosed `SHA256SUMS`. The
 static PID 1 built locally matches the CI executable byte for byte.
 The local TWRP ZIP uses the v34 loader and DTBH, v28 ADT, v39 kernel
-and the separate HFSX md0. No v39 phone result has been recorded.
+and the separate HFSX md0. See the [v39 device result](#v39-device-result).
 
 | Item | Bytes | SHA-256 |
 | --- | ---: | --- |
@@ -669,16 +669,20 @@ python3 tools/check_jackpotlte_installer.py outputs/jackpotlte-xnu-v39-hfsx-twrp
   digests and sizes. Run and commit are supplied to the checker. Compare
   both with GitHub's artifact metadata before using an unfamiliar build.
 
-#### Next storage experiment after a v39 pass
+#### v39 device result
 
-A possible intermediate test would use the same small HFSX volume as a
-read-only slice of BOOT, keeping the RAM disk as a control. This could
-exercise the A8 driver beyond the first 4 KiB without touching USERDATA.
-The v39 package embeds the disk at byte 16,358,736, which is 336 bytes
-into a 512-byte sector. A future build would need explicit alignment,
-a verified range from the payload table and an exact 8 MiB read limit.
-Never reuse this offset across builds. The current v39 block node still
-exposes only the first 4096 bytes. There is no eMMC filesystem mount yet.
+**December 15, 2026.** IMG_1149 identifies v39 at 261. Stages 263–265
+confirm both GPT checks and the bounded BOOT node. Stages 189 and 254
+confirm the root mount and devfs. IMG_1148 identifies v39 at 244 and
+shows 251, 271 `v39 HFSX CASE PASS`, 267–268, 269 `PID 1 BOOT 4K PASS`
+and 270 `PID 1 heartbeat resumed`. This demonstrates case-sensitive
+lookup on the HFSX RAM disk and a separate read of BOOT. The tester
+reports reliable operation. The photos provide no boot count, uptime
+measurement or installer hash. They do not show an eMMC root mount.
+
+The v39 disk starts at BOOT byte 16,358,736, which is 336 bytes into
+a 512-byte sector. Keep v39 as a control. The v40 image intentionally
+aligns the disk at a different offset.
 
 #### Reference port
 
@@ -691,6 +695,138 @@ The [Renoir boot log](https://github.com/oosexgang/hakios-xnu-kernel/blob/e0a081
 reports Apple launchd treating `rd=md0` as restore mode. That observation
 comes from another Darwin release. Check this independently when testing
 20H392. The current A8 static PID 1 does not run Apple launchd.
+
+### v40 eMMC root trial
+
+**Awaiting device evidence.** This test asks whether XNU can mount
+HFSX using the A8 block driver and run PID 1 from that filesystem.
+v39 mounted md0 and read the BOOT header separately. v40 uses
+`debug=0x14 cpus=1 keepsyms=1 rd=a8hfsx` and has no md0 fallback.
+The diagnostic at `/sbin/launchd` is a static test executable. The
+16 GiB iOS 16.7.16 filesystem remains on the host.
+
+**Before testing on the SM-A530N**, keep working TWRP recovery and a
+known-good BOOT backup off the phone. The installer **writes BOOT**
+and checks the image-length readback on the 32 MiB mmcblk0p12.
+Read-only describes the XNU driver. This trial needs no data wipe,
+repartitioning or USERDATA write. Keep the v39 control available.
+Record both TWRP lines and the full screen, including any panic PC/LR.
+The expected readback for this exact local BOOT is
+
+```text
+a1ad5f4d34fa5bca4c0d660b3eb59d29
+da42867c243ec0ed68e2bec29caaaa1b
+```
+
+The framebuffer wraps. Read by message and call order. A resumed
+heartbeat can follow a failed check. Require the success text at
+**271, 280 and 270**, with a v40 label.
+
+| Stage | Expected evidence | How to interpret a stop or error |
+| --- | --- | --- |
+| 272 | `v40 locating read-only BOOT slice` | If missing, check the readback and root selection. If present alone, check the controller mapping, partition slot and GPT. |
+| 273, 274 | BOOT GPT OK, then `HFSX primary and alternate headers OK` | A header read failure and a header mismatch have separate labels. Check the exact image before changing the driver. |
+| 275 | `v40 eMMC HFSX 8 MiB root selected` | Registration succeeded. This message repeats on the first PID 1 console write. |
+| 188, 277, 278, 189 | Mount starts, first root read starts and succeeds, mount returns successfully | Record stage 279 for a rejected write, out-of-range read or I/O error. Stage 276 reports a mount failure and errno category. |
+| 254, 244–245, 247, 251 | devfs, v40 eMMC console open, console write and heartbeat | A stop after mount and before 244 points to the path through devfs, exec or the first console call. |
+| 271 | `v40 HFSX CASE PASS` | The [v39 lookup outcomes](#v39-hfsx-lookup-test) still apply. |
+| 280 | `PID 1 root file 4K PASS` | Capture any open failure, read failure, mismatch or failed report. Stage 269 belongs to the BOOT header test. |
+| 270 | `PID 1 heartbeat resumed` | A further heartbeat write succeeded. The display stops logging repeated ticks. |
+
+The [payload builder](../tools/mkpayload_jackpotlte.py) puts the disk
+at bytes [16 MiB, 24 MiB) relative to the **start of BOOT**. The Android
+initrd carries the bytes after the ADT with zero padding. No SWEETXNU
+segment maps them and the ADT has no RAMDisk property. The
+[loader](../shim/jackpotlte/xnu_loader.c) copies the segments and ADT.
+A `RAMDisk device check complete` marker only records that the check ran.
+
+The [driver](../tools/jackpotlte_emmc.c) checks the primary GPT header
+and entry array CRCs, BOOT at slot 12 and its size of 65,536 sectors.
+It checks matching HFSX headers at sectors 2 and 16,382 relative to the
+slice, then publishes a root-only block node for 16,384 sectors. This
+mode has no raw character node. The [diagnostic](../shim/jackpotlte/diag-init.S)
+reopens its own file using VFS and compares the first 4096 bytes against
+the page containing the running code. That read may be cached.
+After a pass, verify actual storage geometry and the alternate header
+location before planning a [full root trial](#full-root-checks-on-2026-12-15).
+
+#### v40 package and verification
+
+[CI #68](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49458667625)
+passed at `3fc0f49d3914876459756078d865718e83cfdda2`. GitHub's archive
+digest matched the download and the kernel matched `SHA256SUMS`.
+The locally assembled eMMC PID 1 matched the CI executable byte for byte.
+Use the eMMC executable for this test. The CI HFS+ disk contains
+the earlier BOOT-header diagnostic.
+
+| Item | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `CI archive 16842433315` | 73,749,504 | `9fdffe13f8db8b031f363a09cdd39f482ecc66c5f01ee04a1251dad5c10353ad` |
+| `kernel.development.a5xelte` | 16,333,344 | `c4f111cba9bbd630c7dd58976c25374d17d3d5955100bc025a9baf6af4377fde` |
+| `jackpotlte-emmc-init.mach` | 16,635 | `793c92e0058e2b637233c47e41667d66193795522748347a3a1a01f954f971cf` |
+| `jackpotlte-v40-hfsx.cdr` | 8,388,608 | `c902dd2ed2a4c8367b8c9663e3c696ef5106b7f5cc17e1fbe2c7f184e38f7a41` |
+| `jackpotlte-xnu-v40-emmc-root.payload` | 25,124,864 | `64b882003141fcf2f5c29317f1e7168d99ab4b593ad7d27d2b8ace85f64b3a4c` |
+| `jackpotlte-xnu-v40-emmc-root.img` | 26,048,528 | `a1ad5f4d34fa5bca4c0d660b3eb59d29da42867c243ec0ed68e2bec29caaaa1b` |
+| `jackpotlte-xnu-v40-emmc-root-twrp.zip` | 6,364,047 | `13316685422b453c5a68aad8c640e50b2f8e43d1630128037fa491f932d804ea` |
+
+Use the same Linux dependencies and reference tools as the
+[v39 build](#v39-package-and-verification), plus a C compiler and
+Unicorn 2.1.4 for tests. Unpack the CI files under `outputs/jackpotlte-ci68`.
+Use fresh output names when rebuilding. Creation times and volume IDs
+can change the digests. Check the new manifest against that build.
+
+```sh
+set -eu
+ci=outputs/jackpotlte-ci68
+kernel=$ci/kernel.development.a5xelte
+init=$ci/jackpotlte-emmc-init.mach
+disk=outputs/jackpotlte-v40-hfsx.cdr
+base=outputs/jackpotlte-xnu-v34-devfs.img
+adt=outputs/jackpotlte-v28-emmc.adt
+out=outputs/jackpotlte-xnu-v40-emmc-root
+label='v40 A530N read-only eMMC HFSX root'
+
+python3 tools/build_jackpotlte_hfsx_fixture.py "$init" "$disk"
+python3 tools/mkpayload_jackpotlte.py "$kernel" "$adt" "$out.payload" \
+  --emmc-fixture "$disk" --base-boot "$base" --emmc-init "$init"
+python3 tools/a530n_boot.py pack "$base" outputs/jackpotlte-xnu-v34-devfs-loader.img \
+  "$out.img" --ramdisk "$out.payload"
+python3 tools/make_twrp_v12_zip.py --boot "$out.img" --output "$out-twrp.zip" --name "$label"
+python3 tools/check_jackpotlte_package.py "$out-twrp.zip" "$ci" "$base" "$adt" "$init" \
+  --name "$label" --hfsx "$disk" --emmc-root \
+  --source-commit 3fc0f49d3914876459756078d865718e83cfdda2 \
+  --run-id 49458667625 --manifest "$out.json"
+python3 tools/check_jackpotlte_emmc.py --boot "$out.img"
+python3 tools/check_jackpotlte_root.py "$kernel" "$out.img"
+python3 tools/check_jackpotlte_console.py "$kernel"
+python3 tools/check_jackpotlte_diag.py "$init" "$out.img"
+python3 tools/check_jackpotlte_hfsx.py "$disk" "$init"
+python3 tools/check_jackpotlte_installer.py "$out-twrp.zip" --name "$label"
+```
+
+**Host results on December 15**
+
+- The package check passed on Windows and Linux. It rebuilt all ten
+  segments and checked the ADT, padding, disk placement, BOOT, installer
+  and ZIP. All nine manifest digests matched. The v39 package still passed.
+  Read-only guestfish inspection of the slice extracted from the ZIP
+  found the exact name, rejected the case variant and matched the CI hash.
+- The C harness passed ten existing cases and twelve BOOT slice cases.
+  Four full passes matched independent reads, using 4 KiB and 64 KiB
+  requests at 512 and 4096 byte block sizes. Negative cases include bad
+  headers, GPT errors, timeouts, boundary crossings and write refusal.
+- The [ARM64 test](../tools/check_jackpotlte_root.py) ran the linked
+  root selector and first strategy read. The valid path reached
+  272–275 and 277–278. Wrong GPT slot, bad entries CRC, mismatched
+  alternate header, failed node creation and bad ADT registers stopped
+  before publication. The test substitutes sector reads and kernel services.
+- The v40 kernel passed 32 simulated console cases, including md0
+  regressions. The v40 diagnostic passed 11 syscall cases including
+  corruption at bytes 0, 2048 and 4095. The v39 regressions passed
+  20 console and 13 diagnostic cases. The HFSX corruption tests and five
+  installer simulations passed. All installer writes targeted temporary
+  regular files. The tests exclude real eMMC timing, XNU HFS mount
+  behavior, recovery and a full boot.
 
 ### iOS 20H392 root-image preparation
 
@@ -847,8 +983,8 @@ Writes and a read past the end failed. This test omits MMIO, real GPT
 geometry, physical timing and XNU VFS. Before any real root trial,
 check the partition size and the alternate volume header. The historical
 v12 recovery log reports /data on mmcblk0p25 as 24,739 MB. This is a
-filesystem size report, not exact GPT geometry. The current driver exposes
-the entire selected partition outside diagnostic mode. A larger partition
+filesystem size report, not exact GPT geometry. The general `rd=emmcroot0` path exposes
+the entire selected partition. The v40 BOOT slice has a fixed limit. A larger partition
 puts its last sector beyond this image's alternate header. Check both
 boundaries and use a size-limited read-only view for any mismatched medium.
 The real device's USERDATA is untouched.
@@ -871,7 +1007,7 @@ and [signed-system-volume security](https://support.apple.com/guide/security/sig
 the [Galaxy S8 root builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),
 and its [A5XELTE bring-up record](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/A5XELTE_PROGRESS.md).
 
-The staged images remain on the host. Both v38 and v39 use read-only BOOT access with md0 as root. Neither deploys the iOS image. No USERDATA partition has been written. Any later write of the iOS root image to
+The staged images remain on the host. Both v38 and v39 use read-only BOOT access with md0 as root. The v40 trial selects a small diagnostic filesystem inside BOOT. None deploys the iOS image. No USERDATA partition has been written. Any later write of the iOS root image to
 USERDATA would erase its current contents and requires an explicit go-ahead
 after the final image and restore plan are ready. See the [official ranged extraction
 guide](https://github.com/blacktop/ipsw/blob/master/www/docs/guides/extract.md),

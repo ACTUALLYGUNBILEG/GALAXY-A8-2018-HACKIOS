@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a local A8 md0 diagnostic ZIP against its exact build inputs.
+"""Verify a local A8 diagnostic ZIP against its exact build inputs.
 
 No extraction, TWRP execution or connected device is required.
 """
@@ -13,12 +13,31 @@ import zipfile
 from a530n_boot import align, parse_boot
 from inspect_jackpotlte_hfsx import inspect
 from make_twrp_v12_zip import INSTALLER, validate_image
-from mkpayload_jackpotlte import build, reference_tools_path
+from mkpayload_jackpotlte import FIXTURE_COMMAND, build, build_fixture_payload, reference_tools_path
 
 
 def require(condition, message):
     if not condition:
         raise SystemExit(message)
+
+
+def verify_slice(image, payload, root, adt):
+    """Decode the on-disk offsets independently of the builder's layout."""
+    require(image[16 << 20:24 << 20] == root and image.count(root) == 1,
+            "missing, duplicated or moved BOOT HFSX slice")
+    magic, version, count = struct.unpack_from("<8sII", payload)
+    offset, size = struct.unpack_from("<QQ", payload, 32)
+    require((magic, version) == (b"SWEETXNU", 1) and 0 < count <= 32, "bad handoff")
+    require(payload[72:680].rstrip(b"\0") == b"debug=0x14 cpus=1 keepsyms=1 rd=a8hfsx",
+            "unexpected eMMC command line")
+    previous = 680 + 32 * count
+    for i in range(count):
+        _, _, start, length = struct.unpack_from("<4Q", payload, 680 + i * 32)
+        require(previous <= start <= start + length <= offset, "overlapping payload segment")
+        previous = start + length
+    require(offset + size <= len(payload) - len(root) and payload[offset:offset + size] == adt
+            and b"RAMDisk" not in adt and not any(payload[offset + size:-len(root)])
+            and payload.endswith(root), "unexpected ADT, mapped disk or nonzero padding")
 
 
 def main():
@@ -31,10 +50,13 @@ def main():
     parser.add_argument("--name", required=True, help="candidate label printed by the installer")
     parser.add_argument("--reference-tools", type=Path)
     parser.add_argument("--hfsx", type=Path, help="expected local HFSX disk instead of CI HFS+")
+    parser.add_argument("--emmc-root", action="store_true", help="check v40 fixed BOOT slice")
     parser.add_argument("--manifest", type=Path, help="new JSON file recording validated inputs")
     parser.add_argument("--source-commit", help="CI source commit for the manifest")
     parser.add_argument("--run-id", type=int, help="GitHub Actions run ID for the manifest")
     args = parser.parse_args()
+    if args.emmc_root and not args.hfsx:
+        parser.error("--emmc-root requires --hfsx")
     if args.manifest and (not args.source_commit or len(args.source_commit) != 40 or
                           any(c not in "0123456789abcdef" for c in args.source_commit) or
                           not args.run_id or args.run_id < 1):
@@ -45,21 +67,29 @@ def main():
     sums = (args.ci / "SHA256SUMS").read_text().splitlines()
     require(any(line.split() == [digest, kernel.name] for line in sums), "kernel digest mismatch")
     root = disk.read_bytes()
-    require(len(root) == 8 << 20 and root[1024:1026] in (b"H+", b"HX"), "bad md0 image")
+    require(len(root) == 8 << 20 and root[1024:1026] in (b"H+", b"HX"), "bad root image")
     require(root.count(args.diag.read_bytes()) == 1, "PID 1 missing, changed or duplicated")
     if args.hfsx:
-        require((args.ci / "jackpotlte-diag.mach").read_bytes() == args.diag.read_bytes(),
+        binary = "jackpotlte-emmc-init.mach" if args.emmc_root else "jackpotlte-diag.mach"
+        require((args.ci / binary).read_bytes() == args.diag.read_bytes(),
                 "diagnostic does not match the CI executable")
         require(root[1024:1028] == b"HX\0\x05", "expected HFSX version 5, not the CI HFS+ control")
-        try:
-            inspect(args.hfsx, args.diag)
-        except ValueError as exc:
-            raise SystemExit(f"invalid diagnostic root: {exc}") from exc
-        require(b"v39 HFSX CASE PASS\0" in kernel.read_bytes() and
-                b"A8 HFSX CASE PASS\n" in args.diag.read_bytes(),
-                "missing v39 case test in kernel or PID 1")
-    command = "debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT"
-    payload, info = build(kernel, args.adt, reference_tools_path(args.reference_tools), command, disk)
+        version = b"v40" if args.emmc_root else b"v39"
+        require(version + b" HFSX CASE PASS\0" in kernel.read_bytes() and
+                b"A8 HFSX CASE PASS\n" in args.diag.read_bytes(), "missing case test")
+    tools = reference_tools_path(args.reference_tools)
+    if args.emmc_root:
+        command = FIXTURE_COMMAND
+        require(b"PID 1 root file 4K PASS\0" in kernel.read_bytes(), "missing root file check")
+        payload, info = build_fixture_payload(kernel, args.adt, tools, args.base, disk, args.diag)
+    else:
+        if args.hfsx:
+            try:
+                inspect(args.hfsx, args.diag)
+            except ValueError as exc:
+                raise SystemExit(f"invalid diagnostic root: {exc}") from exc
+        command = "debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT"
+        payload, info = build(kernel, args.adt, tools, command, disk)
 
     installer = "META-INF/com/google/android/update-binary"
     names = {"boot.img", installer, "META-INF/com/google/android/updater-script", "README.txt"}
@@ -85,7 +115,9 @@ def main():
     for field in base:
         if field != "ramdisk":
             require(boot[field] == base[field], f"BOOT {field} changed")
-    require(boot["ramdisk"] == payload, "payload differs from rebuilt kernel, ADT or RAM disk")
+    require(boot["ramdisk"] == payload, "payload differs from rebuilt kernel, ADT or root")
+    if args.emmc_root:
+        verify_slice(image, boot["ramdisk"], root, args.adt.read_bytes())
     ident = hashlib.sha1()
     for part in ("kernel", "ramdisk", "second", "dt"):
         ident.update(boot[part])
@@ -103,7 +135,8 @@ def main():
         end = pos + len(boot[part])
         pos = align(end, page)
         require(not any(image[end:pos]), f"unexpected BOOT padding after {part}")
-    print(f"Verified {len(info['segments'])} segments, md0, PID 1, BOOT, installer and ZIP CRC")
+    source = "BOOT slice" if args.emmc_root else "md0"
+    print(f"Verified {len(info['segments'])} segments, {source}, PID 1, BOOT, installer and ZIP CRC")
     print(f"BOOT {len(image)} bytes SHA-256 {boot_sha}")
     print(f"ZIP SHA-256 {hashlib.sha256(args.package.read_bytes()).hexdigest()}")
     if args.manifest:
@@ -116,10 +149,15 @@ def main():
             "filesystem": "HFSX" if root[1024:1026] == b"HX" else "HFS+",
             "kernel": record(kernel.read_bytes()), "adt": record(args.adt.read_bytes()),
             "shim": record(boot["kernel"]), "dtbh": record(boot["dt"]),
-            "md0": record(root), "diagnostic": record(args.diag.read_bytes()),
+            "diagnostic": record(args.diag.read_bytes()),
             "payload": record(payload), "boot": record(image),
             "package": record(args.package.read_bytes()), "filename": args.package.name,
         }
+        if args.emmc_root:
+            manifest.update(boot_slice=record(root), boot_slice_offset_bytes=16 << 20,
+                            root_mode="read-only BOOT slice")
+        else:
+            manifest["md0"] = record(root)
         with args.manifest.open("x", encoding="utf-8") as out:
             json.dump(manifest, out, indent=2)
             out.write("\n")

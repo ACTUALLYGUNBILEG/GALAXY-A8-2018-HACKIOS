@@ -113,7 +113,7 @@ def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,
     assert not reproduce, "did not reproduce the photographed v37 abort"
     assert cpu.reg_read(UC_ARM64_REG_PC) == stop and cpu.reg_read(UC_ARM64_REG_SP) == TOP
     assert len(opens) == 1 and cpu.reg_read(UC_ARM64_REG_X0) == open_error
-    trace = not seen and pid == 1 and rd == b"md0"
+    trace = not seen and pid == 1 and rd in (b"md0", b"a8hfsx")
     assert len(copies) == int(trace)
     if trace:
         length, = struct.unpack("<Q", cpu.mem_read(copies[0], 8))
@@ -121,18 +121,24 @@ def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,
     expected = []
     if trace and not fault and path == CONSOLE:
         version = b"v39" if b"v39 PID 1 console open entered\0" in data else b"v38"
+        if rd == b"a8hfsx":
+            version = b"v40 eMMC"
         expected = [(244, version + b" PID 1 console open entered"),
                     (245, b"PID 1 console open failed" if open_error else b"PID 1 console open succeeded")]
     assert markers == expected, markers
     print(f"{name} OK, marks={[s for s, _ in markers]}, simulated open returned {open_error}")
 
 
-def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, short_lookup=False):
+def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, short_lookup=False,
+                 fixture=False):
     """Check the actual on-screen labels, including a wrapped probe result."""
     cpu = machine(data, segments)
     failed = outcome == "OPEN FAIL"
     stage = 266 if failed else 265
     probe = b"eMMC busy" if failed else b"BOOT 4K read-only node ready"
+    if fixture:
+        stage, probe = 275, b"v40 eMMC HFSX 8 MiB root selected"
+    rd = b"a8hfsx" if fixture else b"md0"
     cpu.mem_write(symbols["_emmc_probe_stage"], struct.pack("<I", stage))
     cpu.mem_write(symbols["_emmc_probe_detail"], struct.pack("<Q", ARGS + 256))
     cpu.mem_write(ARGS + 256, probe + b"\0")
@@ -144,8 +150,8 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
         if addr in (symbols["_proc_pid"], symbols["_IS_64BIT_PROCESS"]):
             result = 1
         elif addr == symbols["_PE_parse_boot_argn"]:
-            assert mu.mem_read(x0, 3) == b"rd\0" and x2 >= 4
-            mu.mem_write(x1, b"md0\0")
+            assert mu.mem_read(x0, 3) == b"rd\0" and x2 > len(rd)
+            mu.mem_write(x1, rd + b"\0")
             result = 1
         elif addr == symbols["_copyin"]:
             assert x0 == PATH and x2 == len(message)
@@ -172,7 +178,7 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
 
     cpu.hook_add(UC_HOOK_CODE, hook)
     tick = b"A530N PID 1: heartbeat\n"
-    report = b"A8 eMMC " + outcome.encode() + b"\n"
+    report = (b"A8 VFS " if fixture else b"A8 eMMC ") + outcome.encode() + b"\n"
     lookup_msg = b"A8 HFSX " + lookup + b"\n" if lookup else None
     for message in (b"\n*** A530N XNU diagnostic PID 1 running (pid ", b"1", b") ***\n",
                     tick, lookup_msg, report, tick, tick):
@@ -187,22 +193,29 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
         cpu.reg_write(UC_ARM64_REG_LR, ARGS + 1024)
         cpu.emu_start(symbols["_write_nocancel"], ARGS + 1024, count=2500)
         assert cpu.reg_read(UC_ARM64_REG_PC) == ARGS + 1024
-    expected = {
+    expected = ({
+        "TEXT 4K PASS": b"PID 1 root file 4K PASS",
+        "OPEN FAIL": b"PID 1 root file open failed",
+        "READ FAIL": b"PID 1 root file read failed",
+        "DATA MISMATCH": b"PID 1 root file mismatch",
+    } if fixture else {
         "BOOT 4K PASS": b"PID 1 BOOT 4K PASS",
         "OPEN FAIL": b"PID 1 eMMC OPEN FAIL",
         "READ FAIL": b"PID 1 eMMC READ FAIL",
         "DATA MISMATCH": b"PID 1 BOOT DATA MISMATCH",
-    }[outcome]
+    })[outcome]
+    result_stage = 280 if fixture else 269
     if lookup and lookup != b"CASE PASS EXTRA":
-        label = b"v39 lookup report write failed" if short_lookup else b"v39 HFSX " + lookup
+        version = b"v40" if fixture else b"v39"
+        label = version + (b" lookup report write failed" if short_lookup else b" HFSX " + lookup)
         assert marks[5] == (271, label), marks
         marks.pop(5)
         print("271 " + label.decode())
-    assert [s for s, _ in marks] == [stage, 246, 247, 250, 251, 269, 270], marks
+    assert [s for s, _ in marks] == [stage, 246, 247, 250, 251, result_stage, 270], marks
     assert marks[0][1] == probe and marks[4][1] == b"PID 1 heartbeat write succeeded"
     assert marks[5][1] == (b"PID 1 result write failed" if short else expected), marks
     assert marks[6][1] == b"PID 1 heartbeat resumed"
-    print(f"{stage} / 269 {marks[5][1].decode()} / 270 OK")
+    print(f"{stage} / {result_stage} {marks[5][1].decode()} / 270 OK")
 
 
 def main():
@@ -219,6 +232,15 @@ def main():
     if args.reproduce_v37:
         check(*inputs, "v37", reproduce=True)
         return
+    if b"v40 eMMC PID 1 console open entered\0" in data:
+        check(*inputs, "eMMC root console", rd=b"a8hfsx")
+        check(*inputs, "eMMC root denied", rd=b"a8hfsx", open_error=13)
+        for outcome in ("TEXT 4K PASS", "OPEN FAIL", "READ FAIL", "DATA MISMATCH"):
+            check_writes(*inputs, outcome, lookup=b"CASE PASS", fixture=True)
+        for lookup in (b"CASE FOLDED", b"EXACT FAIL", b"LOOKUP ERROR", b"CASE PASS EXTRA"):
+            check_writes(*inputs, "TEXT 4K PASS", lookup=lookup, fixture=True)
+        check_writes(*inputs, "TEXT 4K PASS", lookup=b"CASE PASS", short=True, fixture=True)
+        check_writes(*inputs, "OPEN FAIL", lookup=b"CASE PASS", short_lookup=True, fixture=True)
     check(*inputs, "console")
     check(*inputs, "console open denied", open_error=13)
     check(*inputs, "short path", path=b"/dev/con\0")
