@@ -6,6 +6,7 @@
  * Probe mode 3 exports only the first 4 KiB of BOOT to diagnostic md0.
  * A8HFSX selects only a fixed, validated 8 MiB filesystem in BOOT.
  * A8FILE maps a single existing 16 GiB image in ext4 on USERDATA.
+ * Only rd=a8file a8ram=1 accepts writes, held in RAM until reboot.
  * No boot argument can specify an arbitrary BOOT offset or size.
  * The host register map and FIFO width rules follow the working downstream
  * dw_mmc / dw_mmc-exynos driver for the SM-A510F.
@@ -22,6 +23,7 @@
 #include <sys/uio.h>
 #include <miscfs/devfs/devfs.h>
 #include <kern/locks.h>
+#include <kern/kalloc.h>
 #include <pexpert/pexpert.h>
 #include <pexpert/device_tree.h>
 #include <libkern/libkern.h>
@@ -240,6 +242,98 @@ emmc_crc32(uint32_t crc, const uint8_t *data, size_t len)
 }
 
 #include "jackpotlte_ext4.h"
+
+/*
+ * Optional volatile sector store for the file-backed iOS root. The underlying
+ * eMMC path is read-only in every mode. Allocate once before publishing the
+ * device, never while holding the strategy mutex or servicing VM requests.
+ * Entries use one-based links, with zero denoting an empty bucket.
+ */
+#define A8_RAM_SLOTS 32768u
+#define A8_RAM_MAX_IO 65536u
+struct a8_ram_store {
+	uint32_t used;
+	uint16_t head[A8_RAM_SLOTS];
+	uint16_t next[A8_RAM_SLOTS];
+	uint32_t key[A8_RAM_SLOTS];
+	uint8_t data[A8_RAM_SLOTS][DEV_BSIZE];
+};
+static struct a8_ram_store *a8_ram;
+
+static bool
+a8_ram_enabled(void)
+{
+	return a8_file_active && a8_ram != NULL && !emmc_diag && !emmc_fixture;
+}
+
+static unsigned
+a8_ram_hash(uint32_t sector)
+{
+	return (sector * 2654435761u) >> 17;
+}
+
+static uint8_t *
+a8_ram_lookup(uint32_t sector)
+{
+	for (unsigned link = a8_ram->head[a8_ram_hash(sector)]; link; link = a8_ram->next[link - 1]) {
+		if (a8_ram->key[link - 1] == sector) {
+			return a8_ram->data[link - 1];
+		}
+	}
+	return NULL;
+}
+
+/* Called with the strategy mutex held. All request offsets are aligned to
+ * DEV_BSIZE, but the last sector can be short. Check space and obtain its
+ * original contents before publishing any changes, including overwrites. */
+static int
+a8_ram_write(uint32_t sector, const uint8_t *src, uint32_t count)
+{
+	if (!a8_ram_enabled()) {
+		return EROFS;
+	}
+	if (!count || count > A8_RAM_MAX_IO || sector >= A8_FILE_SECTORS ||
+	    count > (uint64_t)(A8_FILE_SECTORS - sector) * DEV_BSIZE) {
+		return EINVAL;
+	}
+	uint32_t n = (count + DEV_BSIZE - 1) / DEV_BSIZE;
+	uint32_t needed = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		if (a8_ram_lookup(sector + i) == NULL) {
+			needed++;
+		}
+	}
+	if (needed > A8_RAM_SLOTS - a8_ram->used) {
+		return ENOSPC;
+	}
+	uint32_t tail = sector + n - 1;
+	if (count % DEV_BSIZE && a8_ram_lookup(tail) == NULL) {
+		int err = a8_file_read(tail, emmc_bounce);
+		if (err) {
+			return err;
+		}
+	}
+	for (uint32_t i = 0; i < n; i++) {
+		uint32_t key = sector + i;
+		uint32_t len = MIN(count, DEV_BSIZE);
+		uint8_t *dst = a8_ram_lookup(key);
+		if (dst == NULL) {
+			uint32_t slot = a8_ram->used++;
+			unsigned hash = a8_ram_hash(key);
+			a8_ram->key[slot] = key;
+			a8_ram->next[slot] = a8_ram->head[hash];
+			a8_ram->head[hash] = (uint16_t)(slot + 1);
+			dst = a8_ram->data[slot];
+			if (len < DEV_BSIZE) {
+				memcpy(dst, emmc_bounce, DEV_BSIZE);
+			}
+		}
+		memcpy(dst, src, len);
+		src += len;
+		count -= len;
+	}
+	return 0;
+}
 
 /* BOOT bytes [16,24) MiB. The loader ignores the disk after the ADT.
  * Check both headers before exposing the range to the filesystem. */
@@ -486,7 +580,7 @@ jackpotlte_emmc_open(__unused dev_t dev, int flags, __unused int devtype,
 	if (!emmc_ready) {
 		return ENXIO;
 	}
-	return (flags & FWRITE) ? EROFS : 0;
+	return (flags & FWRITE) && !a8_ram_enabled() ? EROFS : 0;
 }
 
 static int
@@ -512,7 +606,7 @@ jackpotlte_emmc_strategy(buf_t bp)
 		error = ENXIO;
 		goto done;
 	}
-	if (!rd) {
+	if (!rd && !a8_ram_enabled()) {
 		error = EROFS;
 		goto done;
 	}
@@ -537,6 +631,19 @@ jackpotlte_emmc_strategy(buf_t bp)
 		sweet_early_mark(267, "eMMC BOOT strategy read entered");
 	}
 	lck_mtx_lock(&jackpotlte_emmc_lock);
+	if (!rd) {
+		bool initial = a8_ram->used == 0;
+		error = a8_ram_write((uint32_t)(off / DEV_BSIZE), (const uint8_t *)vaddr, count);
+		if (!error) {
+			buf_setresid(bp, 0);
+			if (initial) {
+				sweet_early_mark(306, "first iOS root write held in RAM");
+			}
+		}
+		lck_mtx_unlock(&jackpotlte_emmc_lock);
+		buf_unmap(bp);
+		goto done;
+	}
 	if ((emmc_fixture || a8_file_active) && !emmc_first_read) {
 		first = true;
 		emmc_first_read = true;
@@ -546,12 +653,16 @@ jackpotlte_emmc_strategy(buf_t bp)
 		uint64_t pos = off + done_bytes;
 		uint32_t skip = (uint32_t)(pos % DEV_BSIZE);
 		uint32_t want = MIN(count - done_bytes, DEV_BSIZE - skip);
-		error = a8_file_active ? a8_file_read(pos / DEV_BSIZE, emmc_bounce) :
-		    emmc_read_sector((uint32_t)(emmc_first_lba + pos / DEV_BSIZE), emmc_bounce);
-		if (error) {
-			break;
+		const uint8_t *src = a8_ram_enabled() ? a8_ram_lookup((uint32_t)(pos / DEV_BSIZE)) : NULL;
+		if (src == NULL) {
+			error = a8_file_active ? a8_file_read(pos / DEV_BSIZE, emmc_bounce) :
+			    emmc_read_sector((uint32_t)(emmc_first_lba + pos / DEV_BSIZE), emmc_bounce);
+			if (error) {
+				break;
+			}
+			src = emmc_bounce;
 		}
-		memcpy(vaddr + done_bytes, emmc_bounce + skip, want);
+		memcpy(vaddr + done_bytes, src + skip, want);
 		done_bytes += want;
 		buf_setresid(bp, count - done_bytes);
 	}
@@ -565,7 +676,10 @@ done:
 	if (first) {
 		sweet_early_mark(278, error ? "first root read failed" : "first root read OK");
 	}
-	if (error && (emmc_fixture || a8_file_active)) {
+	if (error && !rd && a8_ram_enabled()) {
+		sweet_early_mark(307, error == ENOSPC ? "iOS RAM overlay full" :
+		    error == EINVAL ? "invalid RAM write range" : "RAM write failed");
+	} else if (error && (emmc_fixture || a8_file_active)) {
 		sweet_early_mark(279, error == EROFS ? "root write refused" :
 		    error == EINVAL ? "root read outside slice" : "root I/O failed");
 	}
@@ -606,6 +720,8 @@ jackpotlte_emmc_ioctl(__unused dev_t dev, u_long cmd, caddr_t data,
 		*o = emmc_nsectors * DEV_BSIZE / emmc_secsize;
 		return 0;
 	case DKIOCISWRITABLE:
+		*f = a8_ram_enabled() ? 1 : 0;
+		return 0;
 	case DKIOCGETFEATURES:
 	case DKIOCISVIRTUAL:
 	case DKIOCGETBSDUNIT:
@@ -630,10 +746,14 @@ jackpotlte_emmc_ioctl(__unused dev_t dev, u_long cmd, caddr_t data,
 		*o = emmc_diag ? DEV_BSIZE : 65536;
 		return 0;
 	case DKIOCGETMAXBLOCKCOUNTWRITE:
+		*o = a8_ram_enabled() ? A8_RAM_MAX_IO / emmc_secsize : 0;
+		return 0;
 	case DKIOCGETMAXBYTECOUNTWRITE:
 	case DKIOCGETMAXSEGMENTBYTECOUNTWRITE:
+		*o = a8_ram_enabled() ? A8_RAM_MAX_IO : 0;
+		return 0;
 	case DKIOCGETMAXSEGMENTCOUNTWRITE:
-		*o = 0;
+		*o = a8_ram_enabled() ? 16 : 0;
 		return 0;
 	case DKIOCGETMAXSEGMENTCOUNTREAD:
 		*o = emmc_diag ? 1 : 16;
@@ -719,7 +839,8 @@ jackpotlte_emmc_register(void)
 	}
 	emmc_bdev = makedev(bmajor, 0);
 	block_node = devfs_make_node(emmc_bdev, DEVFS_BLOCK, UID_ROOT, GID_OPERATOR,
-	    (emmc_diag || emmc_fixture || a8_file_active) ? 0400 : 0440, "emmcroot0");
+	    a8_ram_enabled() ? 0600 : (emmc_diag || emmc_fixture || a8_file_active) ? 0400 : 0440,
+	    "emmcroot0");
 	if (block_node == NULL) {
 		bdevsw_remove(bmajor, &jackpotlte_emmc_bdevsw);
 		return ENOMEM;
@@ -783,13 +904,29 @@ jackpotlte_emmc_rootdev(dev_t *dev, int mode)
 			return error;
 		}
 	}
+	if (!emmc_ready && mode == 2 && a8_file_active) {
+		uint32_t ram = 0;
+		if (PE_parse_boot_argn("a8ram", &ram, sizeof(ram)) && ram == 1) {
+			a8_ram = kalloc_data(sizeof(*a8_ram), Z_NOPAGEWAIT | Z_ZERO);
+			if (!a8_ram) {
+				sweet_early_mark(305, "v43 RAM overlay allocation failed");
+				return ENOMEM;
+			}
+			sweet_early_mark(305, "v43 RAM overlay 16 MiB ready");
+		}
+	}
 	error = jackpotlte_emmc_register();
 	if (error) {
+		if (a8_ram != NULL) {
+			kfree_data(a8_ram, sizeof(*a8_ram));
+			a8_ram = NULL;
+		}
 		return error;
 	}
 	*dev = emmc_bdev;
 	if (a8_file_active) {
-		sweet_early_mark(296, "v42 read-only iOS image selected");
+		sweet_early_mark(296, a8_ram_enabled() ? "v43 volatile iOS root selected" :
+		    "v42 read-only iOS image selected");
 	}
 	if (emmc_fixture) {
 		emmc_probe_stage = 275;

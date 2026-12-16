@@ -56,6 +56,7 @@ STUBS = r"""
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
 #define fseeko _fseeki64
@@ -63,6 +64,7 @@ STUBS = r"""
 #endif
 #define DEV_BSIZE 512
 #define B_READ 1
+#define FWRITE 2
 #define MIN(a,b) ((a)<(b)?(a):(b))
 #define strlcpy(d,s,n) snprintf((d),(n),"%s",(s))
 static unsigned stage, reports;
@@ -139,6 +141,107 @@ static int emmc_read_sector(uint32_t lba, uint8_t *out) {
 """
 
 MAIN = r"""
+static void check_ram(void) {
+    /* Identity map for a test double returning 0x00, 0x01, ... per sector.
+     * Only the first eight sectors have backing. A full-sector write must
+     * work even at the last LBA without reading the underlying volume. */
+    emmc_ready = true;
+    emmc_diag = false;
+    emmc_nsectors = A8_FILE_SECTORS;
+    a8_runs[0] = (struct a8_run){0, 256, A8_FILE_BLOCKS};
+    a8_nruns = 1;
+    uint32_t value;
+    uint64_t count;
+    struct buffer b;
+#define IO(cmd,var) jackpotlte_emmc_ioctl(0,cmd,(char *)&(var),0,NULL,0)
+#define REQUEST(flags_,sector_,count_,expected_) do { \
+    b.flags = (flags_); b.sector = (sector_); b.count = (count_); b.error = b.completed = 0; \
+    jackpotlte_emmc_strategy(&b); \
+    assert(b.error == (expected_) && b.resid == (b.error ? b.count : 0) && b.completed == 1); \
+} while (0)
+    a8_ram = calloc(1, sizeof(*a8_ram));
+    assert(a8_ram);
+    for (unsigned mode = 0; mode < 3; mode++) {
+        a8_file_active = mode != 0;
+        emmc_diag = mode == 1;
+        emmc_fixture = mode == 2;
+        assert(!IO(DKIOCISWRITABLE,value) && !value);
+        assert(jackpotlte_emmc_open(0,FWRITE,0,NULL) == EROFS);
+        REQUEST(0,0,512,EROFS);
+    }
+    emmc_fixture = false;
+    assert(!IO(DKIOCISWRITABLE,value) && value == 1);
+    assert(!jackpotlte_emmc_open(0,FWRITE,0,NULL));
+    assert(!IO(DKIOCGETMAXBLOCKCOUNTWRITE,count) && count == 128);
+    assert(!IO(DKIOCGETMAXBYTECOUNTWRITE,count) && count == 65536);
+    assert(!IO(DKIOCGETMAXSEGMENTCOUNTWRITE,count) && count == 16);
+    assert(!IO(DKIOCGETMAXSEGMENTBYTECOUNTWRITE,count) && count == 65536);
+    REQUEST(B_READ,0,4096,0);
+    for (unsigned i = 0; i < 4096; i++) assert(b.data[i] == i/512);
+    memset(b.data, 42, 512);
+    REQUEST(0,1,33,0);
+    assert(stage == 306 && reads == 9 && a8_ram->used == 1);
+    REQUEST(B_READ,0,1536,0);
+    for (unsigned i = 0; i < 1536; i++)
+        assert(b.data[i] == ((i >= 512 && i < 545) ? 42 : i/512));
+    /* Failing to fetch a short tail must not change the first sector. */
+    fail = 2050;
+    memset(b.data, 21, 1024);
+    REQUEST(0,1,513,ETIMEDOUT);
+    assert(stage == 307 && a8_ram->used == 1 && !a8_ram_lookup(2));
+    REQUEST(B_READ,1,512,0);
+    assert(b.data[0] == 42 && b.data[33] == 1);
+    fail = 0;
+    memset(b.data, 8, sizeof(b.data));
+    REQUEST(0,1,17,0);
+    REQUEST(B_READ,1,512,0);
+    assert(b.data[16] == 8 && b.data[17] == 42 && b.data[33] == 1);
+    REQUEST(0,-1,512,EINVAL);
+    REQUEST(0,A8_FILE_SECTORS-1,513,EINVAL);
+    REQUEST(0,0,65537,EINVAL);
+    assert(a8_ram->used == 1);
+    unsigned before = reads;
+    memset(b.data, 55, 512);
+    REQUEST(0,A8_FILE_SECTORS-1,512,0);
+    memset(b.data, 0, 512);
+    REQUEST(B_READ,A8_FILE_SECTORS-1,512,0);
+    assert(b.data[0] == 55 && b.data[511] == 55);
+    value = 4096;
+    assert(!IO(DKIOCSETBLOCKSIZE,value));
+    assert(!IO(DKIOCGETMAXBLOCKCOUNTWRITE,count) && count == 16);
+    /* Leave only one sector free. Verify no prefix is published on ENOSPC. */
+    for (unsigned i=0; i<255; i++) {
+        memset(b.data, (int)i, sizeof(b.data));
+        REQUEST(0,1+i*16,65536,0);
+    }
+    emmc_secsize = 512;
+    memset(b.data, 96, sizeof(b.data));
+    REQUEST(0,8+255*128,125*512,0);
+    assert(a8_ram->used == A8_RAM_SLOTS - 1);
+    REQUEST(0,0,1536,ENOSPC);
+    assert(stage == 307 && !a8_ram_lookup(0) && !a8_ram_lookup(2));
+    assert(a8_ram_lookup(1)[0] == 8);
+    REQUEST(0,0,512,0);
+    assert(a8_ram->used == A8_RAM_SLOTS);
+    REQUEST(0,2,512,ENOSPC);
+    /* Check collision chains and cross-size reads after filling the table. */
+    for (unsigned i=0; i<255; i++) {
+        REQUEST(B_READ,8+i*128,65536,0);
+        for (unsigned j=0; j<65536; j++) assert((uint8_t)b.data[j] == i);
+    }
+    memset(b.data, 19, 512);
+    REQUEST(0,0,512,0);
+    assert(a8_ram_lookup(0)[0] == 19 && a8_ram->used == A8_RAM_SLOTS && reads == before);
+    free(a8_ram);
+    a8_ram = NULL;
+    REQUEST(0,0,512,EROFS);
+    REQUEST(B_READ,0,1024,0);
+    assert(b.data[0] == 0 && b.data[512] == 1 && reads == before + 2);
+    printf("volatile 16 MiB full, overwrite, fallback, mixed I/O and rollback OK\n");
+#undef REQUEST
+#undef IO
+}
+
 static void check_boot(const char *path, const char *test) {
     image = fopen(path, "rb");
     assert(image);
@@ -336,6 +439,10 @@ int main(int argc, char **argv) {
     FILE *in = fopen(argv[1], "rb");
     assert(in && fread(disk,1,sizeof(disk),in) == sizeof(disk));
     fclose(in);
+    if (!strcmp(argv[2],"ram")) {
+        check_ram();
+        return 0;
+    }
     if (!strcmp(argv[2],"extents")) {
         check_extents();
         return 0;
@@ -408,6 +515,7 @@ def main():
                       Path(__file__).with_name("jackpotlte_ext4.h").read_text(encoding="utf-8"))
     report = src[src.index("static const char *emmc_probe_detail;"):src.index("static LCK_GRP_DECLARE")]
     gpt = src[src.index("static uint32_t\nemmc_le32"):src.index("static int\nemmc_scan_gpt")]
+    open_device = src[src.index("static int\njackpotlte_emmc_open"):src.index("static int\njackpotlte_emmc_close")]
     strategy = src[src.index("static void\njackpotlte_emmc_strategy"):
                    src.index("static int\njackpotlte_emmc_ioctl")]
     ioctl = src[src.index("static int\njackpotlte_emmc_ioctl"):
@@ -418,7 +526,7 @@ def main():
         base = Path(tmp)
         harness = base / "check.c"
         exe = base / "check.exe"
-        harness.write_text(STUBS + report + gpt + strategy + ioctl + MAIN, encoding="utf-8")
+        harness.write_text(STUBS + report + gpt + open_device + strategy + ioctl + MAIN, encoding="utf-8")
         cc = shlex.split(os.environ.get("CC", "cc"))
         subprocess.run([*cc, "-std=c11", "-UNDEBUG", str(harness), "-o", str(exe)], check=True)
         for case, detail in {
@@ -434,6 +542,7 @@ def main():
             print(f"{case} OK")
         subprocess.run([str(exe), str(image), "extents", "-"], check=True)
         print("extent limits and malformed leaves OK")
+        subprocess.run([str(exe), str(image), "ram", "-"], check=True)
         if args.boot:
             if not args.boot.is_file() or not (24 << 20) <= args.boot.stat().st_size <= (32 << 20):
                 parser.error("expected a regular Android BOOT image")

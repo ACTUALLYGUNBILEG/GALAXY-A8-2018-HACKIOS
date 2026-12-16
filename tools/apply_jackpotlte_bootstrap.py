@@ -487,6 +487,26 @@ sweet_early_map_final(void)
 """)
     ])
 
+    # Preserve the native HFS mount policy. Observe root upgrades separately
+    # from writes accepted by the in-memory block layer.
+    patch(tree, "bsd/vfs/vfs_syscalls.c", [
+        ("#include <sys/mount_internal.h>\n",
+         "#include <sys/mount_internal.h>\n#include <arm64/sweet_early.h>\n"),
+        ("\t\terror = VFS_MOUNT(mp, device_vnode, fsmountargs, ctx);\n", r"""		int a8_update = (flags & MNT_UPDATE) && (mp->mnt_flag & MNT_ROOTFS) &&
+		    (mp->mnt_kern_flag & MNTK_WANTRDWR);
+		if (a8_update) {
+			char rd[16] = { 0 };
+			a8_update = PE_parse_boot_argn("rd", rd, sizeof(rd)) && !strcmp(rd, "a8file");
+		}
+		if (a8_update) sweet_early_mark(308, "root read-write remount entered");
+		error = VFS_MOUNT(mp, device_vnode, fsmountargs, ctx);
+		if (a8_update) sweet_early_mark(309, error == 0 ? "root remount returned OK" :
+		    error == EROFS ? "root remount EROFS" : error == ENOSPC ? "root remount ENOSPC" :
+		    error == EBUSY ? "root remount EBUSY" : error == EINVAL ? "root remount EINVAL" :
+		    "root remount other error");
+"""),
+    ])
+
     patch(tree, "bsd/dev/arm/systemcalls.c", [
         ("#include <sys/syscall.h>\n",
          "#include <sys/syscall.h>\n#include <arm64/sweet_early.h>\n#include <libkern/libkern.h>\n"),
