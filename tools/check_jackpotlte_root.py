@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the linked v40 ARM64 root selector and its first block read.
+"""Exercise the linked ARM64 root selector and its first block read.
 
 Use synthetic GPT sectors, the packaged ADT and BOOT image, and simulated
 kernel services. No physical storage or full XNU boot is involved.
@@ -113,7 +113,8 @@ def check(data, symbols, segments, boot, reg, case):
         assert result == 0 and nodes == [42 << 24]
         assert struct.unpack("<I", cpu.mem_read(ARGS, 4))[0] == nodes[0]
         assert reads == list(range(1, 34)) + [start + 2, start + 16382]
-        assert marks[-1] == (275, b"v40 eMMC HFSX 8 MiB root selected")
+        version = b"v41" if b"v41 eMMC PID 1 console open entered" in data else b"v40"
+        assert marks[-1] == (275, version + b" eMMC HFSX 8 MiB root selected")
         call("_jackpotlte_emmc_strategy")
         assert completions == [ARGS] and reads[35:] == list(range(start, start + 8))
         assert cpu.mem_read(ARGS + 4096, 4096) == boot[16 << 20:(16 << 20) + 4096]
@@ -139,7 +140,7 @@ def main():
     sys.path.insert(0, str(reference_tools_path(args.reference_tools)))
     import adt
     if not args.boot.is_file() or not (24 << 20) <= args.boot.stat().st_size <= (32 << 20):
-        parser.error("expected a regular v40 Android BOOT image")
+        parser.error("expected a regular Android BOOT image")
     boot = args.boot.read_bytes()
     payload = parse_boot(boot)["ramdisk"]
     offset, length = struct.unpack_from("<QQ", payload, 32)

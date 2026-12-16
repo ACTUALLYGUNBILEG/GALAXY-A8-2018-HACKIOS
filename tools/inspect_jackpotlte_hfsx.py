@@ -14,6 +14,13 @@ import struct
 from pathlib import Path
 
 
+# Unmodified arm64 executables from the local iPhone10,6 20H392 OS image.
+IOS16_FILES = {
+    "/sbin/a8launchd": (541600, "12370e5ee35bf28ae479b6c4b4455f4f4693ab803e37c5eb3032537c18cac61c"),
+    "/usr/lib/dyld": (922912, "5806834564fe6462ae981d0915d612b1eb2f6f168822b5d278bee56254933757"),
+}
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -78,7 +85,7 @@ def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None):
         objects, threads, targets = {}, {}, {}
         directories, entries, children = {}, Counter(), Counter()
         root_offset = None
-        names = {"launchd", "SpringBoard", "dyld"}
+        names = {"launchd", "SpringBoard", "dyld", "a8launchd"}
         count = nf = nd = 0
         while current:
             require(current < nodes and current not in seen, "catalog loop or invalid node")
@@ -164,7 +171,11 @@ def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None):
             paths.append("/System/Library/CoreServices/SpringBoard.app/SpringBoard")
         else:
             require((1, 2, "dev") in objects.values(), "missing /dev directory")
-            require(threads[2][1] == 1 and (nf, nd) == (1, 4), "unexpected fixture layout")
+            child = b"/sbin/a8launchd\0" in diagnostic.read_bytes()
+            layout = (3, 6) if child else (1, 4)
+            require(threads[2][1] == 1 and (nf, nd) == layout, "unexpected fixture layout")
+            if child:
+                paths.extend(IOS16_FILES)
             require(not flags & 0x2000, "expected an unjournaled test disk")
         for name in paths:
             require(name in selected, f"missing {name}")
@@ -175,7 +186,11 @@ def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None):
             require(data[:8] == b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01", f"unexpected Mach-O in {name}")
             if diagnostic is not None:
                 require((uid, gid, mode) == (0, 0, 0o100755), "bad diagnostic permissions")
-                require(data == diagnostic.read_bytes(), "diagnostic executable differs")
+                if name == "/sbin/launchd":
+                    require(data == diagnostic.read_bytes(), "diagnostic executable differs")
+                else:
+                    require((len(data), hashlib.sha256(data).hexdigest()) == IOS16_FILES[name],
+                            f"wrong 20H392 file at {name}")
             print(f"{name} arm64 uid={uid} gid={gid} mode={mode:o} bytes={len(data)} "
                   f"sha256={hashlib.sha256(data).hexdigest()}")
         return edits

@@ -250,15 +250,19 @@ def build_fixture_payload(kernel: Path, adt: Path, reference_tools: Path, base_p
     page = base["page_size"]
     if base["name"] != TARGET_BOARD or page != TARGET_PAGE_SIZE:
         raise SystemExit("expected SM-A530N base BOOT")
-    if b"RAMDisk" in adt.read_bytes() or b"v40 eMMC HFSX 8 MiB root selected\0" not in kernel.read_bytes():
-        raise SystemExit("need the v40 kernel and an ADT without a RAMDisk")
+    child = b"/sbin/a8launchd\0" in diagnostic.read_bytes()
+    version = b"v41" if child else b"v40"
+    layout = (3, 5, 4096, 2048) if child else (1, 3, 4096, 2048)
+    if (b"RAMDisk" in adt.read_bytes() or
+            version + b" eMMC HFSX 8 MiB root selected\0" not in kernel.read_bytes()):
+        raise SystemExit("need a matching eMMC kernel and an ADT without a RAMDisk")
     if fixture_path.stat().st_size != 8 << 20:
         raise SystemExit("expected an 8 MiB test volume")
     root = fixture_path.read_bytes()
     if (root[1024:1032] != bytes.fromhex("4858 0005 80000100") or
-            struct.unpack_from(">4I", root, 1056) != (1, 3, 4096, 2048) or
+            struct.unpack_from(">4I", root, 1056) != layout or
             b"A8 VFS TEXT 4K PASS\n" not in diagnostic.read_bytes()):
-        raise SystemExit("unexpected v40 fixture header or PID 1")
+        raise SystemExit("unexpected eMMC fixture header or PID 1")
     try:
         inspect(fixture_path, diagnostic)
     except ValueError as exc:
@@ -281,7 +285,7 @@ def main() -> int:
     parser.add_argument("--reference-tools", type=Path,
                         help="directory containing the donor adt.py helper")
     parser.add_argument("--cmdline")
-    parser.add_argument("--emmc-fixture", type=Path, help="8 MiB v40 HFSX disk at BOOT + 16 MiB")
+    parser.add_argument("--emmc-fixture", type=Path, help="8 MiB HFSX disk at BOOT + 16 MiB")
     parser.add_argument("--base-boot", type=Path, help="BOOT with the exact loader to package")
     parser.add_argument("--emmc-init", type=Path, help="CI jackpotlte-emmc-init.mach")
     parser.add_argument("--ramdisk", type=Path,

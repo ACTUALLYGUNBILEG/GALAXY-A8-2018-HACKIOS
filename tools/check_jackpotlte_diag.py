@@ -11,7 +11,7 @@ from pathlib import Path
 from unicorn import Uc, UC_ARCH_ARM64, UC_HOOK_INTR, UC_MODE_ARM
 from unicorn.arm64_const import (
     UC_ARM64_REG_NZCV, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
-    UC_ARM64_REG_X2, UC_ARM64_REG_X4, UC_ARM64_REG_X16,
+    UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X16,
 )
 
 
@@ -30,6 +30,7 @@ def check(image, page, case, expected):
     calls, writes, paths, closed = [], [], [], []
     lookup = b"/sbin/Launchd\0" in image
     fixture = b"A8 VFS TEXT 4K PASS\n" in image
+    child = b"/sbin/a8launchd\0" in image
     target = b"/sbin/launchd" if fixture else b"/dev/emmcroot0"
 
     def syscall(mu, interrupt, _):
@@ -55,6 +56,29 @@ def check(image, page, case, expected):
                 assert path == target and buf == count == 0
                 assert writes[-1].startswith(b"A8 HFSX ") if lookup else writes[-1] == TICK
                 result, failed = 4, case == "missing"
+        elif nr == 2:
+            assert child and calls.count(2) == 1
+            assert writes[-2:] == [b"A8 HFSX CASE PASS\n", b"A8 VFS TEXT 4K PASS\n"]
+            mu.reg_write(UC_ARM64_REG_X1, int(case == "exec"))
+            result, failed = 42, case == "fork"
+        elif nr == 59:
+            assert case == "exec" and calls[-2] == 2
+            assert mu.mem_read(fd, 16) == b"/sbin/a8launchd\0"
+            assert buf == top - 32 and count == buf + 16
+            assert mu.mem_read(buf, 24) == struct.pack("<QQQ", fd, 0, 0)
+            failed, errno = True, 8
+        elif nr == 1:
+            assert calls[-2] == 59 and fd == 127
+            mu.emu_stop()
+        elif nr == 7:
+            assert fd == 42 and buf == top - 16 and count == 1
+            assert mu.reg_read(UC_ARM64_REG_X3) == 0 and writes[-1] == TICK
+            if case == "interrupt" and calls.count(7) == 1:
+                failed, errno = True, 4
+            else:
+                failed = case == "wait"
+                result = 0 if case == "running" else 42
+                mu.mem_write(buf, struct.pack("<I", 6 if case == "signal" else 127 << 8))
         elif nr == 20:
             result = 1
         elif nr == 93:
@@ -64,7 +88,7 @@ def check(image, page, case, expected):
             assert fd == 3 and 0 < count < 128
             writes.append(bytes(mu.mem_read(buf, count)))
             result = count
-            if writes.count(TICK) == 3:
+            if writes.count(TICK) == (4 if case in ("interrupt", "running") else 3):
                 mu.emu_stop()
         elif nr == 3:
             assert fd == 4 and count == 4096 and buf == top - count
@@ -95,10 +119,33 @@ def check(image, page, case, expected):
         reports.append(b"A8 HFSX " + label + b"\n")
     assert paths == [b"/dev/console", *probes, target]
     assert closed == fds + ([] if case == "missing" else [4])
-    assert calls.count(93) == 3 and calls.count(3) == int(case != "missing"), (case, calls)
+    assert calls.count(3) == int(case != "missing"), (case, calls)
     prefix = b"A8 VFS " if fixture else b"A8 eMMC "
-    assert writes[3:] == [TICK, *reports, prefix + expected + b"\n", TICK, TICK], (case, writes)
-    print(f"{case}: {expected.decode()}, two subsequent heartbeats")
+    sequence = [TICK, *reports, prefix + expected + b"\n"]
+    fork = child and case in ("valid", "fork", "exec", "wait", "running", "signal", "interrupt")
+    assert calls.count(2) == int(fork), (case, calls)
+    if case == "exec":
+        assert calls[-3:] == [2, 59, 1] and writes[3:] == sequence
+        print("child execve path, argv, envp and error exit 127 OK")
+        return
+    assert 59 not in calls and 1 not in calls
+    waits = 0
+    if fork:
+        sequence.append(b"A8 CHILD FORK FAIL\n" if case == "fork" else b"A8 CHILD FORK OK\n")
+        if case != "fork":
+            waits = 2 if case in ("interrupt", "running") else 1
+            if case == "interrupt":
+                sequence.append(TICK)
+            if case == "running":
+                sequence.append(TICK)
+            else:
+                status = {"wait": b"WAIT FAIL", "signal": b"SIGNAL"}.get(case, b"EXITED")
+                sequence.extend([TICK, b"A8 CHILD " + status + b"\n"])
+    assert calls.count(7) == waits, (case, calls)
+    sequence.extend([TICK] if waits and case != "running" else [TICK, TICK])
+    assert calls.count(93) == sequence.count(TICK)
+    assert writes[3:] == sequence, (case, writes, sequence)
+    print(f"{case}: {expected.decode()}, {waits} wait calls, heartbeat continues")
 
 
 def main():
@@ -122,6 +169,9 @@ def main():
             page = f.read(4096)
     assert len(page) == 4096 and image[:4] == b"\xcf\xfa\xed\xfe"
     check(image, page, "valid", success)
+    if b"/sbin/a8launchd\0" in image:
+        for case in ("fork", "exec", "wait", "running", "signal", "interrupt"):
+            check(image, page, case, success)
     if b"/sbin/Launchd\0" in image:
         for case in ("exact", "folded", "denied", "close"):
             check(image, page, case, success)

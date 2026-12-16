@@ -3,7 +3,7 @@
 
 Uses the functions from jackpotlte_emmc.c, replacing XNU buffers, MMIO and
 block completion with a minimal host harness. CC may be set to "zig cc".
-Optional --boot checks the v40 HFSX slice in a packed BOOT image.
+Optional --boot checks the HFSX slice in a packed BOOT image.
 Optional --root reads a local HFSX image via a synthetic GPT partition.
 """
 import argparse
@@ -299,7 +299,7 @@ int main(int argc, char **argv) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--boot", type=Path, help="v40 packed Android BOOT regular file")
+    parser.add_argument("--boot", type=Path, help="packed Android BOOT regular file")
     parser.add_argument("--root", type=Path, help="16 GiB HFSX regular file on a POSIX host")
     args = parser.parse_args()
     src = Path(__file__).with_name("jackpotlte_emmc.c").read_text(encoding="utf-8")
@@ -331,7 +331,7 @@ def main():
             print(f"{case} OK")
         if args.boot:
             if not args.boot.is_file() or not (24 << 20) <= args.boot.stat().st_size <= (32 << 20):
-                parser.error("expected a regular v40 Android BOOT image")
+                parser.error("expected a regular Android BOOT image")
             for case in ("valid", "wrong-slot", "duplicate", "size", "deleted", "outside",
                          "header-crc", "entries-crc", "alternate", "geometry", "signature", "timeout"):
                 image.write_bytes(fixture(case))

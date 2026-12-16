@@ -43,6 +43,103 @@ def machine(data, segments):
     return cpu
 
 
+def fixture_version(data):
+    return b"v41" if b"v41 eMMC PID 1 console open entered\0" in data else b"v40"
+
+
+def check_renderer(data, symbols, segments):
+    """Exercise the linked range check and digit formatting before framebuffer I/O."""
+    cpu = machine(data, segments)
+    # The compiler inlines the newline, clears the next row and touches DECON.
+    fb = 0x50000000
+    cpu.mem_map(fb, 10 << 20)
+    cpu.mem_write(symbols["_a5_fb"], struct.pack("<Q", fb))
+    cpu.mem_write(symbols["_a5_decon"], struct.pack("<Q", ARGS + 2048))
+    cpu.mem_write(ARGS, b"test\0")
+    stop = ARGS + 1024
+    line = bytearray()
+
+    def putc(mu, addr, size, _):
+        line.append(mu.reg_read(UC_ARM64_REG_X0) & 255)
+        mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
+
+    output = symbols["_sweet_early_putc"]
+    cpu.hook_add(UC_HOOK_CODE, putc, begin=output, end=output)
+    limit = 999 if fixture_version(data) == b"v41" else 271
+    for stage in (*range(270, 291), 999, 1000):
+        line.clear()
+        cpu.reg_write(UC_ARM64_REG_SP, TOP)
+        cpu.reg_write(UC_ARM64_REG_LR, stop)
+        cpu.reg_write(UC_ARM64_REG_X0, stage)
+        cpu.reg_write(UC_ARM64_REG_X1, ARGS)
+        cpu.mem_write(symbols["_a5_row"], bytes(4))
+        cpu.emu_start(symbols["_sweet_early_mark"], stop, count=60000)
+        expected = f"A5 XNU STAGE {stage}: test".encode() if stage <= limit else b""
+        assert line.rstrip(b"\n") == expected, (stage, line, expected)
+        assert cpu.reg_read(UC_ARM64_REG_PC) == stop
+        assert cpu.mem_read(symbols["_a5_row"], 4) == struct.pack("<I", int(bool(expected)))
+    print(f"Linked renderer OK at 270-290, 999 and 1000, limit {limit}")
+
+
+def check_exec(data, symbols, segments):
+    """Run the compiled execve wrapper with a simulated __mac_execve result."""
+    cpu = machine(data, segments)
+    stop = ARGS + 1024
+    args = struct.pack("<QQQ", PATH, ARGS + 80, ARGS + 96)
+    cpu.mem_write(ARGS, args)
+    cpu.mem_write(PATH, b"/sbin/a8launchd\0")
+    marks, calls = [], []
+
+    def hook(mu, addr, size, _):
+        x0, x1, x2 = [mu.reg_read(reg) for reg in (
+            UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2)]
+        if addr == symbols["_memoryshot"]:
+            result = 0
+        elif addr == symbols["_proc_pid"]:
+            result = pid
+        elif addr == symbols["_proc_ppid"]:
+            result = ppid
+        elif addr == symbols["_PE_parse_boot_argn"]:
+            assert mu.mem_read(x0, 3) == b"rd\0" and len(rd) < x2
+            mu.mem_write(x1, rd + b"\0")
+            result = 1
+        elif addr == symbols["___mac_execve"]:
+            # __mac_execve marks retval unused. The linked call omits x2.
+            assert x0 == ARGS + 64
+            assert mu.mem_read(x1, 32) == args + bytes(8)
+            calls.append(len(marks))
+            result = error
+        elif addr == symbols["_sweet_early_mark"]:
+            marks.append((x0, bytes(mu.mem_read(x1, 64)).split(b"\0")[0]))
+            result = 0
+        else:
+            return
+        mu.reg_write(UC_ARM64_REG_X0, result)
+        mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
+
+    cpu.hook_add(UC_HOOK_CODE, hook)
+    outcomes = {0: "returned success", 1: "EPERM", 2: "ENOENT", 8: "ENOEXEC",
+                12: "ENOMEM", 13: "EACCES", 85: "EBADEXEC", 86: "EBADARCH", 5: "other error"}
+    for pid, ppid, rd in ((42, 1, b"a8hfsx"), (1, 0, b"a8hfsx"),
+                          (42, 3, b"a8hfsx"), (42, 1, b"md0")):
+        trace = pid > 1 and ppid == 1 and rd == b"a8hfsx"
+        for error, label in outcomes.items():
+            marks.clear()
+            calls.clear()
+            cpu.reg_write(UC_ARM64_REG_SP, TOP)
+            cpu.reg_write(UC_ARM64_REG_X0, ARGS + 64)
+            cpu.reg_write(UC_ARM64_REG_X1, ARGS)
+            cpu.reg_write(UC_ARM64_REG_X2, ARGS + 128)
+            cpu.reg_write(UC_ARM64_REG_LR, stop)
+            cpu.emu_start(symbols["_execve"], stop, count=1000)
+            assert cpu.reg_read(UC_ARM64_REG_PC) == stop
+            assert cpu.reg_read(UC_ARM64_REG_X0) == error and calls == [int(trace)]
+            expected = [(282, b"v41 child execve entered"),
+                        (285, b"child execve " + label.encode())] if trace else []
+            assert marks == expected, (marks, expected)
+    print("execve trace OK for 9 outcomes and 4 process/root combinations")
+
+
 def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,
           fault=False, seen=False, reproduce=False, open_error=0):
     cpu = machine(data, segments)
@@ -122,7 +219,7 @@ def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,
     if trace and not fault and path == CONSOLE:
         version = b"v39" if b"v39 PID 1 console open entered\0" in data else b"v38"
         if rd == b"a8hfsx":
-            version = b"v40 eMMC"
+            version = fixture_version(data) + b" eMMC"
         expected = [(244, version + b" PID 1 console open entered"),
                     (245, b"PID 1 console open failed" if open_error else b"PID 1 console open succeeded")]
     assert markers == expected, markers
@@ -130,14 +227,14 @@ def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,
 
 
 def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, short_lookup=False,
-                 fixture=False):
+                 fixture=False, child=None):
     """Check the actual on-screen labels, including a wrapped probe result."""
     cpu = machine(data, segments)
     failed = outcome == "OPEN FAIL"
     stage = 266 if failed else 265
     probe = b"eMMC busy" if failed else b"BOOT 4K read-only node ready"
     if fixture:
-        stage, probe = 275, b"v40 eMMC HFSX 8 MiB root selected"
+        stage, probe = 275, fixture_version(data) + b" eMMC HFSX 8 MiB root selected"
     rd = b"a8hfsx" if fixture else b"md0"
     cpu.mem_write(symbols["_emmc_probe_stage"], struct.pack("<I", stage))
     cpu.mem_write(symbols["_emmc_probe_detail"], struct.pack("<Q", ARGS + 256))
@@ -180,8 +277,10 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
     tick = b"A530N PID 1: heartbeat\n"
     report = (b"A8 VFS " if fixture else b"A8 eMMC ") + outcome.encode() + b"\n"
     lookup_msg = b"A8 HFSX " + lookup + b"\n" if lookup else None
+    fork = b"A8 CHILD FORK OK\n" if child else None
+    result_msg = b"A8 CHILD " + child + b"\n" if child else None
     for message in (b"\n*** A530N XNU diagnostic PID 1 running (pid ", b"1", b") ***\n",
-                    tick, lookup_msg, report, tick, tick):
+                    tick, lookup_msg, report, fork, tick, result_msg, tick):
         if message is None:
             continue
         cpu.mem_write(PATH, message)
@@ -206,11 +305,17 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
     })[outcome]
     result_stage = 280 if fixture else 269
     if lookup and lookup != b"CASE PASS EXTRA":
-        version = b"v40" if fixture else b"v39"
+        version = fixture_version(data) if fixture else b"v39"
         label = version + (b" lookup report write failed" if short_lookup else b" HFSX " + lookup)
         assert marks[5] == (271, label), marks
         marks.pop(5)
         print("271 " + label.decode())
+    if child:
+        final = {b"EXITED": b"child exited and reaped", b"SIGNAL": b"child signaled and reaped",
+                 b"WAIT FAIL": b"PID 1 wait4 failed"}[child]
+        assert marks.pop(6) == (281, b"PID 1 fork succeeded"), marks
+        assert marks.pop(7) == (290, final), marks
+        print("281 / 290 " + final.decode())
     assert [s for s, _ in marks] == [stage, 246, 247, 250, 251, result_stage, 270], marks
     assert marks[0][1] == probe and marks[4][1] == b"PID 1 heartbeat write succeeded"
     assert marks[5][1] == (b"PID 1 result write failed" if short else expected), marks
@@ -232,7 +337,12 @@ def main():
     if args.reproduce_v37:
         check(*inputs, "v37", reproduce=True)
         return
-    if b"v40 eMMC PID 1 console open entered\0" in data:
+    if fixture_version(data) + b" eMMC PID 1 console open entered\0" in data:
+        check_renderer(*inputs)
+        if fixture_version(data) == b"v41":
+            check_exec(*inputs)
+            for result in (b"EXITED", b"SIGNAL", b"WAIT FAIL"):
+                check_writes(*inputs, "TEXT 4K PASS", lookup=b"CASE PASS", fixture=True, child=result)
         check(*inputs, "eMMC root console", rd=b"a8hfsx")
         check(*inputs, "eMMC root denied", rd=b"a8hfsx", open_error=13)
         for outcome in ("TEXT 4K PASS", "OPEN FAIL", "READ FAIL", "DATA MISMATCH"):

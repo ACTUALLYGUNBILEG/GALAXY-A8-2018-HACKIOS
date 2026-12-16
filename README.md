@@ -4,7 +4,7 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
-**December 15, 2026** — The SM-A530N passed v39. IMG_1149 shows the GPT checks and RAM disk boot. IMG_1148 shows the diagnostic PID 1 passing the HFSX filename case test (271), checking the first 4 KiB of BOOT (269) and resuming its heartbeat (270). The tester reports reliable operation. The photos show no installed hash or uptime measurement. Apple launchd and SpringBoard still await execution. See [CLAUDE.md](CLAUDE.md) for the handoff.
+**December 15, 2026** — [v40 booted the A8 from an eMMC-backed HFSX root](docs/bringup-plan.md#v40-device-result). The static diagnostic PID 1 opened the console, passed the filename case test and resumed its heartbeat. The v40 screen suppressed every label above 271, leaving the separate 4 KiB file comparison unresolved. See [CLAUDE.md](CLAUDE.md) for the handoff.
 
 Probe v2 ran on the Galaxy A8 and its live FDT reader reported three RAM banks: `0x80000000+0x3DA00000`, `0xC0000000+0x40000000`, and `0x880000000+0x80000000`. Probe v3 boot-looped; its struct copy pulled in a large Zig compiler runtime, growing the image from 15 KB to 146 KB. Probe v3.1 removes that copy and completed a live FDT parse on the phone, reporting 11 reserved ranges below 4 GiB. The high bank is still only a candidate XNU memory window until its addressability and ownership are checked.
 
@@ -20,7 +20,7 @@ The user reports TWRP 3.7.1_12 remains available after candidate runs. Recovery 
 
 The intended end goal is an experimental iOS 16.7.16 port using an iPhone X userland and an A8-specific XNU 8796 kernel, following the demonstrated S7/S8 ports. The SM-A530N is `jackpotlte` with an Exynos 7885. Live probes confirm EL1 entry, the A53 boot core, 4 KiB granule support, visible output using the Korean rev07 tree's `0xEC000000` framebuffer baseline, and three RAM banks. The v3.1 parse also captured the active reservation list. The earlier v34 photo, IMG_0939.jpeg, shows diagnostic PID 1 opening `/dev/console`, writing, entering a sleep call and successfully writing its heartbeat (stages 243–251). The installed BOOT readback hash was not captured, so the exact candidate remains unverified. This is still diagnostic PID 1; no iOS userland has booted.
 
-**Next hardware check** — [v40](docs/bringup-plan.md#v40-emmc-root-trial) tests mounting an 8 MiB HFSX root directly from a read-only slice of BOOT. The local TWRP installer **replaces BOOT**. Keep working recovery and a known-good BOOT backup off the device. The test needs no USERDATA write or wipe. Look for the v40 label, then the success messages at 271, 280 and 270. The package passed host checks and awaits a phone result.
+**Next hardware check** — [v41](docs/bringup-plan.md#v41-ios-loader-trial) restores the missing labels. If both filesystem tests pass, PID 1 starts a child to try loading the local iOS 16.7.16 launchd and dyld. The test omits the shared cache and system libraries. Apple services and SpringBoard remain unconfirmed. The private TWRP package replaces BOOT on the SM-A530N. Keep a known-good off-device BOOT backup and working recovery. No USERDATA write or wipe is needed.
 
 ## Porting approach
 
@@ -50,7 +50,8 @@ The target is a working iOS 16.7.16 boot by December 31, 2026. A separate [16 Gi
 - v37 from [run #65](docs/bringup-plan.md#v37-read-only-boot-header-diagnostic) is retired after a confirmed kernel panic.
 - v38 from [run #66](docs/bringup-plan.md#v38-pid-1-console-fix) corrects that crash. The phone passed the first 4 KiB BOOT test.
 - [v39 from run #67](docs/bringup-plan.md#v39-hfsx-lookup-test) passed the HFSX case check and repeated the BOOT read on the phone.
-- [v40 from run #68](docs/bringup-plan.md#v40-emmc-root-trial) runs the static diagnostic from the BOOT slice if XNU mounts it. Both packages contain only diagnostic userland.
+- [v40 from run #68](docs/bringup-plan.md#v40-device-result) booted the static diagnostic from the read-only BOOT slice.
+- [v41](docs/bringup-plan.md#v41-ios-loader-trial) tests the dynamic loader under that diagnostic. The local package includes two privately supplied Apple executables. GitHub contains the test code only.
 - Generated A8 entry ADT (`outputs/jackpotlte-entry.adt`): initial kernel-only device tree; it is not a bootable XNU image.
 - Linked XNU kernel (`outputs/jackpotlte-xnu-8796.141.3-development-arm64.mach`): stripped arm64 Mach-O kernel; not a Samsung BOOT image and not boot-tested on the A8.
 - Unstripped XNU kernel (`outputs/jackpotlte-xnu-8796.141.3-development-arm64-unstripped.mach`): debug copy of the same kernel, with symbols.

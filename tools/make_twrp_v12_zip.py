@@ -50,6 +50,11 @@ def main() -> None:
     if "__IMAGE_" in installer or "__CANDIDATE_NAME__" in installer:
         raise SystemExit("installer template has an unresolved value")
 
+    if b"/sbin/a8launchd\0" in boot_data:
+        note = ("Private local test with iOS 16.7.16 (20H392) launchd and dyld.\n"
+                "Keep this ZIP private. No shared cache or full iOS installation.\n")
+    else:
+        note = "This is an experimental diagnostic image. A RAM disk may be included.\n"
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(args.output, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         archive.writestr("boot.img", boot_data)
@@ -66,8 +71,7 @@ def main() -> None:
             f"Experimental {args.name} BOOT image for Galaxy A8 2018 SM-A530N (jackpotlte).\n"
             "The installer validates the image and 32 MiB BOOT partition, writes BOOT only,\n"
             "then verifies the written image hash. Keep the TWRP BOOT backup available.\n"
-            "A diagnostic RAM disk may be included. This is not an iOS install image and\n"
-            "does not contain Apple's iOS userland.\n",
+            + note,
         )
 
     print(args.output)

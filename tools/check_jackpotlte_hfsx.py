@@ -7,7 +7,7 @@ from pathlib import Path
 import struct
 import tempfile
 
-from inspect_jackpotlte_hfsx import inspect, require
+from inspect_jackpotlte_hfsx import IOS16_FILES, inspect, require
 
 
 def main():
@@ -20,11 +20,12 @@ def main():
     data = args.fixture.read_bytes()
     # Independently find the A8HFSX root key, folder record, valence and CNID.
     key = struct.pack(">HIH", 18, 1, 6) + "A8HFSX".encode("utf-16-be")
-    prefix = key + struct.pack(">HHII", 1, 0x10, 3, 2)
+    folders = 4 if b"/sbin/a8launchd\0" in args.diagnostic.read_bytes() else 3
+    prefix = key + struct.pack(">HHII", 1, 0x10, folders, 2)
     require(data.count(prefix) == 1, "expected the counted A8HFSX root")
     root = data.index(prefix) + len(key)
     flag, count = root + 2, root + 84
-    require(data[count:count + 4] == struct.pack(">I", 3), "unexpected folder count")
+    require(data[count:count + 4] == struct.pack(">I", folders), "unexpected folder count")
     with tempfile.TemporaryDirectory() as tmp:
         sample = Path(tmp) / "test.hfsx"
 
@@ -47,7 +48,7 @@ def main():
         missing = [(flag, bytes(2)), (count, bytes(4))]
         verify(missing, error="missing folder count flag")
         edits = verify(missing, plan=True)
-        require(edits == ((flag, bytes(2), b"\0\x10"), (count, bytes(4), b"\0\0\0\x03")),
+        require(edits == ((flag, bytes(2), b"\0\x10"), (count, bytes(4), struct.pack(">I", folders))),
                 "incorrect edit plan")
         verify(missing + [(pos, new) for pos, _, new in edits])
         verify([(flag, bytes(2))], plan=True, error="missing folder count flag")
@@ -59,6 +60,15 @@ def main():
         change = data.index(args.diagnostic.read_bytes()) + 128
         verify([(change, bytes([data[change] ^ 1]))],
                plan=True, error="diagnostic executable differs")
+        if folders == 4:
+            # The file can be fragmented. Corrupt a byte in its first extent.
+            for name, (size, _) in IOS16_FILES.items():
+                key = struct.pack(">Q", size)
+                require(data.count(key) == 1, f"ambiguous fork for {name}")
+                first, = struct.unpack_from(">I", data, data.index(key) + 16)
+                pos = first * 4096 + 128
+                verify([(pos, bytes([data[pos] ^ 1]))], error=f"wrong 20H392 file at {name}")
+                print(f"PASS rejected changed {name}")
     print("PASS: valid and uninitialized root, edit round trip, bad flags, "
           "counts, valence, comparison mode, header and PID 1")
 

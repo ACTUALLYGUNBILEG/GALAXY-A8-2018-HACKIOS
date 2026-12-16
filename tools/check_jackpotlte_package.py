@@ -11,7 +11,7 @@ import struct
 import zipfile
 
 from a530n_boot import align, parse_boot
-from inspect_jackpotlte_hfsx import inspect
+from inspect_jackpotlte_hfsx import IOS16_FILES, inspect
 from make_twrp_v12_zip import INSTALLER, validate_image
 from mkpayload_jackpotlte import FIXTURE_COMMAND, build, build_fixture_payload, reference_tools_path
 
@@ -50,7 +50,7 @@ def main():
     parser.add_argument("--name", required=True, help="candidate label printed by the installer")
     parser.add_argument("--reference-tools", type=Path)
     parser.add_argument("--hfsx", type=Path, help="expected local HFSX disk instead of CI HFS+")
-    parser.add_argument("--emmc-root", action="store_true", help="check v40 fixed BOOT slice")
+    parser.add_argument("--emmc-root", action="store_true", help="check fixed BOOT slice")
     parser.add_argument("--manifest", type=Path, help="new JSON file recording validated inputs")
     parser.add_argument("--source-commit", help="CI source commit for the manifest")
     parser.add_argument("--run-id", type=int, help="GitHub Actions run ID for the manifest")
@@ -74,7 +74,8 @@ def main():
         require((args.ci / binary).read_bytes() == args.diag.read_bytes(),
                 "diagnostic does not match the CI executable")
         require(root[1024:1028] == b"HX\0\x05", "expected HFSX version 5, not the CI HFS+ control")
-        version = b"v40" if args.emmc_root else b"v39"
+        child = b"/sbin/a8launchd\0" in args.diag.read_bytes()
+        version = (b"v41" if child else b"v40") if args.emmc_root else b"v39"
         require(version + b" HFSX CASE PASS\0" in kernel.read_bytes() and
                 b"A8 HFSX CASE PASS\n" in args.diag.read_bytes(), "missing case test")
     tools = reference_tools_path(args.reference_tools)
@@ -156,6 +157,11 @@ def main():
         if args.emmc_root:
             manifest.update(boot_slice=record(root), boot_slice_offset_bytes=16 << 20,
                             root_mode="read-only BOOT slice")
+            if child:
+                manifest["ios_probe_files"] = {
+                    name: {"bytes": size, "sha256": sha}
+                    for name, (size, sha) in IOS16_FILES.items()
+                }
         else:
             manifest["md0"] = record(root)
         with args.manifest.open("x", encoding="utf-8") as out:
