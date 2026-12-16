@@ -20,6 +20,8 @@ import zlib
 def fixture(case, root_sectors=0):
     entries = bytearray(128 * 128)
     indices = {"wrong-slot": [12], "duplicate": [11, 12]}.get(case, [11])
+    if root_sectors and case != "wrong-slot":
+        indices = [24]
     for index in indices:
         at = index * 128
         entries[at] = int(case != "deleted")
@@ -90,6 +92,7 @@ static char emmc_partition_name[16];
 static unsigned long long emmc_first_lba, emmc_nsectors;
 static FILE *image;
 static int corrupt;
+static bool file_test;
 #define __unused
 #define dev_t int
 #define u_long unsigned long
@@ -103,12 +106,17 @@ static int emmc_read_sector(uint32_t lba, uint8_t *out) {
         memcpy(out,disk[lba-1],512);
     } else if (image) {
         assert(lba >= 2048 && lba - 2048 < image_sectors);
-        if (!emmc_ready) {
+        if (!emmc_ready && !file_test) {
             assert(lba == 2048 + 32768 + (reads == 0 ? 2 : 16382));
             assert(reads < 2);
         }
         assert(!fseeko(image, (int64_t)(lba - 2048) * 512, SEEK_SET));
         assert(fread(out, 1, 512, image) == 512);
+        if (file_test && !emmc_ready) {
+            if (lba == 2050 && corrupt == 4) out[58] ^= 1;
+            if (lba == 2050 && corrupt == 5) out[104] ^= 1;
+            if (lba == 2056 && corrupt == 6) out[8] ^= 1;
+        }
         if (!emmc_ready && corrupt == 1 && reads == 1) out[100] ^= 1;
         if (!emmc_ready && corrupt == 2) out[44] ^= 1;
         if (!emmc_ready && corrupt == 3) out[0] ^= 1;
@@ -197,21 +205,55 @@ static void check_boot(const char *path, const char *test) {
 #undef IO
 }
 
-static void check_root(const char *path) {
-    image = fopen(path, "rb");
+static void check_root(const char *path, const char *outer, const char *case_name) {
+    file_test = outer != NULL;
+    image = fopen(outer ? outer : path, "rb");
     FILE *reference = fopen(path, "rb");
     assert(image && reference && !fseeko(image, 0, SEEK_END));
     image_sectors = ftello(image) / 512;
     emmc_diag = false;
     assert(emmc_find_partition("BOOT") == EINVAL);
-    assert(!emmc_find_partition("USERDATA"));
-    assert(emmc_first_lba == 2048 && emmc_nsectors == image_sectors);
+    if (file_test) {
+        if (!strcmp(case_name, "dirty")) corrupt = 4;
+        if (!strcmp(case_name, "uuid")) corrupt = 5;
+        if (!strcmp(case_name, "descriptor")) corrupt = 6;
+        if (!strcmp(case_name, "timeout")) fail = 2050;
+        int err = emmc_find_partition("A8FILE");
+        if (strcmp(case_name, "valid")) {
+            assert(err && !a8_file_active && !emmc_first_lba && !emmc_nsectors);
+            fclose(reference);
+            fclose(image);
+            return;
+        }
+        printf("file selection err=%d stage=%u %s runs=%u\n",err,stage,detail,a8_nruns);
+        fflush(stdout);
+        assert(!err && a8_file_active && !emmc_fixture && stage == 295);
+        assert(emmc_first_lba == 2048 && emmc_nsectors == A8_FILE_SECTORS);
+        uint8_t sector[512];
+        assert(a8_file_read(A8_FILE_SECTORS, sector) == EINVAL);
+        for (unsigned i=0; i<a8_nruns; i++) {
+            const struct a8_run *r = &a8_runs[i];
+            uint64_t off = (uint64_t)r->logical * 4096;
+            assert(!fseeko(reference,off,SEEK_SET));
+            uint8_t expected[512];
+            assert(fread(expected,1,512,reference)==512);
+            assert(!a8_file_read(off/512,sector) && !memcmp(expected,sector,512));
+            off += (uint64_t)r->count * 4096 - 512;
+            assert(!fseeko(reference,off,SEEK_SET));
+            assert(fread(expected,1,512,reference)==512);
+            assert(!a8_file_read(off/512,sector) && !memcmp(expected,sector,512));
+        }
+        reads = reports = 0;
+    } else {
+        assert(!emmc_find_partition("USERDATA"));
+        assert(emmc_first_lba == 2048 && emmc_nsectors == image_sectors);
+    }
     emmc_ready = true;
     unsigned long long page;
     unsigned pages = 0;
     while (scanf("%llu", &page) == 1) {
         char expected[4096];
-        assert(page < image_sectors / 8);
+        assert(page < emmc_nsectors / 8);
         assert(!fseeko(reference, page * 4096, SEEK_SET));
         assert(fread(expected, 1, 4096, reference) == 4096);
         for (emmc_secsize=512; emmc_secsize<=4096; emmc_secsize*=8) {
@@ -222,21 +264,21 @@ static void check_root(const char *path) {
         }
         pages++;
     }
-    assert(pages && reads == pages * 16 && !reports);
+    assert(pages && reads == pages * 16 && reports == (file_test ? 2u : 0u));
     emmc_secsize = 4096;
-    struct buffer b = {.flags=B_READ, .count=1, .sector=image_sectors/8};
+    struct buffer b = {.flags=B_READ, .count=1, .sector=emmc_nsectors/8};
     jackpotlte_emmc_strategy(&b);
     assert(b.error == EINVAL && b.resid == 1 && b.completed == 1);
     b = (struct buffer){.count=4096};
     jackpotlte_emmc_strategy(&b);
     assert(b.error == EROFS && b.resid == 4096 && b.completed == 1);
-    assert(reads == pages * 16 && !reports);
+    assert(reads == pages * 16 && reports == (file_test ? 4u : 0u));
     printf("%u pages verified twice, %u sector reads\n",pages,reads);
     fclose(reference);
     fclose(image);
 }
 int main(int argc, char **argv) {
-    assert(argc == 4);
+    assert(argc == 4 || argc == 6);
     jackpotlte_emmc_report_probe();
     assert(!reports);
     FILE *in = fopen(argv[1], "rb");
@@ -247,7 +289,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(argv[2],"root")) {
-        check_root(argv[3]);
+        check_root(argv[3], argc == 6 ? argv[4] : NULL, argc == 6 ? argv[5] : "raw");
         return 0;
     }
     assert(emmc_find_partition("USERDATA") == EINVAL);
@@ -301,8 +343,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--boot", type=Path, help="packed Android BOOT regular file")
     parser.add_argument("--root", type=Path, help="16 GiB HFSX regular file on a POSIX host")
+    parser.add_argument("--outer", type=Path, help="host ext4 image containing /a8ios16.img")
     args = parser.parse_args()
+    if args.outer and (not args.root or not args.outer.is_file() or args.outer.stat().st_size % 512):
+        parser.error("--outer needs a regular sector-aligned image and --root")
     src = Path(__file__).with_name("jackpotlte_emmc.c").read_text(encoding="utf-8")
+    src = src.replace('#include "jackpotlte_ext4.h"',
+                      Path(__file__).with_name("jackpotlte_ext4.h").read_text(encoding="utf-8"))
     report = src[src.index("static const char *emmc_probe_detail;"):src.index("static LCK_GRP_DECLARE")]
     gpt = src[src.index("static uint32_t\nemmc_le32"):src.index("static int\nemmc_scan_gpt")]
     strategy = src[src.index("static void\njackpotlte_emmc_strategy"):
@@ -346,9 +393,13 @@ def main():
             inspect(args.root, sectors=pages)
             # Include both VHBs, the bitmap, all inline catalog pages and
             # every inspected byte of launchd, dyld and SpringBoard.
-            image.write_bytes(fixture("root", args.root.stat().st_size // 512))
-            subprocess.run([str(exe), str(image), "root", str(args.root)], check=True,
-                           input="".join(f"{p}\n" for p in sorted(pages)), text=True)
+            for case in (("wrong-slot", "dirty", "uuid", "descriptor", "timeout", "valid")
+                         if args.outer else ("root",)):
+                image.write_bytes(fixture(case, (args.outer or args.root).stat().st_size // 512))
+                extra = [str(args.outer), case] if args.outer else []
+                subprocess.run([str(exe), str(image), "root", str(args.root), *extra], check=True,
+                               input="".join(f"{p}\n" for p in sorted(pages)), text=True)
+                print(f"root {case} OK", flush=True)
 
 
 if __name__ == "__main__":

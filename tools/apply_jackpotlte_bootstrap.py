@@ -472,9 +472,14 @@ sweet_early_map_final(void)
          r"""			char a8_rd[16] = { 0 };
 			int a8_child = p && proc_pid(p) > 1 && proc_ppid(p) == 1 &&
 			    PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) && !strcmp(a8_rd, "a8hfsx");
+			int a8_init = p && proc_pid(p) == 1 &&
+			    PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) && !strcmp(a8_rd, "a8file");
+			if (a8_init) sweet_early_mark(297, "iOS PID 1 load_dylinker entered");
 			if (a8_child) sweet_early_mark(283, "child load_dylinker entered");
 			ret = load_dylinker(dlp, header->cputype, map, thread, depth,
 			    dyld_aslr_offset, result, imgp);
+			if (a8_init) sweet_early_mark(298, ret == LOAD_SUCCESS ?
+			    "iOS PID 1 dyld mapped" : "iOS PID 1 dyld failed");
 			if (a8_child) sweet_early_mark(284, ret == LOAD_SUCCESS ? "child dyld mapped" :
 			    ret == LOAD_BADMACHO ? "child dyld bad Mach-O" :
 			    ret == LOAD_BADARCH ? "child dyld bad architecture" :
@@ -486,6 +491,32 @@ sweet_early_map_final(void)
         ("#include <sys/syscall.h>\n",
          "#include <sys/syscall.h>\n#include <arm64/sweet_early.h>\n#include <libkern/libkern.h>\n"),
         ("\tpid = proc_pid(proc);\n\n#ifdef CONFIG_IOCOUNT_TRACE\n", r"""	pid = proc_pid(proc);
+	if (pid == 1 && !strcmp(proc->p_comm, "launchd")) {
+		static int root_mode, first, checked, mapped, aborted;
+		if (!root_mode) {
+			char rd[16] = { 0 };
+			root_mode = PE_parse_boot_argn("rd", rd, sizeof(rd)) && !strcmp(rd, "a8file") ? 1 : -1;
+		}
+		if (root_mode == 1) {
+			if (!first) {
+				first = 1;
+				sweet_early_mark(300, code == SYS_mprotect ?
+				    "iOS PID 1 first syscall mprotect" : "iOS PID 1 first BSD syscall");
+			}
+			if (!checked && code == SYS_shared_region_check_np) {
+				checked = 1;
+				sweet_early_mark(301, "iOS PID 1 shared region check");
+			}
+			if (!mapped && code == SYS_shared_region_map_and_slide_2_np) {
+				mapped = 1;
+				sweet_early_mark(302, "iOS PID 1 cache map requested");
+			}
+			if (!aborted && code == SYS_abort_with_payload) {
+				aborted = 1;
+				sweet_early_mark(304, "iOS PID 1 abort_with_payload");
+			}
+		}
+	}
 	if (pid > 1 && !strcmp(proc->p_comm, "a8launchd")) {
 		static int first, cache, mapped, aborted;
 		char a8_rd[16] = { 0 };
@@ -510,6 +541,19 @@ sweet_early_map_final(void)
 	}
 
 #ifdef CONFIG_IOCOUNT_TRACE
+"""),
+        ("\terror = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));\n"
+         "\tAUDIT_SYSCALL_EXIT(code, proc, uthread, error);\n",
+         r"""	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+	if (pid == 1 && code == SYS_shared_region_map_and_slide_2_np) {
+		char rd[16] = { 0 };
+		if (PE_parse_boot_argn("rd", rd, sizeof(rd)) && !strcmp(rd, "a8file")) {
+			sweet_early_mark(303, !error ? "iOS PID 1 cache map returned OK" :
+			    error == EINVAL ? "cache map EINVAL" : error == ENOMEM ?
+			    "cache map ENOMEM" : "cache map other error");
+		}
+	}
+	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
 """)
     ])
 
@@ -519,8 +563,13 @@ sweet_early_map_final(void)
         ("\terr = __mac_execve(p, &muap, retval);\n", r"""	char a8_rd[16] = { 0 };
 	int a8_child = proc_pid(p) > 1 && proc_ppid(p) == 1 &&
 	    PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) && !strcmp(a8_rd, "a8hfsx");
+	int a8_init = proc_pid(p) == 1 && PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) &&
+	    !strcmp(a8_rd, "a8file");
 	if (a8_child) sweet_early_mark(282, "v41 child execve entered");
 	err = __mac_execve(p, &muap, retval);
+	if (a8_init) sweet_early_mark(299, err == 0 ? "iOS PID 1 exec returned success" :
+	    err == ENOENT ? "iOS PID 1 exec ENOENT" : err == ENOEXEC ? "iOS PID 1 exec ENOEXEC" :
+	    err == ENOMEM ? "iOS PID 1 exec ENOMEM" : "iOS PID 1 exec other error");
 	if (a8_child) sweet_early_mark(285, err == 0 ? "child execve returned success" :
 	    err == ENOENT ? "child execve ENOENT" : err == ENOEXEC ? "child execve ENOEXEC" :
 	    err == EACCES ? "child execve EACCES" : err == EPERM ? "child execve EPERM" :

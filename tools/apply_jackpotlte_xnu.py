@@ -123,14 +123,14 @@ def main():
             ("extern boolean_t cpuid_vmm_present(void);\n",
              "extern boolean_t cpuid_vmm_present(void);\n"
              "#if defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
-             "extern int jackpotlte_emmc_rootdev(dev_t *dev, int use_fixture);\n"
+             "extern int jackpotlte_emmc_rootdev(dev_t *dev, int mode);\n"
              "#endif\n", 1),
             ("#if defined(ARM64_BOARD_CONFIG_SWEET)\n//\n//\tSWEET: root on a GPT partition of the internal UFS",
              "#if defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
              "// A8: opt-in root on the selected read-only eMMC GPT partition.\n"
-             "\tif (!strcmp(rdBootVar, \"emmcroot0\") || !strcmp(rdBootVar, \"a8hfsx\")) {\n"
+             "\tif (!strcmp(rdBootVar, \"emmcroot0\") || !strcmp(rdBootVar, \"a8hfsx\") || !strcmp(rdBootVar, \"a8file\")) {\n"
              "\t\tOSSafeReleaseNULL(matching);\n"
-             "\t\tint emmc_error = jackpotlte_emmc_rootdev(root, !strcmp(rdBootVar, \"a8hfsx\"));\n"
+             "\t\tint emmc_error = jackpotlte_emmc_rootdev(root, !strcmp(rdBootVar, \"a8file\") ? 2 : !strcmp(rdBootVar, \"a8hfsx\"));\n"
              "\t\tif (emmc_error) {\n"
              "\t\t\tpanic(\"IOFindBSDRoot: A8 eMMC root unavailable: %d\", emmc_error);\n"
              "\t\t}\n"
@@ -488,7 +488,8 @@ jackpotlte_dwmmc_probe(void)
     emmc_source_path = Path(__file__).resolve().with_name("jackpotlte_emmc.c")
     if not emmc_source_path.is_file():
         raise SystemExit(f"missing A8 eMMC source: {emmc_source_path}")
-    emmc_source = emmc_source_path.read_text()
+    emmc_source = emmc_source_path.read_text().replace(
+        '#include "jackpotlte_ext4.h"', emmc_source_path.with_name("jackpotlte_ext4.h").read_text())
     if emmc_path.exists():
         if emmc_path.read_text() != emmc_source:
             raise SystemExit(f"{emmc_path}: refusing to replace different source")
