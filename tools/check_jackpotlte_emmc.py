@@ -5,6 +5,7 @@ Uses the functions from jackpotlte_emmc.c, replacing XNU buffers, MMIO and
 block completion with a minimal host harness. CC may be set to "zig cc".
 Optional --boot checks the HFSX slice in a packed BOOT image.
 Optional --root reads a local HFSX image via a synthetic GPT partition.
+Add --outer to read the image as /a8ios16.img on an ext4 test volume.
 """
 import argparse
 import os
@@ -17,7 +18,11 @@ import tempfile
 import zlib
 
 
-def fixture(case, root_sectors=0):
+# Match the measured start LBA for file mode without copying private GPT sectors.
+USERDATA_START = 8480768
+
+
+def fixture(case, root_sectors=0, *, start_lba=2048):
     entries = bytearray(128 * 128)
     indices = {"wrong-slot": [12], "duplicate": [11, 12]}.get(case, [11])
     if root_sectors and case != "wrong-slot":
@@ -25,14 +30,15 @@ def fixture(case, root_sectors=0):
     for index in indices:
         at = index * 128
         entries[at] = int(case != "deleted")
-        start = 32 if case == "outside" else 2048
+        start = 32 if case == "outside" else start_lba
         end = start + (root_sectors - 1 if root_sectors else 65534 if case == "size" else 65535)
         struct.pack_into("<QQ", entries, at + 32, start, end)
         name = "USERDATA" if root_sectors else "BOOTX" if case == "prefix" else "BOOT"
         entries[at + 56:at + 56 + len(name) * 2] = name.encode("utf-16-le")
     hdr = bytearray(512)
+    backup = max(131071, start_lba + root_sectors + 33)
     struct.pack_into("<8s4I4Q16xQIII", hdr, 0, b"EFI PART", 0x10000, 92, 0, 0,
-                     1, 131071 + root_sectors, 33 if case == "overlap" else 34, 131038 + root_sectors,
+                     1, backup, 33 if case == "overlap" else 34, backup - 33,
                      2, 128, 128, zlib.crc32(entries))
     struct.pack_into("<I", hdr, 16, zlib.crc32(hdr[:92]))
     if case == "header-crc":
@@ -116,6 +122,8 @@ static int emmc_read_sector(uint32_t lba, uint8_t *out) {
             if (lba == 2050 && corrupt == 4) out[58] ^= 1;
             if (lba == 2050 && corrupt == 5) out[104] ^= 1;
             if (lba == 2056 && corrupt == 6) out[8] ^= 1;
+            if (corrupt == 7 && stage == 294 && !memcmp(out,"HX\0\5\200\0\1\0",8)) out[100] ^= 1;
+            if (lba == 2050 && corrupt == 8) out[96] |= 4;
         }
         if (!emmc_ready && corrupt == 1 && reads == 1) out[100] ^= 1;
         if (!emmc_ready && corrupt == 2) out[44] ^= 1;
@@ -205,6 +213,45 @@ static void check_boot(const char *path, const char *test) {
 #undef IO
 }
 
+/* Directly test the leaf checks even on a host without a full 16 GiB fixture. */
+static void check_extents(void) {
+    a8_fs.blocks = A8_FILE_BLOCKS + 65536;
+    /* Two contiguous logical runs, 32768 and 1 initialized blocks. */
+    const uint8_t leaf[60] = {
+        10,243, 2,0, 4,0, 0,0, 0,0,0,0,
+        0,0,0,0, 0,128, 0,0, 16,0,0,0,
+        0,128,0,0, 1,0, 0,0, 16,128,0,0
+    };
+    uint32_t next = 0;
+    assert(!a8_extents(leaf, 0, true, &next) && next == 32769 && a8_nruns == 2);
+    /* Bad magic, entry count, capacity, depth, zero length, unwritten,
+     * 48-bit address, block zero, physical overrun, hole and overlap. */
+    const uint8_t edits[][2] = {
+        {0,0}, {2,5}, {4,3}, {6,3}, {17,0}, {16,1},
+        {18,1}, {20,0}, {23,1}, {24,1}, {32,15}
+    };
+    for (unsigned i=0; i<sizeof(edits)/sizeof(edits[0]); i++) {
+        uint8_t h[60];
+        memcpy(h, leaf, sizeof(h));
+        h[edits[i][0]] = edits[i][1];
+        a8_nruns = a8_fs.nodes = next = 0;
+        assert(a8_extents(h, h[6], true, &next) == EINVAL);
+    }
+    uint8_t h[60];
+    memcpy(h, leaf, sizeof(h));
+    next = A8_FILE_BLOCKS - 1;
+    memcpy(h + 12, &next, 4);
+    a8_nruns = a8_fs.nodes = 0;
+    assert(a8_extents(h, 0, true, &next) == EINVAL);
+    next = 0;
+    a8_fs.nodes = 64;
+    assert(a8_extents(leaf, 0, true, &next) == EINVAL);
+    a8_fs.nodes = 0;
+    a8_nruns = A8_MAX_RUNS;
+    assert(a8_extents(leaf, 0, true, &next) == EINVAL);
+    assert(!reads);
+}
+
 static void check_root(const char *path, const char *outer, const char *case_name) {
     file_test = outer != NULL;
     image = fopen(outer ? outer : path, "rb");
@@ -217,10 +264,15 @@ static void check_root(const char *path, const char *outer, const char *case_nam
         if (!strcmp(case_name, "dirty")) corrupt = 4;
         if (!strcmp(case_name, "uuid")) corrupt = 5;
         if (!strcmp(case_name, "descriptor")) corrupt = 6;
+        if (!strcmp(case_name, "headers")) corrupt = 7;
+        if (!strcmp(case_name, "recovery")) corrupt = 8;
         if (!strcmp(case_name, "timeout")) fail = 2050;
         int err = emmc_find_partition("A8FILE");
         if (strcmp(case_name, "valid")) {
             assert(err && !a8_file_active && !emmc_first_lba && !emmc_nsectors);
+            if (corrupt == 7) assert(stage == 295);
+            if (corrupt == 4 || corrupt == 5 || corrupt == 8 || fail) assert(stage == 292);
+            if (corrupt == 6) assert(stage == 293);
             fclose(reference);
             fclose(image);
             return;
@@ -284,6 +336,10 @@ int main(int argc, char **argv) {
     FILE *in = fopen(argv[1], "rb");
     assert(in && fread(disk,1,sizeof(disk),in) == sizeof(disk));
     fclose(in);
+    if (!strcmp(argv[2],"extents")) {
+        check_extents();
+        return 0;
+    }
     if (!strncmp(argv[2],"slice-",6)) {
         check_boot(argv[3], argv[2]+6);
         return 0;
@@ -376,6 +432,8 @@ def main():
             image.write_bytes(fixture(case))
             subprocess.run([str(exe), str(image), case, detail], check=True, stdout=subprocess.PIPE)
             print(f"{case} OK")
+        subprocess.run([str(exe), str(image), "extents", "-"], check=True)
+        print("extent limits and malformed leaves OK")
         if args.boot:
             if not args.boot.is_file() or not (24 << 20) <= args.boot.stat().st_size <= (32 << 20):
                 parser.error("expected a regular Android BOOT image")
@@ -390,11 +448,18 @@ def main():
             if not args.root.is_file() or args.root.stat().st_size != 16 << 30:
                 parser.error("expected a regular 16 GiB HFSX file")
             pages = set()
-            inspect(args.root, sectors=pages)
+            inspect(args.root, sectors=pages, ios_cache=bool(args.outer))
             # Include both VHBs, the bitmap, all inline catalog pages and
             # every inspected byte of launchd, dyld and SpringBoard.
-            for case in (("wrong-slot", "dirty", "uuid", "descriptor", "timeout", "valid")
-                         if args.outer else ("root",)):
+            cases = ["root"]
+            if args.outer:
+                cases = ["wrong-slot", "dirty", "recovery", "headers", "timeout"]
+                with args.outer.open("rb") as stream:
+                    stream.seek(1024 + 100)
+                    if int.from_bytes(stream.read(4), "little") & 0x400:
+                        cases.extend(("uuid", "descriptor"))
+                cases.append("valid")
+            for case in cases:
                 image.write_bytes(fixture(case, (args.outer or args.root).stat().st_size // 512))
                 extra = [str(args.outer), case] if args.outer else []
                 subprocess.run([str(exe), str(image), "root", str(args.root), *extra], check=True,

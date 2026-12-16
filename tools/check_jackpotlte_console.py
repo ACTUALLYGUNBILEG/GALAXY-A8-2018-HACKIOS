@@ -66,7 +66,7 @@ def check_renderer(data, symbols, segments):
     output = symbols["_sweet_early_putc"]
     cpu.hook_add(UC_HOOK_CODE, putc, begin=output, end=output)
     limit = 999 if fixture_version(data) == b"v41" else 271
-    for stage in (*range(270, 291), 999, 1000):
+    for stage in (*range(270, 305), 999, 1000):
         line.clear()
         cpu.reg_write(UC_ARM64_REG_SP, TOP)
         cpu.reg_write(UC_ARM64_REG_LR, stop)
@@ -78,7 +78,7 @@ def check_renderer(data, symbols, segments):
         assert line.rstrip(b"\n") == expected, (stage, line, expected)
         assert cpu.reg_read(UC_ARM64_REG_PC) == stop
         assert cpu.mem_read(symbols["_a5_row"], 4) == struct.pack("<I", int(bool(expected)))
-    print(f"Linked renderer OK at 270-290, 999 and 1000, limit {limit}")
+    print(f"Linked renderer OK at 270-304, 999 and 1000, limit {limit}")
 
 
 def check_exec(data, symbols, segments):
@@ -87,7 +87,6 @@ def check_exec(data, symbols, segments):
     stop = ARGS + 1024
     args = struct.pack("<QQQ", PATH, ARGS + 80, ARGS + 96)
     cpu.mem_write(ARGS, args)
-    cpu.mem_write(PATH, b"/sbin/a8launchd\0")
     marks, calls = [], []
 
     def hook(mu, addr, size, _):
@@ -120,8 +119,11 @@ def check_exec(data, symbols, segments):
     cpu.hook_add(UC_HOOK_CODE, hook)
     outcomes = {0: "returned success", 1: "EPERM", 2: "ENOENT", 8: "ENOEXEC",
                 12: "ENOMEM", 13: "EACCES", 85: "EBADEXEC", 86: "EBADARCH", 5: "other error"}
-    for pid, ppid, rd in ((42, 1, b"a8hfsx"), (1, 0, b"a8hfsx"),
-                          (42, 3, b"a8hfsx"), (42, 1, b"md0")):
+    cases = [(42, 1, b"a8hfsx"), (1, 0, b"a8hfsx"), (42, 3, b"a8hfsx"), (42, 1, b"md0")]
+    if b"v42 read-only iOS image selected" in data:
+        cases.extend([(1, 0, b"a8file"), (42, 1, b"a8file")])
+    for pid, ppid, rd in cases:
+        cpu.mem_write(PATH, b"/sbin/launchd\0" if pid == 1 else b"/sbin/a8launchd\0")
         trace = pid > 1 and ppid == 1 and rd == b"a8hfsx"
         for error, label in outcomes.items():
             marks.clear()
@@ -136,8 +138,11 @@ def check_exec(data, symbols, segments):
             assert cpu.reg_read(UC_ARM64_REG_X0) == error and calls == [int(trace)]
             expected = [(282, b"v41 child execve entered"),
                         (285, b"child execve " + label.encode())] if trace else []
+            if rd == b"a8file" and pid == 1:
+                text = label if error in (0, 2, 8, 12) else "other error"
+                expected = [(299, b"iOS PID 1 exec " + text.encode())]
             assert marks == expected, (marks, expected)
-    print("execve trace OK for 9 outcomes and 4 process/root combinations")
+    print(f"execve trace OK for {len(outcomes)} outcomes and {len(cases)} process/root combinations")
 
 
 def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,

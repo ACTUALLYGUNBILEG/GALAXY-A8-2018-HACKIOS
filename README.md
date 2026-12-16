@@ -4,7 +4,11 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
-**December 15, 2026** — [v40 booted the A8 from an eMMC-backed HFSX root](docs/bringup-plan.md#v40-device-result). The static diagnostic PID 1 opened the console, passed the filename case test and resumed its heartbeat. The v40 screen suppressed every label above 271, leaving the separate 4 KiB file comparison unresolved. See [CLAUDE.md](CLAUDE.md) for the handoff.
+**December 17, 2026** — [v40 booted the A8 from an eMMC-backed HFSX root](docs/bringup-plan.md#v40-device-result). The static diagnostic PID 1 opened the console, passed the filename case test and resumed its heartbeat. The v40 screen suppressed every label above 271, leaving the separate 4 KiB file comparison unresolved. Recovery readback matches the exact v40 image and a full 32 MiB BOOT backup is verified off-device. See [CLAUDE.md](CLAUDE.md) for the handoff.
+
+**Next device test** — [v41](docs/bringup-plan.md#v41-ios-loader-trial) shows the missing labels and tries the iOS 16 launchd and dyld in a child process. Keep working recovery and the BOOT backup. This private test replaces BOOT and requires no wipe. The small test root omits the shared cache.
+
+**Full root in host tests** — [v42](docs/bringup-plan.md#v42-file-backed-ios-root) reads a 16 GiB HFSX image inside ext4 using the A8’s measured 512-byte inode layout. [Build #71](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49787560385) passed. The phone has no staged image. **Do not install v42 in this state.** The full root, iOS launchd, services and SpringBoard still need device verification.
 
 Probe v2 ran on the Galaxy A8 and its live FDT reader reported three RAM banks: `0x80000000+0x3DA00000`, `0xC0000000+0x40000000`, and `0x880000000+0x80000000`. Probe v3 boot-looped; its struct copy pulled in a large Zig compiler runtime, growing the image from 15 KB to 146 KB. Probe v3.1 removes that copy and completed a live FDT parse on the phone, reporting 11 reserved ranges below 4 GiB. The high bank is still only a candidate XNU memory window until its addressability and ownership are checked.
 
@@ -20,13 +24,11 @@ The user reports TWRP 3.7.1_12 remains available after candidate runs. Recovery 
 
 The intended end goal is an experimental iOS 16.7.16 port using an iPhone X userland and an A8-specific XNU 8796 kernel, following the demonstrated S7/S8 ports. The SM-A530N is `jackpotlte` with an Exynos 7885. Live probes confirm EL1 entry, the A53 boot core, 4 KiB granule support, visible output using the Korean rev07 tree's `0xEC000000` framebuffer baseline, and three RAM banks. The v3.1 parse also captured the active reservation list. The earlier v34 photo, IMG_0939.jpeg, shows diagnostic PID 1 opening `/dev/console`, writing, entering a sleep call and successfully writing its heartbeat (stages 243–251). The installed BOOT readback hash was not captured, so the exact candidate remains unverified. This is still diagnostic PID 1; no iOS userland has booted.
 
-**Next hardware check** — [v41](docs/bringup-plan.md#v41-ios-loader-trial) restores the missing labels. If both filesystem tests pass, PID 1 starts a child to try loading the local iOS 16.7.16 launchd and dyld. The test omits the shared cache and system libraries. Apple services and SpringBoard remain unconfirmed. The private TWRP package replaces BOOT on the SM-A530N. Keep a known-good off-device BOOT backup and working recovery. No USERDATA write or wipe is needed.
-
 ## Porting approach
 
 Start with a tiny S-Boot handoff probe, then bring up XNU. The supplied `herolte` branch is a Galaxy S7 (SM-G930F / Exynos 8890) port built on the A5XELTE project; its stage-0 probe and Samsung image workflow are useful process references. The A8 is an Exynos 7885 device with a mixed Cortex-A53/Cortex-A73 CPU topology and eMMC storage, so donor memory maps, CPU startup, display drivers, and partition layouts must be re-derived.
 
-The target is a working iOS 16.7.16 boot by December 31, 2026. A separate [16 GiB HFSX test copy](docs/bringup-plan.md#full-root-checks-on-2026-12-15) of the iPhone X 20H392 userland passed two offline checkers and read-only guest inspection. The host storage test matched 41,477 distinct pages at both 512 and 4096 byte block sizes. The experimental kernel uses one Cortex-A53 and a provisional 512 MiB RAM window. Full-root storage, iOS process startup and graphics still need hardware validation.
+The target is a working iOS 16.7.16 boot by December 31, 2026. A separate [16 GiB HFSX test copy](docs/bringup-plan.md#full-root-checks-on-2026-12-15) of the iPhone X 20H392 userland passed two offline checkers and read-only guest inspection. The file-backed storage test matched 41,660 distinct pages at both 512 and 4096 byte block sizes, including shared-cache headers. The experimental kernel uses one Cortex-A53 and a provisional 512 MiB RAM window. Full-root storage, iOS process startup and graphics still need hardware validation.
 
 ## Project notes
 

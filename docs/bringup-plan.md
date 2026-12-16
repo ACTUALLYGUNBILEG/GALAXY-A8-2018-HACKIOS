@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v40 device result](#v40-device-result) and [v41 loader trial](#v41-ios-loader-trial). Earlier sections record historical trials.
+Start with the [v40 device result](#v40-device-result), [v41 loader trial](#v41-ios-loader-trial) and [v42 host tests](#v42-file-backed-ios-root). Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -839,8 +839,9 @@ at 244 and shows the console opening and writing, heartbeat (251),
 `v40 HFSX CASE PASS` (271) and `PID 1 heartbeat resumed` (270).
 Together with the absence of an md0 fallback in this build, that is
 evidence of the static PID 1 running from the eMMC-backed HFSX volume.
-The tester reports reliable operation. There is no installer readback,
-measured uptime or repeat count in the photos.
+The tester reports reliable operation. The photos do not measure uptime
+or repeat count. A [later TWRP readback](#measured-recovery-layout)
+independently matched the v40 image.
 
 **The 4 KiB comparison is unresolved.** The linked v40 `sweet_early_mark`
 returns for stages above 271. This hid 272–280, including the driver
@@ -978,6 +979,166 @@ python3 tools/check_jackpotlte_console.py "$kernel"
 python3 tools/check_jackpotlte_diag.py "$init" "$out.img"
 python3 tools/check_jackpotlte_hfsx.py "$disk" "$init"
 python3 tools/check_jackpotlte_installer.py "$out-twrp.zip" --name "$label"
+```
+
+### v42 file-backed iOS root
+
+**December 17, 2026. Host-tested only. Do not install this BOOT image
+while the external file is missing.** The next independent phone test
+is [v41](#v41-ios-loader-trial). The working phone baseline is v40.
+
+#### Measured recovery layout
+
+TWRP on the SM-A530N reported `jackpotlte`. The primary GPT header and
+entry-array CRCs matched. Recovery readback of the first 26,048,528 bytes
+of BOOT matched v40 SHA-256
+`a1ad5f4d34fa5bca4c0d660b3eb59d29da42867c243ec0ed68e2bec29caaaa1b`.
+The full partition was backed up locally as
+`outputs/jackpotlte-v40-confirmed-boot-32MiB-readback.img` and checked
+against an independent device-side hash. This restores an experimental
+diagnostic environment. The original Samsung system is a separate recovery concern.
+
+| Measurement | Read-only observation |
+| --- | --- |
+| BOOT | p12, LBA 145408–210943 inclusive, 33,554,432 bytes |
+| USERDATA | p25, LBA 8480768–61057023 inclusive, 26,919,043,072 bytes |
+| Mounted /data | Direct ext4, 6,572,032 blocks of 4096 bytes, 512-byte inodes, 8,176 inodes per group |
+| Root directory | Inode 2, one 4096-byte extent, extents flag, no index or encryption flag |
+| Available using statfs | 24,473,038,848 bytes (22.79 GiB) before staging |
+| Image | `/data/a8ios16.img` absent. No partition write or file transfer performed. |
+
+The [recovery survey](../tools/check_jackpotlte_recovery.py) reads only
+from a single USB TWRP device. It checks the model, mount, partition, size,
+geometry, superblock, group descriptor, root inode and free space.
+`--verify` additionally requires the file and hashes it in recovery.
+This check does not prove its extents are supported or that /data will
+be clean at the next boot. The December 17 mounted snapshot had
+`RECOVER` set. Running the linked selector on the PC with actual GPT and
+superblock bytes rejected it at 292. A separate in-memory simulation
+of clean unmount using the same directory metadata reached 293 and
+reported the absent file. Neither test booted v42 or modified the phone.
+
+#### Storage design
+
+The [driver](../tools/jackpotlte_emmc.c) selects `rd=a8file` explicitly.
+Its [ext4 reader](../tools/jackpotlte_ext4.h) locates one regular file
+named `a8ios16.img` under the **root of the ext4 volume**. In recovery
+that path is `/data/a8ios16.img`. The directory must remain a single
+linear 4 KiB block. The file must be unencrypted, root-owned, single-link,
+without group or other write permissions, exactly 16 GiB and fully
+allocated. The reader accepts 256- and 512-byte inodes. Its extent
+tree limits are depth two, 64 nodes and 2,048 initialized runs. It
+rejects holes, overlapping physical ranges and unsupported metadata.
+See the kernel documentation on [extent trees](https://www.kernel.org/doc/html/latest/filesystems/ext4/ifork.html)
+and [metadata checksums](https://www.kernel.org/doc/html/latest/filesystems/ext4/checksums.html).
+
+XNU exposes only the file as a read-only block device. There is no raw
+character node, RAM disk fallback, ext4 mount or journal replay in this
+mode. A selection error leads to a kernel panic. The reader checks
+the HFSX header pair and header CRC32 `cffb4548`. This cannot authenticate
+file contents. It does not check all allocation bitmaps or prove every
+extent is disjoint from filesystem metadata. Use only a trusted clean
+filesystem and independently verify the exact file SHA-256.
+
+The proposed staged file is the [non-journaled test copy](#full-root-checks-on-2026-12-15).
+Adding it needs separate approval and would leave about 6.79 GiB before
+metadata overhead. Preserve existing files. **Do not flash the HFSX file
+over p25, format /data or clear journal flags.** A future test requires
+checking the file after transfer and cleanly unmounting /data before
+boot. A first full mount still leaves the single-core, 512 MiB memory
+window, writable runtime paths, launch policy, graphics and input to test.
+
+#### Build and host evidence
+
+[Run #71](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49787560385)
+built `d31e8946aaa2ed7b3a226f8f619d2e90f0ec3121`. It supersedes the
+cancelled run #70, whose code assumed 256-byte inodes. The local BOOT
+has ten kernel segments and the existing eMMC ADT, with no embedded
+filesystem or installer.
+
+| Item | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI archive | 73,660,381 | `a400847c0350cbaf659a4ae16cc9a05d1aa29210ed831160e3f39416da273cf4` |
+| `kernel.development.a5xelte` | 16,334,264 | `94ff1eedd0a4f2d7b5136da5eb98daa95723dcc0fdd7c149d65b588fbbc4c9c5` |
+| `jackpotlte-xnu-v42-ios-file.img` | 17,248,272 | `d27d31ffcb286019d2ec75a08fc656a3e8853730109c5ea6a078e3551a5ab621` |
+| Required `ios16-root-ro-test.img` | 17,179,869,184 | `8d6c7cc54a795e6b730bd58a1b056948a0edd6869cf73522332ba29153deec32` |
+
+- A temporary ext4 file matched the phone's block count, inode size and
+  inodes per group. A Linux guest placed the HFSX file at the volume root
+  as mode 0400, then unmounted it. All five read-only e2fsck passes succeeded.
+- The C harness ran with AddressSanitizer and UndefinedBehaviorSanitizer.
+  All 41,660 distinct pages matched at both logical block sizes (666,560
+  sector reads). It rejected the wrong GPT slot, dirty or recovery-required
+  ext4, damaged metadata and headers, timeout, invalid extents, writes and
+  out-of-range reads.
+- The linked ARM64 selector ran in Unicorn with a synthetic GPT at the
+  measured start LBA. It read 259 pages across all 129 extents. Streaming
+  all 16 GiB in logical order through the resulting extent map matched
+  the source digest. Eight negative cases covered GPT, alternate header,
+  node creation, MMIO configuration, filesystem state and the missing
+  image. With valid checksums, a journal requiring recovery stopped at
+  stage 292 and an absent filename produced `a8ios16.img missing` at 293.
+  Hardware I/O, full XNU VFS and scheduling are outside this simulation.
+- The [HFSX inspector](../tools/inspect_jackpotlte_hfsx.py) verified the
+  SystemOS symlink, both hard-link paths per cache member, architecture,
+  UUIDs and aggregate size of 44 files (3,330,359,296 bytes). It found
+  libSystem and libobjc paths in the main cache. This uses Apple's
+  [dyld cache format](https://github.com/apple-oss-distributions/dyld/blob/main/include/mach-o/dyld_cache_format.h).
+  In-memory tests rejected a mismatched hard link and a changed subcache
+  UUID. The checks do not establish that the cache will map on this kernel.
+- The [BOOT verifier](../tools/check_jackpotlte_file_boot.py) rejected a
+  v41 image given v42 inputs. In-memory changes to the ID, header, shim,
+  payload and footer also failed verification.
+- With a synthetic stack and commpage, real dyld reached the mprotect
+  trap at two slide addresses for both executable names. Separate tests
+  ran the linked formatter, 54 simulated exec outcomes and selected
+  [CI #71 instruction sequences](../tools/check_jackpotlte_ci71.py)
+  for root mode dispatch, loader results and syscall markers.
+
+#### What a future v42 phone test needs to show
+
+The full volume supplies Apple's `/sbin/launchd` as PID 1. Expect no
+diagnostic parent heartbeat. Record the full wrapped screen in time order.
+
+| Stages | Meaning |
+| --- | --- |
+| 291–293 | Locate p25, check clean ext4, then look up the image. Record the exact success or failure string. |
+| 294–296 | Parse all extents, check both HFSX headers, then register the read-only block device. |
+| 277–279, 189 | First root I/O and any later error. Only 189 confirms that vfs_mountroot succeeded. |
+| 297–299 | Enter dyld load, report mapping result, then report exec return. Mapping alone does not prove execution. |
+| 300 | First observed BSD syscall from PID 1 named launchd. The text distinguishes mprotect. |
+| 301–303 | Shared region check, cache mapping request and its return status. Keep the errno label. |
+| 304 | PID 1 entered abort_with_payload. Capture prior errors, panic text and PC/LR. |
+
+#### Reproduce the offline checks
+
+Use a fresh output basename. Set `root` to the unmodified local test
+copy and `outer` to a disposable, clean ext4 **regular file** with a fully
+allocated copy at its root. The temporary volume is not shipped. The
+ARM64 tests need Unicorn and the donor ADT parser. The CI #71 test
+requires the exact kernel digest because its instruction positions are
+specific to that build.
+
+```sh
+set -eu
+ci=outputs/jackpotlte-ci71
+kernel=$ci/kernel.development.a5xelte
+base=outputs/jackpotlte-xnu-v34-devfs.img
+adt=outputs/jackpotlte-v28-emmc.adt
+out=outputs/jackpotlte-xnu-v42-ios-file
+python3 tools/mkpayload_jackpotlte.py "$kernel" "$adt" "$out.payload" \
+  --cmdline 'debug=0x14 cpus=1 keepsyms=1 rd=a8file'
+python3 tools/a530n_boot.py pack "$base" outputs/jackpotlte-xnu-v34-devfs-loader.img \
+  "$out.img" --ramdisk "$out.payload"
+python3 tools/check_jackpotlte_file_boot.py "$out.img" "$ci" "$base" "$adt" --manifest "$out.json"
+python3 tools/check_jackpotlte_console.py "$kernel"
+python3 tools/check_jackpotlte_ci71.py "$kernel"
+python3 tools/check_jackpotlte_dyld.py work/v41
+python3 tools/test_jackpotlte_recovery.py
+python3 tools/inspect_jackpotlte_hfsx.py "$root" --ios-cache
+python3 tools/check_jackpotlte_emmc.py --root "$root" --outer "$outer" \
+  --boot outputs/jackpotlte-xnu-v41-emmc-root.img
+python3 tools/check_jackpotlte_root.py "$kernel" "$out.img" --outer "$outer" --root "$root" --full-hash
 ```
 
 ### iOS 20H392 root-image preparation
@@ -1139,7 +1300,8 @@ filesystem size report, not exact GPT geometry. The general `rd=emmcroot0` path 
 the entire selected partition. The v40 and v41 BOOT slice has a fixed limit. A larger partition
 puts its last sector beyond this image's alternate header. Check both
 boundaries and use a size-limited read-only view for any mismatched medium.
-The real device's USERDATA is untouched.
+The [December 17 survey](#measured-recovery-layout) supersedes the
+historical size estimate. The v42 reader limits access to the file length.
 
 #### iOS filesystem boundary
 
@@ -1159,9 +1321,11 @@ and [signed-system-volume security](https://support.apple.com/guide/security/sig
 the [Galaxy S8 root builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),
 and its [A5XELTE bring-up record](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/A5XELTE_PROGRESS.md).
 
-The staged images remain on the host. Both v38 and v39 use read-only BOOT access with md0 as root. The v40 and v41 trials select a small diagnostic filesystem inside BOOT. The private v41 fixture adds only two Apple files. The full iOS image remains on the host. No USERDATA partition has been written. Any later write of the iOS root image to
-USERDATA would erase its current contents and requires an explicit go-ahead
-after the final image and restore plan are ready. See the [official ranged extraction
+The staged images remain on the host. v38 and v39 use md0, v40 and
+v41 select a BOOT slice, and [v42](#v42-file-backed-ios-root) targets a
+regular file on the existing ext4 filesystem. Writing a raw partition
+image would erase existing data. No USERDATA write was performed.
+See the [official ranged extraction
 guide](https://github.com/blacktop/ipsw/blob/master/www/docs/guides/extract.md),
 the [Galaxy S8 root-image builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),
 and [Apple's HFS verification source](https://github.com/apple-oss-distributions/hfs/blob/main/lib_fsck_hfs/dfalib/SVerify2.c).

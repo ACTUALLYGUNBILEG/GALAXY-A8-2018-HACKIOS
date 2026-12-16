@@ -40,6 +40,35 @@ def verify_slice(image, payload, root, adt):
             and payload.endswith(root), "unexpected ADT, mapped disk or nonzero padding")
 
 
+def verify_boot(image, payload, base_path):
+    """Check the reconstructed header, shim, ADT payload, padding, DTBH and footer."""
+    base_data = base_path.read_bytes()
+    base = parse_boot(base_data)
+    boot = parse_boot(image)
+    for field in base:
+        if field != "ramdisk":
+            require(boot[field] == base[field], f"BOOT {field} changed")
+    require(boot["ramdisk"] == payload, "payload differs from rebuilt kernel, ADT or root")
+    ident = hashlib.sha1()
+    for part in ("kernel", "ramdisk", "second", "dt"):
+        ident.update(boot[part])
+        ident.update(struct.pack("<I", len(boot[part])))
+    require(ident.digest() == image[576:596], "BOOT ID mismatch")
+    # The parsed string fields stop at NUL. Check the complete header and
+    # padding as well, so a change outside the parsed fields cannot slip by.
+    page = base["page_size"]
+    header = bytearray(base_data[:page])
+    struct.pack_into("<I", header, 16, len(payload))
+    header[576:608] = ident.digest() + bytes(12)
+    require(image[:page] == header, "BOOT header differs from the base and rebuilt ID")
+    pos = page
+    for part in ("kernel", "ramdisk", "second", "dt"):
+        end = pos + len(boot[part])
+        pos = align(end, page)
+        require(not any(image[end:pos]), f"unexpected BOOT padding after {part}")
+    return boot
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", type=Path)
@@ -110,32 +139,9 @@ def main():
         require(z.read("META-INF/com/google/android/updater-script") ==
                 b"# updater logic is in update-binary\n", "unexpected updater-script")
 
-    base_data = args.base.read_bytes()
-    base = parse_boot(base_data)
-    boot = parse_boot(image)
-    for field in base:
-        if field != "ramdisk":
-            require(boot[field] == base[field], f"BOOT {field} changed")
-    require(boot["ramdisk"] == payload, "payload differs from rebuilt kernel, ADT or root")
+    boot = verify_boot(image, payload, args.base)
     if args.emmc_root:
         verify_slice(image, boot["ramdisk"], root, args.adt.read_bytes())
-    ident = hashlib.sha1()
-    for part in ("kernel", "ramdisk", "second", "dt"):
-        ident.update(boot[part])
-        ident.update(struct.pack("<I", len(boot[part])))
-    require(ident.digest() == image[576:596], "BOOT ID mismatch")
-    # The parsed string fields stop at NUL. Check the complete header and
-    # padding as well, so a change outside the parsed fields cannot slip by.
-    page = base["page_size"]
-    header = bytearray(base_data[:page])
-    struct.pack_into("<I", header, 16, len(payload))
-    header[576:608] = ident.digest() + bytes(12)
-    require(image[:page] == header, "BOOT header differs from the base and rebuilt ID")
-    pos = page
-    for part in ("kernel", "ramdisk", "second", "dt"):
-        end = pos + len(boot[part])
-        pos = align(end, page)
-        require(not any(image[end:pos]), f"unexpected BOOT padding after {part}")
     source = "BOOT slice" if args.emmc_root else "md0"
     print(f"Verified {len(info['segments'])} segments, {source}, PID 1, BOOT, installer and ZIP CRC")
     print(f"BOOT {len(image)} bytes SHA-256 {boot_sha}")

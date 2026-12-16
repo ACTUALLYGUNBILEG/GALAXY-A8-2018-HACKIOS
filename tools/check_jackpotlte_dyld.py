@@ -39,7 +39,7 @@ def map_image(cpu, data, slide):
     return entry, const
 
 
-def check(images, slide):
+def check(images, slide, executable):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     map_image(cpu, images["/sbin/a8launchd"], 0)
     start, const = map_image(cpu, images["/usr/lib/dyld"], slide)
@@ -57,8 +57,8 @@ def check(images, slide):
         return ptr
 
     # Main image header, argc, argv, empty environment and sample Apple strings.
-    stack = [0x100000000, 1, string(b"/sbin/a8launchd"), 0, 0,
-             string(b"executable_path=/sbin/a8launchd"), string(b"stack_guard=0x12345678"),
+    stack = [0x100000000, 1, string(executable), 0, 0,
+             string(b"executable_path=" + executable), string(b"stack_guard=0x12345678"),
              string(b"malloc_entropy=0x3456,0x1234"), 0]
     sp = top - 0x2008
     cpu.mem_write(sp, struct.pack(f"<{len(stack)}Q", *stack))
@@ -74,7 +74,7 @@ def check(images, slide):
     cpu.hook_add(UC_HOOK_INTR, trap)
     cpu.emu_start(start, 0, count=1000000)
     require(traps == [(2, 74, *const, UC_PROT_READ)], f"unexpected trap {traps}")
-    print(f"dyld slide {slide:#x}, entry +{start-slide:#x}, "
+    print(f"{executable.decode()} dyld slide {slide:#x}, entry +{start-slide:#x}, "
           f"mprotect(__DATA_CONST, read) at +{cpu.reg_read(UC_ARM64_REG_PC)-slide-4:#x}")
 
 
@@ -90,7 +90,8 @@ def main():
         require(hashlib.sha256(data).hexdigest() == sha, f"wrong 20H392 binary for {path}")
         images[path] = data
     for slide in (0x140000000, 0x151238000):
-        check(images, slide)
+        for executable in (b"/sbin/a8launchd", b"/sbin/launchd"):
+            check(images, slide, executable)
 
 
 if __name__ == "__main__":

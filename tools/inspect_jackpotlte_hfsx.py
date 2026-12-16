@@ -26,7 +26,68 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None):
+def check_ios_cache(selected, read, fork, bs, total):
+    """Verify the 20H392 cache set and both aliases of each HFSX hard link.
+
+    Uses the dyld_cache_header and dyld_subcache_entry layouts in
+    https://github.com/apple-oss-distributions/dyld/blob/main/include/mach-o/dyld_cache_format.h
+    This is specific to the staged iPhone10,6 image, not a general cache parser.
+    """
+    base = "/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64"
+    cryptex = "/private/preboot/Cryptexes/OS"
+    link = selected.get("/System/Cryptexes/OS")
+    require(link and struct.unpack_from(">H", link, 42)[0] & 0o170000 == 0o120000
+            and fork(link[88:168], bs) == b"../../private/preboot/Cryptexes/OS",
+            "missing SystemOS symlink")
+    inodes = set()
+    sizes = []
+
+    def member(suffix, uuid):
+        path = base + suffix
+        a, b = selected.get(path), selected.get(cryptex + path)
+        require(a and b and a[48:56] == b[48:56] == b"hlnkhfs+"
+                and a[44:48] == b[44:48], f"bad hard link pair for {path}")
+        ino, = struct.unpack_from(">I", a, 44)
+        body = selected.get(f"/\0\0\0\0HFS+ Private Data/iNode{ino}")
+        require(body and ino and ino not in inodes, f"missing or reused inode for {path}")
+        inodes.add(ino)
+        require(struct.unpack_from(">I", body, 44)[0] == 2
+                and struct.unpack_from(">H", body, 42)[0] & 0o170000 == 0o100000,
+                f"unexpected cache link count or mode at {path}")
+        desc = body[88:168]
+        length, _, count = struct.unpack_from(">QII", desc)
+        extents = [(a, n) for a, n in struct.iter_unpack(">II", desc[16:80]) if n]
+        require(bs <= length <= count * bs and sum(n for _, n in extents) == count
+                and all(0 < a and a + n <= total for a, n in extents),
+                f"bad cache extents at {path}")
+        sizes.append(length)
+        for start, blocks in extents:
+            header = read(start * bs, bs)
+            read((start + blocks - 1) * bs, bs)
+            if start == extents[0][0]:
+                require(header[:16] == b"dyld_v1   arm64\0" and header[88:104] == uuid,
+                        f"cache UUID or architecture mismatch at {path}")
+        return desc
+
+    main = fork(member("", bytes.fromhex("8f970452c9e33e88b114feb1864bc9e0")), 1 << 20)
+    table, count = struct.unpack_from("<II", main, 392)
+    require(count == 42 and table + 56 * count <= len(main), "invalid subcache table")
+    uuids = {main[88:104], main[400:416]}
+    for i in range(count):
+        uuid, _, suffix = struct.unpack_from("<16sQ32s", main, table + 56 * i)
+        name = suffix.split(b"\0", 1)[0].decode("ascii")
+        require(name.split(".")[1:2] == [f"{i+1:02}"] and uuid not in uuids and any(uuid),
+                f"bad subcache entry {i+1}")
+        uuids.add(uuid)
+        member(name, uuid)
+    member(".symbols", main[400:416])
+    require(len(uuids) == 44 and sum(sizes) == 3330359296, "incomplete 20H392 cache set")
+    for library in (b"/usr/lib/libSystem.B.dylib", b"/usr/lib/libobjc.A.dylib"):
+        require(library + b"\0" in main, f"missing cache path {library!r}")
+    print(f"20H392 cache headers and hard links OK, {len(sizes)} files, {sum(sizes)} bytes")
+
+
+def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None, ios_cache=False):
     """Return proposed field edits only for an uninitialized root folder count."""
     with path.open("rb") as stream:
         size = stream.seek(0, 2)
@@ -122,7 +183,8 @@ def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None):
                                 "directory hard links unsupported")
                     nf += typ == 2
                     nd += typ == 1
-                    if typ == 2 and name in names:
+                    if typ == 2 and (name in names or (ios_cache and
+                            (name == "OS" or name.startswith(("iNode", "dyld_shared_cache_arm64"))))):
                         targets[cnid] = bytes(body)
                 else:
                     require(typ in (3, 4) and not chars and parent not in threads, "bad thread")
@@ -165,6 +227,8 @@ def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None):
                 parts.append(name)
             require(cnid == 2, "bad parent chain")
             selected["/" + "/".join(reversed(parts))] = body
+        if ios_cache:
+            check_ios_cache(selected, read, fork, bs, total)
         paths = ["/sbin/launchd"]
         if diagnostic is None:
             paths.append("/usr/lib/dyld")
@@ -200,5 +264,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("--diagnostic", type=Path, help="check a fixture against this PID 1 Mach-O")
+    parser.add_argument("--ios-cache", action="store_true", help="check the full 20H392 cache set")
     args = parser.parse_args()
-    inspect(args.image, args.diagnostic)
+    inspect(args.image, args.diagnostic, ios_cache=args.ios_cache)
