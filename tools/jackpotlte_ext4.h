@@ -18,7 +18,7 @@ static bool a8_file_active;
 /* Only used before publishing the device. Keep scratch off the kernel stack. */
 static struct {
 	uint32_t start, blocks, inodes, per_group, seed, file_seed;
-	unsigned desc, nodes;
+	unsigned desc, nodes, inode_size;
 	bool checksums;
 	uint8_t buf[4096], tree[A8_EXTENT_DEPTH][4096];
 } a8_fs;
@@ -82,6 +82,10 @@ a8_super(uint64_t first, uint64_t sectors)
 	uint32_t blocks = emmc_le32(sb + 4);
 	uint32_t bpg = emmc_le32(sb + 32);
 	uint32_t ipg = emmc_le32(sb + 40);
+	a8_fs.inode_size = a8_u16(sb + 88);
+	if (a8_fs.inode_size != 256 && a8_fs.inode_size != 512) {
+		return EINVAL;
+	}
 	/* Require FILETYPE and EXTENTS. Allow 64BIT, FLEX_BG, CSUM_SEED,
 	 * large directories and encryption support on the volume only.
 	 * Reject RECOVER, META_BG, inline data, bigalloc and orphan recovery. */
@@ -89,8 +93,8 @@ a8_super(uint64_t first, uint64_t sectors)
 	    (features & 0x42) != 0x42 || (features & ~0x162c2u) ||
 	    (ro & (0x200u | 0x10000u)) || emmc_le32(sb + 232) ||
 	    emmc_le32(sb + 20) || emmc_le32(sb + 24) != 2 ||
-	    emmc_le32(sb + 28) != 2 || a8_u16(sb + 88) != 256 ||
-	    !bpg || bpg > 32768 || !ipg || ipg > 32768 || ipg % 16 ||
+	    emmc_le32(sb + 28) != 2 ||
+	    !bpg || bpg > 32768 || !ipg || ipg > 32768 || ipg % (4096 / a8_fs.inode_size) ||
 	    blocks < A8_FILE_BLOCKS || blocks > a8_fs.blocks ||
 	    ((features & 0x80) && emmc_le32(sb + 336))) {
 		return EINVAL;
@@ -136,20 +140,21 @@ a8_inode(uint32_t ino, uint8_t *inode)
 		}
 	}
 	uint32_t table = emmc_le32(g + 8);
-	if (!table || table >= a8_fs.blocks || index / 16 >= a8_fs.blocks - table ||
+	uint32_t per_inode_block = 4096 / a8_fs.inode_size;
+	if (!table || table >= a8_fs.blocks || index / per_inode_block >= a8_fs.blocks - table ||
 	    (a8_fs.desc == 64 && emmc_le32(g + 40))) {
 		return EINVAL;
 	}
-	err = a8_read_block(table + index / 16, a8_fs.buf);
+	err = a8_read_block(table + index / per_inode_block, a8_fs.buf);
 	if (err) {
 		return err;
 	}
-	memcpy(inode, a8_fs.buf + index % 16 * 256, 256);
+	memcpy(inode, a8_fs.buf + index % per_inode_block * a8_fs.inode_size, a8_fs.inode_size);
 	if (a8_fs.checksums) {
 		uint32_t sum = a8_u16(inode + 124) | (uint32_t)a8_u16(inode + 130) << 16;
 		inode[124] = inode[125] = inode[130] = inode[131] = 0;
 		a8_fs.file_seed = a8_crc32c(a8_crc_number(a8_fs.seed, ino), inode + 100, 4);
-		if (a8_u16(inode + 128) < 4 || a8_crc32c(a8_fs.file_seed, inode, 256) != sum) {
+		if (a8_u16(inode + 128) < 4 || a8_crc32c(a8_fs.file_seed, inode, a8_fs.inode_size) != sum) {
 			return EINVAL;
 		}
 	}
@@ -304,7 +309,7 @@ a8_file_read(uint64_t sector, uint8_t *buf)
 static int
 a8_file_prepare(uint64_t first, uint64_t sectors)
 {
-	uint8_t inode[256];
+	uint8_t inode[512];
 	uint32_t next = 0;
 	a8_nruns = a8_fs.nodes = 0;
 	int err = a8_super(first, sectors);
