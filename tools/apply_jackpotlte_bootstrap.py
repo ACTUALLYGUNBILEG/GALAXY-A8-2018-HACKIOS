@@ -589,6 +589,8 @@ sweet_early_map_final(void)
 	err = __mac_execve(p, &muap, retval);
 	if (a8_init) sweet_early_mark(299, err == 0 ? "iOS PID 1 exec returned success" :
 	    err == ENOENT ? "iOS PID 1 exec ENOENT" : err == ENOEXEC ? "iOS PID 1 exec ENOEXEC" :
+	    err == EACCES ? "iOS PID 1 exec EACCES" : err == EPERM ? "iOS PID 1 exec EPERM" :
+	    err == EBADEXEC ? "iOS PID 1 exec EBADEXEC" : err == EBADARCH ? "iOS PID 1 exec EBADARCH" :
 	    err == ENOMEM ? "iOS PID 1 exec ENOMEM" : "iOS PID 1 exec other error");
 	if (a8_child) sweet_early_mark(285, err == 0 ? "child execve returned success" :
 	    err == ENOENT ? "child execve ENOENT" : err == ENOEXEC ? "child execve ENOEXEC" :
@@ -596,6 +598,32 @@ sweet_early_map_final(void)
 	    err == ENOMEM ? "child execve ENOMEM" : err == EBADEXEC ? "child execve EBADEXEC" :
 	    err == EBADARCH ? "child execve EBADARCH" : "child execve other error");
 """),
+        # v41 mapped dyld but returned EACCES. Observe the three distinct
+        # return sites before the final errno without changing any decisions.
+        ("\terror = exec_activate_image(imgp);\n\t/* thread and task ref returned for vfexec case */",
+         r"""	char a8_root[16] = { 0 };
+	int a8_trace = PE_parse_boot_argn("rd", a8_root, sizeof(a8_root)) &&
+	    ((proc_pid(p) == 1 && !strcmp(a8_root, "a8file")) ||
+	    (proc_pid(p) > 1 && proc_ppid(p) == 1 && !strcmp(a8_root, "a8hfsx")));
+	error = exec_activate_image(imgp);
+	if (a8_trace) sweet_early_mark(310, error == 0 ? "v44 activation returned zero" :
+	    error == EACCES ? "v44 activation EACCES" : error == ENOENT ?
+	    "v44 activation ENOENT" : "v44 activation other error");
+	/* thread and task ref returned for vfexec case */"""),
+        ("\t\texec_resettextvp(p, imgp);\n\t\terror = process_signature(p, imgp);\n",
+         r"""		exec_resettextvp(p, imgp);
+		error = process_signature(p, imgp);
+		if (a8_trace) sweet_early_mark(311, error == 0 ? "process_signature returned zero" :
+		    error == EACCES ? "process_signature EACCES" : "process_signature other error");
+"""),
+        ("\t\terror = proc_transstart(p, 0, 0);\n\t}\n\n\tif (!error) {\n\t\ttask_bank_init(new_task);",
+         r"""		error = proc_transstart(p, 0, 0);
+		if (a8_trace) sweet_early_mark(312, error == 0 ? "proc_transstart returned zero" :
+		    error == EACCES ? "proc_transstart EACCES" : "proc_transstart other error");
+	}
+
+	if (!error) {
+		task_bank_init(new_task);"""),
         ("\treturn execve(p, &init_exec_args, retval);\n",
          "\tsweet_early_mark(239, \"calling init execve\");\n"
          "\terror = execve(p, &init_exec_args, retval);\n"
