@@ -13,6 +13,8 @@ import hashlib
 import struct
 from pathlib import Path
 
+from check_jackpotlte_target import build_version
+
 
 # Unmodified arm64 executables from the local iPhone10,6 20H392 OS image.
 IOS16_FILES = {
@@ -248,6 +250,16 @@ def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None, ios_c
             require(mode & 0o111, f"missing execute bits for {name}")
             data = fork(body[88:168], 64 << 20)
             require(data[:8] == b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01", f"unexpected Mach-O in {name}")
+            if ios_cache and diagnostic is None:
+                # Check the actual bytes read from the full HFSX volume. The
+                # v41 fixture used the same launchd under a different name.
+                source = "/sbin/a8launchd" if name == "/sbin/launchd" else name
+                if source in IOS16_FILES:
+                    require((len(data), hashlib.sha256(data).hexdigest()) == IOS16_FILES[source],
+                            f"wrong 20H392 file at {name}")
+                platform, minimum, sdk = build_version(data, 7 if name == "/usr/lib/dyld" else 2)
+                require(platform == 2 and minimum >> 16 == 16, f"wrong iOS target at {name}")
+                print(f"{name} iOS minimum {minimum:#x}, SDK {sdk:#x}")
             if diagnostic is not None:
                 require((uid, gid, mode) == (0, 0, 0o100755), "bad diagnostic permissions")
                 if name == "/sbin/launchd":

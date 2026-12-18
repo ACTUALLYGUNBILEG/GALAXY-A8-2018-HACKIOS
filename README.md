@@ -4,11 +4,13 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
-**December 17, 2026** — [v40 booted the A8 from an eMMC-backed HFSX root](docs/bringup-plan.md#v40-device-result). The static diagnostic PID 1 opened the console, passed the filename case test and resumed its heartbeat. The v40 screen suppressed every label above 271, leaving the separate 4 KiB file comparison unresolved. Recovery readback matches the exact v40 image and a full 32 MiB BOOT backup is verified off-device. See [CLAUDE.md](CLAUDE.md) for the handoff.
+**December 18, 2026. The A8 mounted the full iOS 16 root.** The [v44 phone test](docs/bringup-plan.md#v44-full-root-exec-trace) read the 16 GiB HFSX image from eMMC, mounted devfs and mapped dyld for Apple's launchd. XNU panicked during PID 1 exec with `EXEC_EXIT_REASON_WRONG_PLATFORM`. There is no confirmed launchd syscall, service startup or SpringBoard yet.
 
-**Next device test** — [v41](docs/bringup-plan.md#v41-ios-loader-trial) shows the missing labels and tries the iOS 16 launchd and dyld in a child process. Keep working recovery and the BOOT backup. This private test replaces BOOT and requires no wipe. The small test root omits the shared cache.
+[The v45 build](docs/bringup-plan.md#v45-iphoneos-build) targets iPhoneOS. The previous kernel was built for macOS 15.5. The [handoff](CLAUDE.md) records the checks and the next device milestones.
 
-**Full root in host tests** — [v42](docs/bringup-plan.md#v42-file-backed-ios-root) reads a 16 GiB HFSX image inside ext4 using the A8’s measured 512-byte inode layout. [Build #71](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49787560385) passed. The phone has no staged image. **Do not install v42 in this state.** The full root, iOS launchd, services and SpringBoard still need device verification.
+**Keep v44 off the test queue.** TWRP readback matched the v44 BOOT and staged file after the panic. Keep the verified [v41 diagnostic backup](docs/bringup-plan.md#v41-device-result) and preserve `/data/a8ios16.img`. The RAM overlay is temporary. No wipe or raw USERDATA installation is needed.
+
+## Earlier hardware tests
 
 Probe v2 ran on the Galaxy A8 and its live FDT reader reported three RAM banks: `0x80000000+0x3DA00000`, `0xC0000000+0x40000000`, and `0x880000000+0x80000000`. Probe v3 boot-looped; its struct copy pulled in a large Zig compiler runtime, growing the image from 15 KB to 146 KB. Probe v3.1 removes that copy and completed a live FDT parse on the phone, reporting 11 reserved ranges below 4 GiB. The high bank is still only a candidate XNU memory window until its addressability and ownership are checked.
 
@@ -28,7 +30,7 @@ The intended end goal is an experimental iOS 16.7.16 port using an iPhone X user
 
 Start with a tiny S-Boot handoff probe, then bring up XNU. The supplied `herolte` branch is a Galaxy S7 (SM-G930F / Exynos 8890) port built on the A5XELTE project; its stage-0 probe and Samsung image workflow are useful process references. The A8 is an Exynos 7885 device with a mixed Cortex-A53/Cortex-A73 CPU topology and eMMC storage, so donor memory maps, CPU startup, display drivers, and partition layouts must be re-derived.
 
-The target is a working iOS 16.7.16 boot by December 31, 2026. A separate [16 GiB HFSX test copy](docs/bringup-plan.md#full-root-checks-on-2026-12-15) of the iPhone X 20H392 userland passed two offline checkers and read-only guest inspection. The file-backed storage test matched 41,660 distinct pages at both 512 and 4096 byte block sizes, including shared-cache headers. The experimental kernel uses one Cortex-A53 and a provisional 512 MiB RAM window. Full-root storage, iOS process startup and graphics still need hardware validation.
+The target is a working iOS 16.7.16 boot by December 31, 2026. A separate [16 GiB HFSX test copy](docs/bringup-plan.md#full-root-checks-on-2026-12-15) of the iPhone X 20H392 userland passed two offline checkers and read-only guest inspection. The file-backed storage test matched 41,660 distinct pages at both 512 and 4096 byte block sizes, including shared-cache headers. The experimental kernel uses one Cortex-A53 and a provisional 512 MiB RAM window. Full-root reads have reached PID 1 exec on hardware. Writable runtime paths, iOS process startup and graphics remain unverified.
 
 ## Project notes
 
@@ -44,7 +46,7 @@ The target is a working iOS 16.7.16 boot by December 31, 2026. A separate [16 Gi
 - [APFS LZBITMAP restorer](tools/restore_decmpfs_lzbitmap.py): reconstructs decmpfs type-14 files from their APFS header and resource fork, including raw `0xFF` blocks; it loads a separately built `libzbitmap` decoder from the MIT-licensed `ipsw-unpack-toolkit`.
 - v25 HFS-root diagnostic TWRP ZIP (`outputs/jackpotlte-xnu-v25-hfs-root-twrp.zip`): SHA-256 `c35e51a9bb5da5df8722c0d0058229656fa4a4bcbe79e5fb92863119f626beed`. Its BOOT image is 25,616,400 bytes, SHA-256 `2f43e1ae4b41767364fb86642fd3d4480966df2c5bebbac854dec8d84b6868df`; the embedded RAMDisk is at physical `0x882070000`, size `0x800000`. Not yet device-tested; the empty HFS+ root has no `/sbin/launchd`.
 - v25 readback-fixed TWRP ZIP (`outputs/jackpotlte-xnu-v25-hfs-root-twrp-readback-fix.zip`): SHA-256 `243db28ac96f91d1c448d2599edfa4ec3265c0d187c3bf81f139377f15a85faa`. It contains the same v25 BOOT bytes and computes the readback length from the image size.
-- v26 HFS-root diagnostic TWRP ZIP (`outputs/jackpotlte-xnu-v26-hfs-init-twrp.zip`): SHA-256 `9efcf88e21e5e34fb6cf709e170db7934a3a1bf9301791b61c39fed1b8ad2e60`. Its 25,616,400-byte BOOT image has SHA-256 `ae527dea5d2271dd978ababcb235081f0aa32245644c166fdfdd575061b9a69b`; it embeds the 8 MiB run-36 HFS+ root image and diagnostic `/sbin/launchd` as PID 1, and uses the size-derived TWRP readback check. The read-only on-device hash matches; the latest photos confirm root mount and BSD init, then show an AMFI null-interface data abort at stage 107 while the diagnostic PID 1 is being loaded.
+- v26 HFS-root diagnostic TWRP ZIP (`outputs/jackpotlte-xnu-v26-hfs-init-twrp.zip`): SHA-256 `9efcf88e21e5e34fb6cf709e170db7934a3a1bf9301791b61c39fed1b8ad2e60`. Its 25,616,400-byte BOOT image has SHA-256 `ae527dea5d2271dd978ababcb235081f0aa32245644c166fdfdd575061b9a69b`; it embeds the 8 MiB run-36 HFS+ root image and diagnostic `/sbin/launchd` as PID 1, and uses the size-derived TWRP readback check. The v26 readback matched. Photos from that trial confirm root mount and BSD init, then show an AMFI null-interface data abort at stage 107 while the diagnostic PID 1 is being loaded.
 - v27 AMFI diagnostic TWRP ZIP (`outputs/jackpotlte-xnu-v27-amfi-diagnostic-twrp.zip`): SHA-256 `b508eaa269f00da60247c15201d3dd22fb65dbf082f49f33f0071ce168518a6a`. Its 25,616,400-byte BOOT image has SHA-256 `e7ac36ec4696d7fda6cb518b83bd332cf99bf4ddf4f03b38a3f4770d639286bb`; it embeds the run-37 XNU kernel (SHA-256 `a9fdee0b67933dbf623d0db0b740d47120f81350567dabe33a623a6ce69380f9`) and 8 MiB HFS+ diagnostic root image (SHA-256 `74282b10ca6b03ec70414e4d7bef3461859858f1c2465ae61167b7a658768409`). The kernel contains the A5XELTE AMFI registration marker. GitHub Actions run [47531238820](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/47531238820) built it successfully. The package passed archive/image checks and remains below the 32 MiB BOOT limit. It has not been installed or device-tested; it contains a diagnostic PID 1, not an iOS 16 userland.
 - v34 devfs diagnostic TWRP ZIP (`outputs/jackpotlte-xnu-v34-devfs-twrp.zip`): SHA-256 `b46046ba187f3aa1aa3d8faaca46f256c47ee3e7b1cc53e8e815a95616f2d38e`. Its 25,634,832-byte BOOT image has SHA-256 `cfd6338365721689440fd23823feab679e9dc17e9f0cdc79b6048a5836f502c6`. The stage 243–251 photo IMG_0939 matches its diagnostic PID 1 markers, but no readback hash was captured.
 - v35 read-only USERDATA GPT TWRP ZIP (`outputs/jackpotlte-xnu-v35-userdata-gpt-twrp.zip`): SHA-256 `1b8862f459b3635cc6fccd149ebea6ddf3571710e992d7dab5a6473a00df3cad`. It contains a 25,634,832-byte BOOT image (SHA-256 `ac334e50ee50a6796eca0a1da06b2a2332f4d16eb31f624a96ce81db72dc8eed`) with command line `debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=2 emmcpart=USERDATA`. The probe reads GPT sectors with eMMC CMD17 and leaves the diagnostic HFS+ RAM disk as root; the TWRP installer writes and verifies BOOT only. Package checks passed. It is local and has not been installed or device-tested.
@@ -53,7 +55,9 @@ The target is a working iOS 16.7.16 boot by December 31, 2026. A separate [16 Gi
 - v38 from [run #66](docs/bringup-plan.md#v38-pid-1-console-fix) corrects that crash. The phone passed the first 4 KiB BOOT test.
 - [v39 from run #67](docs/bringup-plan.md#v39-hfsx-lookup-test) passed the HFSX case check and repeated the BOOT read on the phone.
 - [v40 from run #68](docs/bringup-plan.md#v40-device-result) booted the static diagnostic from the read-only BOOT slice.
-- [v41](docs/bringup-plan.md#v41-ios-loader-trial) tests the dynamic loader under that diagnostic. The local package includes two privately supplied Apple executables. GitHub contains the test code only.
+- [v41](docs/bringup-plan.md#v41-device-result) passed both HFSX tests. The child mapped dyld, returned EACCES and was reaped. The diagnostic parent stayed alive.
+- [v42](docs/bringup-plan.md#v42-file-backed-ios-root) introduced the 16 GiB file reader. [v43](docs/bringup-plan.md#v43-volatile-ios-root) added 16 MiB of temporary RAM writes.
+- [v44](docs/bringup-plan.md#v44-full-root-exec-trace) mounted the file on the A8. The full root and all phone images stay local.
 - Generated A8 entry ADT (`outputs/jackpotlte-entry.adt`): initial kernel-only device tree; it is not a bootable XNU image.
 - Linked XNU kernel (`outputs/jackpotlte-xnu-8796.141.3-development-arm64.mach`): stripped arm64 Mach-O kernel; not a Samsung BOOT image and not boot-tested on the A8.
 - Unstripped XNU kernel (`outputs/jackpotlte-xnu-8796.141.3-development-arm64-unstripped.mach`): debug copy of the same kernel, with symbols.
@@ -95,6 +99,7 @@ The target is a working iOS 16.7.16 boot by December 31, 2026. A separate [16 Gi
 ## References
 
 - [ios-galaxy-s8](https://github.com/Floppikrob/ios-galaxy-s8)
+- [HakiOS XNU](https://github.com/oosexgang/hakios-xnu-kernel) (Qualcomm and QEMU reference, different XNU version)
 - [ios-a5xelte, `herolte` branch](https://github.com/wardevsa/ios-a5xelte/tree/herolte) (Galaxy S7 port based on the A5XELTE work)
 - [ios-v60](https://github.com/ch1tmdgus/ios-v60) (recent iOS 16/XNU bring-up on LG V60)
 - [pixelios-kernel](https://github.com/PixOS-Project/pixelios-kernel) (XNU shim and staged Tensor bring-up)

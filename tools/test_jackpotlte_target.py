@@ -1,0 +1,56 @@
+"""Platform regression cases. Uses synthetic Mach-O headers only."""
+import io
+import struct
+import unittest
+
+from check_jackpotlte_target import build_version, check
+
+
+FLAGS = ("clang -c -DXNU_TARGET_OS_IOS -DXNU_PLATFORM_iPhoneOS "
+         "-miphoneos-version-min=16.0 -DARM64_BOARD_CONFIG_A5XELTE "
+         "/xnu/bsd/kern/kern_exec.c\n")
+
+
+def kernel(platform=2, minimum=16 << 16, *, count=1, marker=True, kind=2):
+    version = struct.pack("<6I", 0x32, 24, platform, minimum, 0x120500, 0)
+    header = struct.pack("<8I", 0xfeedfacf, 0x100000c, 0, kind,
+                         count, count * len(version), 0, 0)
+    return header + version * count + (b"v45 iPhoneOS exec target\0" if marker else b"")
+
+
+class Target(unittest.TestCase):
+    def test_matching_build(self):
+        check(kernel(), io.StringIO(FLAGS))
+        dyld = kernel(minimum=0x100700, kind=7, marker=False)
+        self.assertEqual(build_version(dyld, 7), (2, 0x100700, 0x120500))
+        with self.assertRaises(ValueError):
+            build_version(dyld)
+
+    def test_wrong_build(self):
+        for data in (kernel(1, 0xf0500), kernel(7), kernel(minimum=0x110000),
+                     kernel(count=0), kernel(count=2), kernel(marker=False)):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                check(data, [FLAGS])
+
+    def test_malformed(self):
+        for end in (0, 31, 32, 40, 55):
+            with self.subTest(end=end), self.assertRaises(ValueError):
+                build_version(kernel()[:end])
+        for offset, value in ((4, 7), (8, 2), (20, 32), (32, 0x25),
+                              (36, 0), (36, 23), (36, 32), (52, 1)):
+            data = bytearray(kernel())
+            struct.pack_into("<I", data, offset, value)
+            with self.subTest(offset=offset, value=value), self.assertRaises(ValueError):
+                build_version(data)
+
+    def test_wrong_log(self):
+        for lines in ([], [FLAGS.replace("kern_exec.c", "other.c")],
+                      [FLAGS.replace("TARGET_OS_IOS", "TARGET_OS_OSX")],
+                      [FLAGS, "-DXNU_PLATFORM_MacOSX " + FLAGS],
+                      [FLAGS.replace("16.0", "18.5")]):
+            with self.subTest(lines=lines), self.assertRaises(ValueError):
+                check(kernel(), lines)
+
+
+if __name__ == "__main__":
+    unittest.main()

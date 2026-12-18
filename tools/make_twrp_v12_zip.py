@@ -14,6 +14,30 @@ DEFAULT_OUTPUT = ROOT / "outputs" / "jackpotlte-xnu-v12-fbfix-twrp.zip"
 INSTALLER = ROOT / "tools" / "twrp_installer_v12" / "update-binary"
 sys.path.insert(0, str(ROOT))
 from tools.a530n_boot import arm64_header, parse_boot, parse_dtbh
+from tools.check_jackpotlte_recovery import DIGEST, SIZE
+
+
+def file_root(data):
+    payload = parse_boot(data)["ramdisk"]
+    args = payload[72:680].split(b"\0", 1)[0].split()
+    return b"rd=a8file" in args
+
+
+def render_installer(data, name):
+    if not name or not all(c.isalnum() or c in " .+-_" for c in name):
+        raise SystemExit("invalid candidate label")
+    script = INSTALLER.read_text(encoding="utf-8")
+    if file_root(data):
+        guard = (INSTALLER.with_name("file-root-check.sh").read_text(encoding="utf-8")
+                 .replace("__ROOT_DIGEST__", DIGEST).replace("__ROOT_BYTES__", str(SIZE))
+                 .replace("__ROOT_SECTORS__", str(SIZE // 512)))
+        anchor = 'ui_print "Writing only BOOT: $TARGET"'
+        if script.count(anchor) != 1 or "__ROOT_" in guard or DIGEST not in guard:
+            raise SystemExit("invalid file-root preflight")
+        script = script.replace(anchor, guard + "\n" + anchor)
+    return (script.replace("__IMAGE_SHA256__", hashlib.sha256(data).hexdigest())
+            .replace("__IMAGE_SIZE__", str(len(data)))
+            .replace("__CANDIDATE_NAME__", name))
 
 
 def validate_image(data: bytes, path: Path) -> None:
@@ -43,14 +67,15 @@ def main() -> None:
 
     boot_data = args.boot.read_bytes()
     validate_image(boot_data, args.boot)
-    installer = INSTALLER.read_text(encoding="utf-8")
-    installer = installer.replace("__IMAGE_SHA256__", hashlib.sha256(boot_data).hexdigest())
-    installer = installer.replace("__IMAGE_SIZE__", str(len(boot_data)))
-    installer = installer.replace("__CANDIDATE_NAME__", args.name)
+    installer = render_installer(boot_data, args.name)
     if "__IMAGE_" in installer or "__CANDIDATE_NAME__" in installer:
         raise SystemExit("installer template has an unresolved value")
 
-    if b"/sbin/a8launchd\0" in boot_data:
+    if file_root(boot_data):
+        note = ("Requires the verified 16 GiB 20H392 regular file at /data/a8ios16.img.\n"
+                "Check the ext4 map first. The image is separate and must remain intact.\n"
+                "Use a clean TWRP reboot. RAM writes are lost at reset. No fallback root.\n")
+    elif b"/sbin/a8launchd\0" in boot_data:
         note = ("Private local test with iOS 16.7.16 (20H392) launchd and dyld.\n"
                 "Keep this ZIP private. No shared cache or full iOS installation.\n")
     else:

@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Check the linked ARM64 kernel platform and the actual XNU exec compile line."""
+"""Check ARM64 build versions and the actual A8 XNU exec compile line."""
 import argparse
 from pathlib import Path
 import struct
 
 
-def kernel_target(data):
+def build_version(data, filetype=2):
+    """Read LC_BUILD_VERSION from a thin arm64 executable or dynamic linker."""
     if len(data) < 32:
         raise ValueError("truncated Mach header")
     magic, cpu, subtype, kind, count, size = struct.unpack_from("<6I", data)
-    if (magic, cpu, subtype, kind) != (0xfeedfacf, 0x100000c, 0, 2):
-        raise ValueError("expected thin arm64 MH_EXECUTE")
+    if (magic, cpu, subtype, kind) != (0xfeedfacf, 0x100000c, 0, filetype):
+        raise ValueError(f"expected thin arm64 Mach-O type {filetype}")
     offset, end = 32, 32 + size
     if end > len(data) or count > size // 8:
         raise ValueError("bad Mach-O command area")
@@ -37,7 +38,7 @@ def kernel_target(data):
 
 
 def check(data, lines):
-    platform, minimum, sdk = kernel_target(data)
+    platform, minimum, sdk = build_version(data)
     if (platform, minimum) != (2, 16 << 16):
         raise ValueError(f"expected iOS 16.0, got platform {platform}, min {minimum:#x}")
     if b"v45 iPhoneOS exec target\0" not in data:

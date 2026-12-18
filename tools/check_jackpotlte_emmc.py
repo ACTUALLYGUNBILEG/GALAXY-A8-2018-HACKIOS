@@ -502,14 +502,8 @@ int main(int argc, char **argv) {
 """
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--boot", type=Path, help="packed Android BOOT regular file")
-    parser.add_argument("--root", type=Path, help="16 GiB HFSX regular file on a POSIX host")
-    parser.add_argument("--outer", type=Path, help="host ext4 image containing /a8ios16.img")
-    args = parser.parse_args()
-    if args.outer and (not args.root or not args.outer.is_file() or args.outer.stat().st_size % 512):
-        parser.error("--outer needs a regular sector-aligned image and --root")
+def driver_source():
+    """Build a host translation unit using the same storage code as XNU."""
     src = Path(__file__).with_name("jackpotlte_emmc.c").read_text(encoding="utf-8")
     src = src.replace('#include "jackpotlte_ext4.h"',
                       Path(__file__).with_name("jackpotlte_ext4.h").read_text(encoding="utf-8"))
@@ -522,11 +516,22 @@ def main():
                 src.index("static int\njackpotlte_emmc_bioctl")]
     commands = sorted(set(re.findall(r"case (DKIOC[A-Z]+):", ioctl)))
     ioctl = "enum {" + ",".join(commands) + "};\n" + ioctl
+    return STUBS + report + gpt + open_device + strategy + ioctl
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--boot", type=Path, help="packed Android BOOT regular file")
+    parser.add_argument("--root", type=Path, help="16 GiB HFSX regular file on a POSIX host")
+    parser.add_argument("--outer", type=Path, help="host ext4 image containing /a8ios16.img")
+    args = parser.parse_args()
+    if args.outer and (not args.root or not args.outer.is_file() or args.outer.stat().st_size % 512):
+        parser.error("--outer needs a regular sector-aligned image and --root")
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
         harness = base / "check.c"
         exe = base / "check.exe"
-        harness.write_text(STUBS + report + gpt + open_device + strategy + ioctl + MAIN, encoding="utf-8")
+        harness.write_text(driver_source() + MAIN, encoding="utf-8")
         cc = shlex.split(os.environ.get("CC", "cc"))
         subprocess.run([*cc, "-std=c11", "-UNDEBUG", str(harness), "-o", str(exe)], check=True)
         for case, detail in {

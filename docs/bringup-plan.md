@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v40 device result](#v40-device-result), [v41 loader trial](#v41-ios-loader-trial) and [v42 host tests](#v42-file-backed-ios-root). Earlier sections record historical trials.
+Start with the [v45 build](#v45-iphoneos-build), [v44 test](#v44-full-root-exec-trace) and [v41 phone evidence](#v41-device-result). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -60,7 +60,7 @@ The Korean `jackpotlte_kor_07` Samsung kernel device tree describes eight CPUs: 
 - Candidate v12 (`outputs/jackpotlte-xnu-8796.141.3-entry-candidate-v12-pthread-provider.img`, 17,192,976 bytes, SHA-256 `2cd53d95863631da2a8fa474af316fe6e5357dbd8ccafbc850c76390be5b96b7`) was written to BOOT by TWRP and verified by readback. The user reports that boot reached `HANDOFF TO XNU` and stopped without visible XNU stage text.
 - Candidate v12-fbfix (`outputs/jackpotlte-xnu-8796.141.3-entry-candidate-v12-fbfix.img`, 17,192,976 bytes, SHA-256 `e8915590c5e03a906675eace2fa71b512c6a8c5d7cd27000fca243d02ddbc8fd`) was installed through a TWRP ZIP with a matching BOOT readback hash. The user reports the screen goes black with one bright pixel after the Samsung splash. Binary inspection found the kernel lacked the A8 early-stage strings and final framebuffer mapping code: GitHub Actions had built without running `tools/apply_jackpotlte_bootstrap.py`. The CI workflow now applies that patch before the next kernel build. The v12-fbfix image should not be described as containing those source changes.
 
-The candidates preserve the v4 loader and its validated A530N DTBH, remove the Samsung OEM signature, and assume a live FDT `linux,initrd-start/end` range plus the provisional `0x880000000+0x20000000` XNU RAM window. Do not treat them as known-good install or recovery images. V26 is the latest BOOT-readback-confirmed candidate with recorded hash evidence, but it is not the latest observed milestone. The latest user photo shows stages 243–251: BSD init returned to AST, diagnostic PID 1 opened `/dev/console`, wrote to it, entered a sleep call and successfully wrote a heartbeat. Stage 249 is absent. The stage labels match v34, which the user reports installing, but its BOOT readback hash was not captured; the exact image is unverified. This is diagnostic PID 1, not iOS 16 userland. Keep device trials BOOT-only, and retain the verified TWRP backup on removable storage.
+The candidates preserve the v4 loader and its validated A530N DTBH, remove the Samsung OEM signature, and assume a live FDT `linux,initrd-start/end` range plus the provisional `0x880000000+0x20000000` XNU RAM window. Do not treat them as known-good install or recovery images. At the time of v34, v26 was the last image confirmed by readback. The v34 photo shows stages 243–251. BSD init returned to AST, diagnostic PID 1 opened `/dev/console`, wrote to it, entered a sleep call and successfully wrote a heartbeat. Stage 249 is absent. The stage labels match v34, which the user reports installing, but its BOOT readback hash was not captured; the exact image is unverified. This is diagnostic PID 1, not iOS 16 userland. Keep device trials BOOT-only, and retain the verified TWRP backup on removable storage.
 - Bring up exception vectors, memory regions, early allocator, serial/framebuffer diagnostics, GIC interrupt delivery, and the physical/architected timer.
 - Boot only the primary core first. Test the provisional high-RAM window before allocator use; do not assume the lower banks or all 2 GiB of RAM2 are free.
 - Keep logging persistent so panics can be collected after returning to recovery.
@@ -100,6 +100,7 @@ The intended system is the experimental **iOS 16.7.16 (20H392) iPhone X userland
 | [`ios-a5xelte` `herolte` branch](https://github.com/wardevsa/ios-a5xelte/tree/herolte) | Primary process reference: Samsung S-Boot loader in BOOT, XNU 8796 setup, diagnostics, and the underlying A5XELTE Exynos/eMMC bring-up | `herolte` is Exynos 8890 and uses UFS; the embedded A5XELTE path is Exynos 7580. Neither is Exynos 7885 |
 | [`ios-galaxy-s8`](https://github.com/Floppikrob/ios-galaxy-s8) | Samsung S-Boot → loader → XNU handoff, iPhone X iOS 16.7.16 userland, recovery-based logging, 4 KiB XNU setup | Exynos 8895 SoC, CPU/PMU startup, memory/carve-outs, UFS, touch and panel are different |
 | [`ios-v60`](https://github.com/ch1tmdgus/ios-v60) | Recent example of carrying an iOS 16/XNU port to another board and validating GUI/touch on hardware | Snapdragon 865; little A8 hardware code transfers |
+| [`hakios-xnu-kernel`](https://github.com/oosexgang/hakios-xnu-kernel) | Compare its documented separation of host tests, software rendering and device evidence | Its README reports Snapdragon 780G and XNU 12377.121.6. The A8 uses Exynos 7885, eMMC and XNU 8796.141.3. |
 | [`pixelios-kernel`](https://github.com/PixOS-Project/pixelios-kernel) | Clear shared-kernel / SoC / device-tree structure, memory captures, and staged hardware gates | Tensor G1 with fastboot, UFS, and Pixel boot flow; not an A8 donor |
 | [`hackiosx.dev`](https://hackiosx.dev/) | Porting sequence, source map, and examples of real iOS userland running on Android hardware | HackiOS's UEFI path targets a Snapdragon 778G device; use its Samsung-specific guidance only where applicable |
 
@@ -898,6 +899,28 @@ exception path. After 286, use the cache and child outcome to decide
 what to test next. Preserve USERDATA. A larger storage trial requires
 independent geometry checks and separate authorization.
 
+#### v41 device result
+
+On December 17, IMG_1191 and IMG_1192 showed the same v41 trace. Read
+the wrapped screen from 208 through 237, then continue at 238 at the top.
+The two views do not establish two separate boots.
+
+- 272–275, 277–278, 189 and 254 show BOOT selection, a successful first
+  read, root mount and devfs. The v41 diagnostic PID 1 reached the console.
+- 271 and 280 both passed. The parent forked (281). The child entered
+  exec (282) and the kernel mapped dyld (283–284).
+- 285 read `child execve EACCES`. At 270 the parent resumed its
+  heartbeat. At 290 it reported `child signaled and reaped`. The signal
+  number is unknown. There is no 286 or evidence that dyld issued a
+  syscall. Neither a missing cache nor a specific policy failure is
+  established by these messages.
+- TWRP readback of the first 26,048,528 bytes matched the v41 BOOT
+  digest below. The separate off-device backup
+  `outputs/jackpotlte-v41-confirmed-boot-32MiB-readback.img` matched the
+  phone's full 33,554,432-byte BOOT SHA-256
+  `31e281aab2d96e84f65a19caf8c1f90c782d1afb09dec9f7a55704a2e39b45ca`.
+  This backup restores a diagnostic environment.
+
 #### v41 package and verification
 
 [Run #69](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49540062069)
@@ -905,7 +928,7 @@ built commit `a04428ecec0c1321154bc842e22507d2df2f9417`. The downloaded
 archive matched GitHub's SHA-256 `3cc01819aa6732cad9c3e54b89fcd906dbdff2e42561d793362c2e694d396d5a`.
 The kernel matched `SHA256SUMS`. The local init matched the eMMC CI
 binary byte for byte. The ordinary CI disk uses a different init.
-The full iOS volume remains separate. **No v41 phone result yet.**
+The full iOS volume remains separate. See the [device result](#v41-device-result).
 
 The local TWRP ZIP replaces BOOT on the **SM-A530N**. Keep a known-good
 off-device BOOT backup and working recovery. The installer checks the
@@ -983,9 +1006,8 @@ python3 tools/check_jackpotlte_installer.py "$out-twrp.zip" --name "$label"
 
 ### v42 file-backed iOS root
 
-**December 17, 2026. Host-tested only. Do not install this BOOT image
-while the external file is missing.** The next independent phone test
-is [v41](#v41-ios-loader-trial). The working phone baseline is v40.
+**December 17, 2026. Host-tested only.** The v42 snapshot below predates
+the [verified file transfer and v44 trial](#v44-full-root-exec-trace).
 
 #### Measured recovery layout
 
@@ -1040,12 +1062,10 @@ file contents. It does not check all allocation bitmaps or prove every
 extent is disjoint from filesystem metadata. Use only a trusted clean
 filesystem and independently verify the exact file SHA-256.
 
-The proposed staged file is the [non-journaled test copy](#full-root-checks-on-2026-12-15).
-Adding it needs separate approval and would leave about 6.79 GiB before
-metadata overhead. Preserve existing files. **Do not flash the HFSX file
-over p25, format /data or clear journal flags.** A future test requires
-checking the file after transfer and cleanly unmounting /data before
-boot. A first full mount still leaves the single-core, 512 MiB memory
+The [non-journaled test copy](#full-root-checks-on-2026-12-15) was later
+staged as one regular file. **Never flash the raw HFSX file over p25,
+format /data or clear journal flags.** A boot requires a verified image
+and a clean unmount. A first full mount still leaves the single-core, 512 MiB memory
 window, writable runtime paths, launch policy, graphics and input to test.
 
 #### Build and host evidence
@@ -1115,9 +1135,8 @@ diagnostic parent heartbeat. Record the full wrapped screen in time order.
 Use a fresh output basename. Set `root` to the unmodified local test
 copy and `outer` to a disposable, clean ext4 **regular file** with a fully
 allocated copy at its root. The temporary volume is not shipped. The
-ARM64 tests need Unicorn and the donor ADT parser. The CI #71 test
-requires the exact kernel digest because its instruction positions are
-specific to that build.
+ARM64 tests need Unicorn and the donor ADT parser. The linked tests require the exact CI #71, #72 or #73 kernel digest
+because instruction positions are specific to the build.
 
 ```sh
 set -eu
@@ -1140,6 +1159,220 @@ python3 tools/check_jackpotlte_emmc.py --root "$root" --outer "$outer" \
   --boot outputs/jackpotlte-xnu-v41-emmc-root.img
 python3 tools/check_jackpotlte_root.py "$kernel" "$out.img" --outer "$outer" --root "$root" --full-hash
 ```
+
+### v43 volatile iOS root
+
+**December 17, 2026. Host tests only.** The [A5 reference](https://github.com/Floppikrob/ios-galaxy-s8/blob/04b41729e89f702261e5599dbe3677e8ee5f5ee3/A5XELTE_PROGRESS.md#L73-L75)
+reported a launchd boot task failure when HFS refused a read-write
+remount. The A8 has no matching panic yet. Treat that report as a
+reason to test writable runtime paths independently. Keep v42 as a
+read-only control. The [v42 prerequisites](#measured-recovery-layout)
+apply to both versions. See [v44](#v44-full-root-exec-trace) for the later
+staging and recovery checks.
+
+#### What changes in v43
+
+The [A8 block driver](../tools/jackpotlte_emmc.c) supports an opt-in
+RAM overlay with `rd=a8file a8ram=1`. It still issues only reads to
+the physical eMMC. Boot requires the same checked ext4 file, headers
+and block map. The XNU root starts read-only. HFS can request a
+read-write upgrade through the ordinary mount path. The driver
+reports writable media through `DKIOCISWRITABLE`, which [Apple HFS
+checks during mount](https://github.com/apple-oss-distributions/hfs/blob/31d5ec238dfab485e78a9a30b8b92d13e8914f03/core/hfs_vfsops.c#L1307-L1312).
+The file-backed device has no raw character node.
+
+The driver reserves 17,039,364 bytes before registration, including the
+index and 32,768 sectors of 512 bytes. An unavailable allocation fails
+selection. Each unique modified sector takes one slot. The strategy
+mutex serializes lookup and updates. A request can write at most 64 KiB.
+It checks bounds, checks space for all new sectors, and reads any short
+tail before updating RAM. A failed request leaves its earlier sectors
+unchanged. Overwrites of existing slots still work at capacity. A full
+overlay returns `ENOSPC`. There is no eviction or writeback to the
+underlying file. Sync completes in RAM. **All changes disappear at
+restart**, including new files, settings and logs. The free-space value
+reported by HFS is unrelated to available RAM slots. Running out of
+slots can stop boot. The limit is an experimental choice within the
+current 512 MiB XNU memory window.
+
+| Marker | Interpretation |
+| --- | --- |
+| 291–295 | The shared v42 reader checks the image. The first line still says v42. |
+| 305 | RAM allocation succeeded or failed. Capture the text. |
+| 296 | Require `v43 volatile iOS root selected` for this test. The v42 message means read-only mode. |
+| 306 | The first successful root write reached RAM. It does not identify the caller. |
+| 307 | A RAM write failed. Record whether full, invalid range or another error. |
+| 308–309 | XNU entered a root read-write update at VFS_MOUNT and reported its return status. A failure before VFS_MOUNT can omit both markers. |
+
+The existing [loader markers](#what-a-future-v42-phone-test-needs-to-show)
+still apply. Capture screen order, including any wrap. A completed
+remount is separate from launchd jobs, display output and touch.
+
+#### HFSX and RAM tests
+
+- A disposable ext4 volume used the measured block count and inode
+  geometry. Its mode 0400 image occupied 133 extents and passed all
+  five read-only e2fsck phases on the outer filesystem.
+- The [host C harness](../tools/check_jackpotlte_emmc.py) passed under
+  AddressSanitizer and UndefinedBehaviorSanitizer. It checked 41,660
+  pages twice at 512 and 4096 bytes per logical block. RAM tests cover
+  collisions, partial writes, short-tail I/O failure, multi-sector
+  out-of-space rollback, overwrite at capacity, bounds and reset.
+- The [guest test](../tools/check_jackpotlte_ram_mount.py) ran the same
+  strategy and extent reader against an ext4 regular file opened read-only.
+  An isolated Linux guest mounted the HFSX volume read-only, remounted
+  read-write, wrote a file under `/private/var/tmp`, synced, unmounted
+  and read it back on a new mount. The overlay held 65 sectors. A fresh
+  process mounted the same source with zero dirty sectors and no test
+  file. The launchd and dyld SHA-256 values matched in both runs.
+  This used the Linux HFS+ driver, a synthetic GPT and simulated eMMC.
+  It did not run XNU, the Apple executables or phone hardware.
+
+[Run #72](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49847822625)
+at `5c2d99f` produced the v43 kernel with SHA-256
+`585689e2859bb470c39f82891fc1c57dbec2511a348f9f35315e84e8725432fc`.
+The local host-only BOOT SHA-256 was
+`ade5d37a6d1099e5c8d8050f59d3619a83e48435e594c4c2997d5a5074bb3a27`.
+
+### v44 full root exec trace
+
+**December 18, 2026. Device result.** The SM-A530N mounted the 16 GiB
+HFSX image and mapped the dynamic linker for Apple's launchd. XNU then
+panicked during PID 1 exec. No successful exec return, first userspace
+syscall, cache mapping, services or SpringBoard have been observed.
+
+#### Reading the photos
+
+IMG_1243 and IMG_1242 show consecutive portions of a wrapped console.
+Read the labels in execution order. The v42 and v43 strings identify
+reused code in the v44 kernel. The photos establish one trace.
+
+| Stage or message | Observation |
+| --- | --- |
+| 291–295 | ext4, the file inode, the 16 GiB extent map and both 20H392 HFSX headers passed. |
+| 305 then 296 | The RAM overlay was allocated and the volatile root selected. No 306 write or 308–309 remount is visible. |
+| 277–278, 189, 254, 204 | The first read, root mount, devfs and BSD initialization succeeded. |
+| 107, 241–242, 232–239 | The bootstrap thread entered pageout and PID 1 reached its first exec attempt. |
+| 310 ENOENT, 299 ENOENT, 240 | First attempt returned. A DEVELOPMENT kernel [tries the internal launchd name first](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/kern/kern_exec.c#L6834-L6842). The path itself was not printed. |
+| 239, 297, 298, 310 returned zero | The next attempt mapped dyld. Image activation returned zero, which alone cannot prove exec succeeded. |
+| `unexpected SIGKILL of launchd (CS_KILLED)` | The panic reports `namespace 9 code 0xe description none`. No second 299, 311 or 312 is visible. |
+
+In XNU 8796.141.3, namespace 9 is [OS_REASON_EXEC](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/sys/reason.h#L90-L96).
+Code 14 is [EXEC_EXIT_REASON_WRONG_PLATFORM](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/sys/reason.h#L244-L258).
+The [platform check](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/kern/kern_exec.c#L7389-L7428)
+is specific to the macOS target. The [PID 1 signal path](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/kern/kern_sig.c#L2056-L2074)
+can panic before `process_signature` returns and emits 311. The panic
+identifies a platform mismatch. It does not establish a bad signature,
+missing shared cache or the reason for the earlier v41 child EACCES.
+
+Two independent checks agree. The #73 `kern_exec.c` compile command
+included `-mmacosx-version-min=15.5 -DXNU_TARGET_OS_OSX -DXNU_PLATFORM_MacOSX`.
+Its linked arm64 kernel has LC_BUILD_VERSION platform 1, minimum 15.5.
+The local full HFSX image's launchd, dyld and SpringBoard each report
+platform 2, minimum iOS 16.7, SDK 16.7.3. The first two binaries match
+the original 20H392 file digests. The [HFSX inspector](../tools/inspect_jackpotlte_hfsx.py)
+checks those values and the 44 cache files with `--ios-cache`.
+
+#### Transfer and readback
+
+On December 17, TWRP received one regular file at `/data/a8ios16.img`
+on the existing p25 ext4 filesystem. It was root-owned, mode 0400,
+with one link. Recovery reported 7,286,276,096 bytes available after
+the copy. The installer checked the full file digest again before
+writing BOOT. Neither the installation nor the kernel requires a raw
+write of the HFSX image to USERDATA.
+
+[Run #73](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49971202875)
+built `0e260ca008bb2887b3b21b5b5a39fd330609bc02`. The boot arguments were
+`debug=0x14 cpus=1 keepsyms=1 rd=a8file a8ram=1`.
+
+| Object | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI archive | 73,915,654 | `e7751869a9d088b259c422f77f80b5e3e70129353949aa3f29bfe00860af85cb` |
+| Kernel | 16,350,848 | `55f96e0f7498268c5dca728686d7fd6143a9b37fc3e4408af833c094282b6907` |
+| Local TWRP ZIP | 6,361,561 | `9f1bd69f89728e314afaf3a2835ea0a570b32530f7f9194d1b8d076b6d85b83c` |
+| BOOT image and readback prefix | 17,264,656 | `17834b416e7bfa6a1c44b3a641fcf02cc1facf46b967c1929b13e86c3d720c27` |
+| Full BOOT partition after install | 33,554,432 | `0b4fc233549cf7e831ca85b579ffe16d92d2de72c8ff0d5ace591d135d1bfa54` |
+| Local HFSX copy and staged file | 17,179,869,184 | `8d6c7cc54a795e6b730bd58a1b056948a0edd6869cf73522332ba29153deec32` |
+
+- A full readback matched the new image followed by the untouched tail
+  of the [v41 backup](#v41-device-result). The TWRP installer verifies
+  the prefix. The full partition digest depends on its previous tail.
+- The linked ARM64 reader ran on the PC using read-only samples from
+  the phone's GPT and p25. It matched 261 pages across all 130 extents
+  using 268 distinct p25 blocks. With /data mounted, the on-disk
+  journal flag correctly stopped selection at 292. Modeling a clean
+  unmount changed a private in-memory copy only. After TWRP unmounted
+  /data, the same test passed with untouched metadata, state 1 and
+  RECOVER clear. The phone then rebooted for the approved v44 trial.
+- After the panic, TWRP was reachable. A fresh read-only check on
+  December 18 matched both the full BOOT and staged file digests above.
+  The full off-device v41 backup still matched its original digest.
+  **Do not repeat the known panicking v44 install.**
+
+#### Reproduce v44 checks without flashing
+
+Use the [v42 prerequisites](#reproduce-the-offline-checks) and a fresh
+output name. The installer simulation needs Linux. The files stay local.
+
+```sh
+set -eu
+ci=outputs/jackpotlte-ci73
+kernel=$ci/kernel.development.a5xelte
+base=outputs/jackpotlte-xnu-v34-devfs.img
+adt=outputs/jackpotlte-v28-emmc.adt
+out=outputs/jackpotlte-xnu-v44-ios-ram
+label='v44 A530N iOS 16 file root RAM exec trace'
+python3 tools/mkpayload_jackpotlte.py "$kernel" "$adt" "$out.payload" \
+  --cmdline 'debug=0x14 cpus=1 keepsyms=1 rd=a8file a8ram=1'
+python3 tools/a530n_boot.py pack "$base" outputs/jackpotlte-xnu-v34-devfs-loader.img \
+  "$out.img" --ramdisk "$out.payload"
+python3 tools/make_twrp_v12_zip.py --boot "$out.img" --output "$out-twrp.zip" --name "$label"
+python3 tools/check_jackpotlte_file_boot.py "$out.img" "$ci" "$base" "$adt" \
+  --ram --exec-trace --package "$out-twrp.zip" --name "$label" --manifest "$out.json"
+python3 tools/check_jackpotlte_installer.py "$out-twrp.zip" --name "$label"
+python3 tools/test_jackpotlte_recovery.py
+python3 tools/check_jackpotlte_console.py "$kernel"
+python3 tools/check_jackpotlte_ci71.py "$kernel"
+python3 tools/check_jackpotlte_root.py "$kernel" "$out.img" --outer "$outer" --root "$root" --full-hash
+```
+
+All 14 installer scenarios passed on regular files. The linked tests
+covered 310–312 with simulated return codes and the v43 RAM strategy
+over a 133-extent fixture. These checks are separate from the phone
+trace. The [layout checker](../tools/check_jackpotlte_layout.py)
+uses USB reads in recovery. Use it only after independently verifying
+the full file. Its `--unmounted` option requires an already clean,
+unmounted p25. Neither mode changes mount state.
+
+### v45 iPhoneOS build
+
+[Run #74](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50303514994)
+at `17669d7` stopped compiling libfirehose_kernel because the public SDK
+header search did not supply Availability.h. [Run #75](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50304792988)
+at `6cc21ff` adds XNU's EXTERNAL_HEADERS for the library. The [workflow](../.github/workflows/jackpotlte-xnu.yml)
+keeps the macOS release manifest for XNU 8796.141.3 and the host tools.
+It requests the public iPhoneOS SDK for XNU, its ARM64 headers and
+libfirehose_kernel. XNU's SDKVERSION setting supplies the iOS 16.0
+deployment minimum. The A5XELTE machine, A53 code generation, RAM
+window, eMMC driver, root image and RAM overlay remain the same.
+The change makes no edits to signature, entitlement or platform policy.
+
+Use [the target check](../tools/check_jackpotlte_target.py) with the
+linked kernel and its own build.log. It checks the thin arm64 executable,
+LC_BUILD_VERSION, the compiler's iPhoneOS flags for kern_exec.c and the
+stage 313 string. `tools/test_jackpotlte_target.py` exercises invalid,
+mixed, stale and malformed inputs. The v44 kernel fails this check as
+expected. The [BOOT verifier](../tools/check_jackpotlte_file_boot.py)
+accepts `--ios-target` in addition to `--ram --exec-trace`.
+
+The first new marker is 313, `v45 iPhoneOS exec target`, just before
+activation. The inherited v44 label on 310 remains. Follow the attempt
+that reaches 297–298. Look for 310, 311 and 312 returning zero, then
+299 success and 300 from userspace. Preserve the entire panic and surrounding lines if
+it stops sooner. The first syscall can come from dyld. Cache mapping,
+launchd jobs, remount, framebuffer ownership and input each need their
+own evidence.
 
 ### iOS 20H392 root-image preparation
 
@@ -1312,19 +1545,18 @@ volumes, with signed-system-volume protection on iOS 15 and later. However, the
 Galaxy S8 reference port reports running the same iPhone X 20H392 userland from
 a case-sensitive HFS+ root through the lock screen. That is evidence that the
 extracted HFS+ route can work without an APFS VFS driver; it does not prove this
-A8 image or its launch policy. The [corrected copies](#full-root-checks-on-2026-12-15) address the host warnings. The next gates are the A8 eMMC read-only root path,
-then the iOS-platform exec and 4 KiB shared-cache compatibility changes already
-documented in the Samsung A5XELTE reference. APFS support remains a separate
+A8 image or its launch policy. The [corrected copies](#full-root-checks-on-2026-12-15) address the host warnings. The A8 still needs hardware evidence of the full root mount, Apple launchd
+execution, shared cache mapping with 4 KiB pages and writable runtime paths. APFS support remains a separate
 option, not a prerequisite for the current route. See Apple's [APFS volume
 roles](https://support.apple.com/guide/security/role-of-apple-file-system-seca6147599e/web)
 and [signed-system-volume security](https://support.apple.com/guide/security/signed-system-volume-security-secd698747c9/web),
 the [Galaxy S8 root builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),
 and its [A5XELTE bring-up record](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/A5XELTE_PROGRESS.md).
 
-The staged images remain on the host. v38 and v39 use md0, v40 and
-v41 select a BOOT slice, and [v42](#v42-file-backed-ios-root) targets a
-regular file on the existing ext4 filesystem. Writing a raw partition
-image would erase existing data. No USERDATA write was performed.
+v38 and v39 use md0. v40 and v41 select a BOOT slice. v42 through v45
+read a regular file inside the existing ext4 filesystem. Only the
+non-journaled 20H392 test copy was staged. No raw partition replacement
+is required. See the [transfer checks](#v44-full-root-exec-trace).
 See the [official ranged extraction
 guide](https://github.com/blacktop/ipsw/blob/master/www/docs/guides/extract.md),
 the [Galaxy S8 root-image builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),

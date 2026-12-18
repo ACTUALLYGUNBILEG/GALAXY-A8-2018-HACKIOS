@@ -92,7 +92,7 @@ def check_directory(read, sb, blocks, inode_size):
             and 0 < physical < blocks, "unsupported root directory extent")
 
 
-def survey(read, verify=False):
+def check_partition(read, *, unmounted=False):
     def text(command):
         return read(command).decode("utf-8", "replace").strip()
 
@@ -104,14 +104,19 @@ def survey(read, verify=False):
     # Accept only a direct ext4 mount on p25. Reject mapped or bind-mounted data.
     entries = [s.split() for s in text("cat /proc/self/mountinfo").splitlines()]
     matches = [e for e in entries if len(e) >= 10 and e[4] == "/data"]
-    require(len(matches) == 1 and matches[0][3] == "/" and "-" in matches[0],
-            "need one existing /data mount")
-    entry = matches[0]
-    source = entry[entry.index("-") + 1:]
-    require(len(source) >= 3 and source[0] == "ext4"
-            and entry[2] == text("cat /sys/class/block/mmcblk0p25/dev")
-            and not any(len(e) > 4 and e[4] == IMAGE for e in entries),
-            "need direct ext4 on mmcblk0p25 without a mount over the image")
+    dev = text("cat /sys/class/block/mmcblk0p25/dev")
+    require(dev and entries and all(len(e) >= 10 and "-" in e for e in entries),
+            "missing device or mount information")
+    if unmounted:
+        require(not matches and not any(e[2] == dev for e in entries),
+                "p25 must be unmounted, including any bind mounts")
+    else:
+        require(len(matches) == 1 and matches[0][3] == "/", "need one existing /data mount")
+        entry = matches[0]
+        source = entry[entry.index("-") + 1:]
+        require(len(source) >= 3 and source[0] == "ext4" and entry[2] == dev
+                and not any(e[4] == IMAGE for e in entries),
+                "need direct ext4 on mmcblk0p25 without a mount over the image")
     require("PARTNAME=USERDATA" in text("cat /sys/class/block/mmcblk0p25/uevent").splitlines(),
             "partition label mismatch")
     start = int(text("cat /sys/class/block/mmcblk0p25/start"))
@@ -121,9 +126,21 @@ def survey(read, verify=False):
             "partition geometry mismatch")
     sb = read(f"dd if={PARTITION} bs=1024 skip=1 count=1 2>/dev/null")
     blocks, inode_size, recover = inspect_super(sb, sectors)
+    if unmounted:
+        require(not recover and sb[58:60] == b"\x01\x00" and not any(sb[232:236])
+                and not struct.unpack_from("<I", sb, 100)[0] & 0x10000,
+                "need clean ext4 without journal or orphan recovery")
+    check_directory(read, sb, blocks, inode_size)
+    return start, sectors, sb, blocks, inode_size, recover
+
+
+def survey(read, verify=False):
+    def text(command):
+        return read(command).decode("utf-8", "replace").strip()
+
+    start, sectors, _, blocks, inode_size, recover = check_partition(read)
     require(text("stat -c '%i %s' /data").split() == ["2", "4096"],
             "need inode 2 and a one-block root directory")
-    check_directory(read, sb, blocks, inode_size)
     unit, avail = map(int, text("stat -f -c '%S %a' /data").split())
     require(unit == 4096 and 0 <= avail <= blocks, "invalid space report")
     print(f"SM-A530N p25 start {start}, sectors {sectors}, ext4 blocks {blocks}, "

@@ -4,7 +4,7 @@ import io
 import struct
 import unittest
 
-from check_jackpotlte_recovery import DIGEST, IMAGE, PARTITION, SIZE, crc32c, survey
+from check_jackpotlte_recovery import DIGEST, IMAGE, PARTITION, SIZE, check_partition, crc32c, survey
 
 
 def responses(inode_size=512, *, mode=0o40755, inodes=201 * 8176):
@@ -67,6 +67,29 @@ class Recovery(unittest.TestCase):
             survey(responses(inodes=0).__getitem__)
         with self.assertRaisesRegex(ValueError, "root directory inode"):
             survey(responses(mode=0o100644).__getitem__)
+
+    def test_unmounted(self):
+        data = responses()
+        mountinfo = "cat /proc/self/mountinfo"
+        sb = data[f"dd if={PARTITION} bs=1024 skip=1 count=1 2>/dev/null"]
+        sb[96] &= ~4
+        struct.pack_into("<I", sb, 1020, crc32c(sb[:1020]))
+        for info in (data[mountinfo], b"39 1 259:17 /media /sdcard rw - ext4 /dev/block/mmcblk0p25 rw",
+                     b"39 1 254:1 / /data rw - ext4 /dev/dm-1 rw", b""):
+            data[mountinfo] = info
+            with self.subTest(info=info), self.assertRaises(ValueError):
+                check_partition(data.__getitem__, unmounted=True)
+        data[mountinfo] = b"1 0 0:1 / / rw - rootfs rootfs rw"
+        original = bytes(sb)
+        result = check_partition(data.__getitem__, unmounted=True)
+        self.assertEqual(result, (8480768, 52576256, original, 6572032, 512, False))
+        self.assertEqual(sb, original)
+        for offset, mask in ((96, 4), (58, 1), (58, 2), (232, 1), (102, 1)):
+            sb[:] = original
+            sb[offset] ^= mask
+            struct.pack_into("<I", sb, 1020, crc32c(sb[:1020]))
+            with self.subTest(offset=offset, mask=mask), self.assertRaisesRegex(ValueError, "clean|errors"):
+                check_partition(data.__getitem__, unmounted=True)
 
     def test_bad_metadata(self):
         for command in responses():

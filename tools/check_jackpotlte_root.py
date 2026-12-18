@@ -92,14 +92,23 @@ def fault_sectors(outer, case):
             for p in range(0, len(data), 512)}
 
 
-def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, full_hash=False):
+def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, full_hash=False,
+          *, gpt=None):
     cpu = machine(data, segments)
     cpu.mem_map(ARGS + 4096, 12288)
     cpu.mem_write(ARGS + 32, reg)
     sectors = outer.seek(0, 2) // 512 if outer else 0
-    gpt = bytes(fixture(case, sectors, start_lba=USERDATA_START if outer else 2048))
+    if gpt is None:
+        gpt = bytes(fixture(case, sectors, start_lba=USERDATA_START if outer else 2048))
+    else:
+        assert outer and case in ("valid", "mounted") and len(gpt) == 33 * 512
     overlay = fault_sectors(outer, case) if outer else {}
-    page = 0
+    args = parse_boot(boot)["ramdisk"][72:680].split(b"\0", 1)[0].split()
+    ram = bool(outer and b"a8ram=1" in args and case != "readonly")
+    ram_addr = 0x50000000
+    ram_bytes = (16 << 20) + (8 * 32768) + 4
+    allocations, frees, errors, residuals = [], [], [], []
+    page, request, flags = 0, 4096, 1
     headers = []
     start = 2048 + 32768
     stop = ARGS + 1024
@@ -152,17 +161,37 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
             assert b == symbols["_jackpotlte_emmc_bdevsw"]
             result = 42
         elif name == "_devfs_make_node":
-            assert (a, b, c, e, string(f)) == (42 << 24, 1, 0, 0o400, b"emmcroot0")
+            mode = 0o600 if ram else 0o400
+            assert (a, b, c, e, string(f)) == (42 << 24, 1, 0, mode, b"emmcroot0")
             nodes.append(a)
             result = 0 if case == "no-node" else ARGS + 64
         elif name == "_bdevsw_remove":
             assert case == "no-node" and a == 42
-        elif name in ("_cdevsw_add_with_bdev", "_PE_parse_boot_argn", "_buf_seterror"):
+        elif name == "_PE_parse_boot_argn":
+            assert outer and string(a) == b"a8ram" and c == 4
+            if ram:
+                mu.mem_write(b, struct.pack("<I", 1))
+                result = 1
+        elif name == "_kalloc_ext":
+            assert ram and b == ram_bytes and c & 6 == 6 and not allocations, (b, c)
+            allocations.append(b)
+            if case != "no-memory":
+                mu.mem_map(ram_addr, (b + 4095) & ~4095)
+                result = ram_addr
+                mu.reg_write(UC_ARM64_REG_X1, b)
+        elif name == "_kfree_ext":
+            assert case == "no-node" and ram and b == ram_addr and c == ram_bytes
+            frees.append(b)
+        elif name == "_buf_seterror":
+            errors.append(b)
+        elif name == "_buf_setresid":
+            residuals.append(b)
+        elif name == "_cdevsw_add_with_bdev":
             raise AssertionError(f"unexpected {name}")
         elif name == "_buf_count":
-            result = 4096
+            result = request
         elif name == "_buf_flags":
-            result = 1
+            result = flags
         elif name == "_buf_blkno":
             result = page * 8
         elif name == "_buf_map":
@@ -177,7 +206,7 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
     for name in ("_SecureDTLookupEntry", "_SecureDTGetProperty", "_ml_io_map",
                  "_sweet_early_mark", "_emmc_read_sector", "_printf", "_bdevsw_add",
                  "_devfs_make_node", "_bdevsw_remove", "_cdevsw_add_with_bdev",
-                 "_PE_parse_boot_argn", "_buf_count", "_buf_flags", "_buf_blkno",
+                 "_PE_parse_boot_argn", "_kalloc_ext", "_kfree_ext", "_buf_count", "_buf_flags", "_buf_blkno",
                  "_buf_setresid", "_buf_map", "_buf_unmap", "_buf_seterror",
                  "_buf_biodone", "_lck_mtx_lock", "_lck_mtx_unlock"):
         cpu.hook_add(UC_HOOK_CODE, hook, name, begin=symbols[name], end=symbols[name])
@@ -192,11 +221,20 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         return cpu.reg_read(UC_ARM64_REG_X0)
 
     result = call("_jackpotlte_emmc_rootdev")
-    if outer and case == "valid":
+    assert len(frees) == int(ram and case == "no-node")
+    if case == "mounted":
+        assert result and not nodes and marks[-1] == (292, b"unsupported or dirty ext4"), marks
+        assert [i for i, _ in marks] == [291, 292]
+        print("Mounted snapshot rejected at 292 as expected")
+        return
+    if outer and case in ("valid", "readonly"):
+        assert result == 0, marks
         assert result == 0 and nodes == [42 << 24]
         assert struct.unpack("<I", cpu.mem_read(ARGS, 4))[0] == nodes[0]
         assert reads[:33] == list(range(1, 34))
-        assert marks[-1] == (296, b"v42 read-only iOS image selected")
+        assert marks[-1] == (296, b"v43 volatile iOS root selected" if ram else
+                             b"v42 read-only iOS image selected")
+        assert bool(allocations) == ram
         count, = struct.unpack("<I", cpu.mem_read(symbols["_a8_nruns"], 4))
         assert 0 < count <= 2048
         pages = {0, 1, 4194303}
@@ -213,9 +251,40 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
             assert cpu.mem_read(ARGS + 4096, 4096) == reference.read(4096), page
         assert completions == [ARGS] * len(pages)
         print(f"{len(pages)} linked reads across {count} extents OK")
-        if full_hash:
+        if full_hash and case == "valid":
             verify_map(outer, runs)
-        expected = [291, 292, 293, 294, 295, 296, 277, 278]
+        expected = [291, 292, 293, 294, 295]
+        if ram:
+            expected.append(305)
+        expected += [296, 277, 278]
+        assert not errors
+        if ram or case == "readonly":
+            page, flags = 4194303, 0
+            original = bytes(cpu.mem_read(ARGS + 4096, 4096))
+            modified = bytes(v ^ 0x55 for v in original)
+            cpu.mem_write(ARGS + 4096, modified)
+            request = 513
+            before = len(reads)
+            call("_jackpotlte_emmc_strategy")
+            if ram:
+                assert len(reads) == before + 1 and not errors and residuals[-1] == 0
+                assert marks[-1] == (306, b"first iOS root write held in RAM")
+                expected.append(306)
+            else:
+                assert len(reads) == before and errors == [30] and residuals[-1] == 513
+                expected.append(279)
+            request, flags = 4096, 1
+            cpu.mem_write(ARGS + 4096, bytes(4096))
+            call("_jackpotlte_emmc_strategy")
+            assert len(reads) == before + (7 if ram else 8)
+            assert cpu.mem_read(ARGS + 4096, 4096) == (modified[:513] + original[513:] if ram else original)
+            assert len(completions) == len(pages) + 2 and residuals[-1] == 0
+            if ram:
+                page, flags = 4194304, 0
+                call("_jackpotlte_emmc_strategy")
+                assert errors == [22] and residuals[-1] == 4096
+                assert marks[-1] == (307, b"invalid RAM write range")
+                expected.append(307)
     elif case == "valid":
         assert result == 0 and nodes == [42 << 24]
         assert struct.unpack("<I", cpu.mem_read(ARGS, 4))[0] == nodes[0]
@@ -234,10 +303,13 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         expected = [272, 273, 274] if case in ("alternate", "no-node") else [272]
         if outer:
             last = {"dirty": 292, "recovery": 292, "missing": 293,
-                    "alternate": 295, "no-node": 295}.get(case, 291)
+                    "alternate": 295, "no-node": 295, "no-memory": 295}.get(case, 291)
             if case == "missing":
                 assert marks[-1] == (293, b"a8ios16.img missing")
             expected = list(range(291, last + 1))
+            if ram and case in ("no-node", "no-memory"):
+                assert allocations == [ram_bytes]
+                expected.append(305)
     assert [i for i, _ in marks] == expected, marks
     print(f"{case} OK, stages {expected}")
 
@@ -274,7 +346,12 @@ def main():
     segments = parse_macho(data)["segments"]
     cases = ("valid", "wrong-slot", "entries-crc", "alternate", "no-node", "bad-reg")
     if args.outer:
-        assert payload[0x48:].split(b"\0", 1)[0].split()[-1] == b"rd=a8file"
+        command = payload[72:680].rstrip(b"\0")
+        base = b"debug=0x14 cpus=1 keepsyms=1 rd=a8file"
+        assert command in (base, base + b" a8ram=1")
+        if command != base:
+            assert b"v43 volatile iOS root selected" in data
+            cases += ("no-memory", "readonly")
         assert b"v42 read-only iOS image selected" in data
         with args.outer.open("rb") as outer, args.root.open("rb") as reference:
             for case in (*cases, "dirty", "recovery", "missing"):

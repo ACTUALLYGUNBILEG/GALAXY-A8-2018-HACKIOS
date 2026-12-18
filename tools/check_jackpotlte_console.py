@@ -66,7 +66,7 @@ def check_renderer(data, symbols, segments):
     output = symbols["_sweet_early_putc"]
     cpu.hook_add(UC_HOOK_CODE, putc, begin=output, end=output)
     limit = 999 if fixture_version(data) == b"v41" else 271
-    for stage in (*range(270, 305), 999, 1000):
+    for stage in (*range(270, 314), 999, 1000):
         line.clear()
         cpu.reg_write(UC_ARM64_REG_SP, TOP)
         cpu.reg_write(UC_ARM64_REG_LR, stop)
@@ -78,7 +78,7 @@ def check_renderer(data, symbols, segments):
         assert line.rstrip(b"\n") == expected, (stage, line, expected)
         assert cpu.reg_read(UC_ARM64_REG_PC) == stop
         assert cpu.mem_read(symbols["_a5_row"], 4) == struct.pack("<I", int(bool(expected)))
-    print(f"Linked renderer OK at 270-304, 999 and 1000, limit {limit}")
+    print(f"Linked renderer OK at 270-313, 999 and 1000, limit {limit}")
 
 
 def check_exec(data, symbols, segments):
@@ -139,7 +139,8 @@ def check_exec(data, symbols, segments):
             expected = [(282, b"v41 child execve entered"),
                         (285, b"child execve " + label.encode())] if trace else []
             if rd == b"a8file" and pid == 1:
-                text = label if error in (0, 2, 8, 12) else "other error"
+                detailed = b"v44 activation returned zero\0" in data
+                text = label if detailed or error in (0, 2, 8, 12) else "other error"
                 expected = [(299, b"iOS PID 1 exec " + text.encode())]
             assert marks == expected, (marks, expected)
     print(f"execve trace OK for {len(outcomes)} outcomes and {len(cases)} process/root combinations")
