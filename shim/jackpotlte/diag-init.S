@@ -339,6 +339,15 @@ init_path:
 variant_path:
 	.asciz	"/sbin/Launchd"
 case_pass:
+#ifdef A8_MOCKFS
+	.ascii	"A8 MD0 CASE PASS\n"
+case_alias:
+	.ascii	"A8 MD0 CASE FAIL\n"
+case_missing:
+	.ascii	"A8 MD0 CASE FAIL\n"
+case_error:
+	.ascii	"A8 MD0 CASE FAIL\n"
+#else
 	.ascii	"A8 HFSX CASE PASS\n"
 case_alias:
 	.ascii	"A8 HFSX CASE FOLDED\n"
@@ -346,6 +355,7 @@ case_missing:
 	.ascii	"A8 HFSX EXACT FAIL\n"
 case_error:
 	.ascii	"A8 HFSX LOOKUP ERROR\n"
+#endif
 case_end:
 #ifdef A8_EMMC_ROOT
 child_path:

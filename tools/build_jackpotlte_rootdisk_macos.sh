@@ -25,20 +25,25 @@ mkdir -p "$source_dir/sbin" "$source_dir/dev"
 mkdir -p "$mount_dir"
 
 cp "$init_assembly" "$work_dir/diagnostic-init.S"
-xcrun clang -target arm64-apple-ios16.0 -c \
+xcrun clang -target arm64-apple-ios16.0 -DA8_MOCKFS=1 -c \
   "$work_dir/diagnostic-init.S" -o "$work_dir/diagnostic-init.o"
-python3 "$mkinit_py" "$work_dir/diagnostic-init.o" "$source_dir/sbin/launchd"
+python3 "$(dirname "$0")/mkinit_jackpotlte.py" "$mkinit_py" \
+  "$work_dir/diagnostic-init.o" "$source_dir/sbin/launchd"
+codesign --verify --strict "$source_dir/sbin/launchd"
 chmod 755 "$source_dir/sbin/launchd"
 launchd_sha="$(shasum -a 256 "$source_dir/sbin/launchd" | awk '{print $1}')"
 echo "diagnostic_launchd_bytes=$(stat -f %z "$source_dir/sbin/launchd") sha256=$launchd_sha"
-# Keep the CI HFS+ control and export its exact executable for the HFSX build.
+# Keep the HFS+ archive for comparison. Only the raw executable is used
+# as the payload of the iPhoneOS MockFS diagnostic.
 cp "$source_dir/sbin/launchd" "$out_dir/jackpotlte-diag.mach"
 
 # Keep the BOOT-header diagnostic in the HFS+ control. The direct root
 # trial must use the VFS readback program on its own HFSX volume.
 xcrun clang -target arm64-apple-ios16.0 -DA8_EMMC_ROOT=1 -c \
   "$work_dir/diagnostic-init.S" -o "$work_dir/emmc-init.o"
-python3 "$mkinit_py" "$work_dir/emmc-init.o" "$out_dir/jackpotlte-emmc-init.mach"
+python3 "$(dirname "$0")/mkinit_jackpotlte.py" "$mkinit_py" \
+  "$work_dir/emmc-init.o" "$out_dir/jackpotlte-emmc-init.mach"
+codesign --verify --strict "$out_dir/jackpotlte-emmc-init.mach"
 
 hdiutil create -size 8m -fs HFS+ -volname A8XNUROOT \
   -layout NONE -format UDRW -srcfolder "$source_dir" -o "$image"

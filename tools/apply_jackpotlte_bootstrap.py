@@ -430,20 +430,6 @@ sweet_early_map_final(void)
          "\t}\n\tsweet_early_mark(207, \"root device selection complete\");\n\n#if CONFIG_NETBOOT\n\tif (flags & 1) {\n")
     ])
 
-    patch(tree, "bsd/kern/bsd_init.c", [
-        ("#if defined(ARM64_BOARD_CONFIG_SWEET)\n"
-         "\t\t\t/*\n"
-         "\t\t\t * SWEET has no chain of trust to extend: the kernel itself is\n",
-         "#if defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
-         "\t\t\t/* The A8 lab root is HFSX on eMMC without an Image4 chain. */\n"
-         "\t\t\tif (autherr) {\n"
-         "\t\t\t\tprintf(\"A8: root volume is not authenticated (error %d); continuing unsealed\\n\", autherr);\n"
-         "\t\t\t}\n"
-         "#elif defined(ARM64_BOARD_CONFIG_SWEET)\n"
-         "\t\t\t/*\n"
-         "\t\t\t * SWEET has no chain of trust to extend: the kernel itself is\n")
-    ])
-
     # Stage 107 is emitted by the bootstrap thread immediately before its
     # non-returning vm_pageout loop. The first userspace task starts on a
     # separate thread, so trace that handoff and PID 1 exec independently.
@@ -603,10 +589,11 @@ sweet_early_map_final(void)
         ("\terror = exec_activate_image(imgp);\n\t/* thread and task ref returned for vfexec case */",
          r"""	char a8_root[16] = { 0 };
 	int a8_trace = PE_parse_boot_argn("rd", a8_root, sizeof(a8_root)) &&
-	    ((proc_pid(p) == 1 && !strcmp(a8_root, "a8file")) ||
+	    ((proc_pid(p) == 1 && (!strcmp(a8_root, "a8file") || !strcmp(a8_root, "md0"))) ||
 	    (proc_pid(p) > 1 && proc_ppid(p) == 1 && !strcmp(a8_root, "a8hfsx")));
 #if XNU_TARGET_OS_IOS && XNU_PLATFORM_iPhoneOS
-	if (a8_trace) sweet_early_mark(313, "v45 iPhoneOS exec target");
+	if (a8_trace) sweet_early_mark(313, !strcmp(a8_root, "md0") ?
+	    "v45 iPhoneOS md0 control" : "v45 iPhoneOS exec target");
 #endif
 	error = exec_activate_image(imgp);
 	if (a8_trace) sweet_early_mark(310, error == 0 ? "v44 activation returned zero" :
@@ -716,6 +703,8 @@ sweet_early_map_final(void)
 			tick = A8_MATCH("A530N PID 1: heartbeat\n");
 			int fixture = !strcmp(rd, "a8hfsx");
 			if (A8_MATCH("A8 HFSX CASE PASS\n")) lookup = fixture ? "v41 HFSX CASE PASS" : "v39 HFSX CASE PASS";
+			if (!fixture && A8_MATCH("A8 MD0 CASE PASS\n")) lookup = "v45 MockFS lookup PASS";
+			if (!fixture && A8_MATCH("A8 MD0 CASE FAIL\n")) lookup = "v45 MockFS lookup failed";
 			if (A8_MATCH("A8 HFSX CASE FOLDED\n")) lookup = fixture ? "v41 HFSX CASE FOLDED" : "v39 HFSX CASE FOLDED";
 			if (A8_MATCH("A8 HFSX EXACT FAIL\n")) lookup = fixture ? "v41 HFSX EXACT FAIL" : "v39 HFSX EXACT FAIL";
 			if (A8_MATCH("A8 HFSX LOOKUP ERROR\n")) lookup = fixture ? "v41 HFSX LOOKUP ERROR" : "v39 HFSX LOOKUP ERROR";

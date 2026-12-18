@@ -15,7 +15,8 @@ def kernel(platform=2, minimum=16 << 16, *, count=1, marker=True, kind=2):
     version = struct.pack("<6I", 0x32, 24, platform, minimum, 0x120500, 0)
     header = struct.pack("<8I", 0xfeedfacf, 0x100000c, 0, kind,
                          count, count * len(version), 0, 0)
-    return header + version * count + (b"v45 iPhoneOS exec target\0" if marker else b"")
+    labels = b"v45 iPhoneOS exec target\0v45 iPhoneOS md0 control\0"
+    return header + version * count + (labels if marker else b"")
 
 
 class Target(unittest.TestCase):
@@ -28,7 +29,7 @@ class Target(unittest.TestCase):
 
     def test_wrong_build(self):
         for data in (kernel(1, 0xf0500), kernel(7), kernel(minimum=0x110000),
-                     kernel(count=0), kernel(count=2), kernel(marker=False)):
+                     kernel(count=0), kernel(count=2), kernel(marker=False), kernel()[:-1]):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 check(data, [FLAGS])
 

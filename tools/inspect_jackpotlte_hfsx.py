@@ -28,6 +28,57 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def check_cache_layout(members):
+    """Check the 20H392 runtime mappings, excluding the separate symbols file.
+
+    XNU 8796.141.3 limits from osfmk/mach/shared_region.h and bsd/vm/vm_unix.c.
+    These are virtual ranges, independent of the A8's physical RAM window.
+    """
+    base, window = 0x180000000, 0x100000000
+    # dyld-1066.8 SharedCacheRuntime.cpp passes one extra file entry
+    # (fd -1) and mapping for its dynamic configuration.
+    require(0 < len(members) and len(members) + 1 <= 256, "invalid shared region file count")
+    ranges = []
+    for index, (offset, header, length) in enumerate(members):
+        require(len(header) >= 512 and length >= len(header), "short cache header")
+        platform, _, start, size, slide = struct.unpack_from("<IIQQQ", header, 216)
+        require(platform == 2 and start == base + offset, "bad cache platform or VM offset")
+        if index == 0:
+            require(offset == 0 and size > 0 and (size | slide) & 4095 == 0
+                    and size + slide <= window, "invalid ARM64 shared region")
+            span, max_slide = size, slide
+            dynamic, capacity = struct.unpack_from("<QQ", header, 496)
+            require(capacity == 0x4000 and dynamic + capacity == span,
+                    "invalid dynamic configuration area")
+        else:
+            require(offset and not size and not slide, "bad subcache region fields")
+        table, count = struct.unpack_from("<II", header, 16)
+        extended, n = struct.unpack_from("<II", header, 312)
+        require(0 < count == n and 512 <= table and table + count * 32 <= extended
+                and extended + n * 56 <= len(header), "invalid cache mapping tables")
+        cursor = 0
+        for i in range(count):
+            addr, extent, pos, maximum, initial = struct.unpack_from("<QQQII", header, table + 32 * i)
+            a, e, p, info, info_size, _, m, v = struct.unpack_from(
+                "<QQQQQQII", header, extended + 56 * i)
+            require((addr, extent, pos, maximum, initial) == (a, e, p, m, v),
+                    "cache mapping tables disagree")
+            require(0 < extent and (addr | extent | pos) & 4095 == 0
+                    and pos == cursor and pos + extent <= length, "bad cache file range")
+            require((i or addr == start) and start <= addr and addr + extent <= base + dynamic,
+                    "bad cache VM range")
+            require(not (maximum & ~7 or initial & ~maximum), "bad cache protections")
+            require(bool(info) == bool(info_size) and info + info_size <= length,
+                    "bad slide info range")
+            ranges.append((addr, addr + extent))
+            cursor += extent
+    require(len(ranges) + 1 <= 256 * 8, "too many shared region mappings")
+    ranges.sort()
+    require(all(a[1] <= b[0] for a, b in zip(ranges, ranges[1:])), "overlapping cache mappings")
+    require(ranges[-1][1] == base + dynamic, "inconsistent shared region span")
+    return len(ranges), span, max_slide
+
+
 def check_ios_cache(selected, read, fork, bs, total):
     """Verify the 20H392 cache set and both aliases of each HFSX hard link.
 
@@ -43,8 +94,9 @@ def check_ios_cache(selected, read, fork, bs, total):
             "missing SystemOS symlink")
     inodes = set()
     sizes = []
+    runtime = []
 
-    def member(suffix, uuid):
+    def member(suffix, uuid, vm_offset):
         path = base + suffix
         a, b = selected.get(path), selected.get(cryptex + path)
         require(a and b and a[48:56] == b[48:56] == b"hlnkhfs+"
@@ -63,27 +115,33 @@ def check_ios_cache(selected, read, fork, bs, total):
                 and all(0 < a and a + n <= total for a, n in extents),
                 f"bad cache extents at {path}")
         sizes.append(length)
-        for start, blocks in extents:
+        for i, (start, blocks) in enumerate(extents):
             header = read(start * bs, bs)
             read((start + blocks - 1) * bs, bs)
-            if start == extents[0][0]:
+            if i == 0:
                 require(header[:16] == b"dyld_v1   arm64\0" and header[88:104] == uuid,
                         f"cache UUID or architecture mismatch at {path}")
+                if vm_offset is not None:
+                    runtime.append((vm_offset, header, length))
         return desc
 
-    main = fork(member("", bytes.fromhex("8f970452c9e33e88b114feb1864bc9e0")), 1 << 20)
+    main = fork(member("", bytes.fromhex("8f970452c9e33e88b114feb1864bc9e0"), 0), 1 << 20)
     table, count = struct.unpack_from("<II", main, 392)
     require(count == 42 and table + 56 * count <= len(main), "invalid subcache table")
     uuids = {main[88:104], main[400:416]}
     for i in range(count):
-        uuid, _, suffix = struct.unpack_from("<16sQ32s", main, table + 56 * i)
+        uuid, vm_offset, suffix = struct.unpack_from("<16sQ32s", main, table + 56 * i)
         name = suffix.split(b"\0", 1)[0].decode("ascii")
         require(name.split(".")[1:2] == [f"{i+1:02}"] and uuid not in uuids and any(uuid),
                 f"bad subcache entry {i+1}")
         uuids.add(uuid)
-        member(name, uuid)
-    member(".symbols", main[400:416])
+        member(name, uuid, vm_offset)
+    member(".symbols", main[400:416], None)
     require(len(uuids) == 44 and sum(sizes) == 3330359296, "incomplete 20H392 cache set")
+    mappings, span, slide = check_cache_layout(runtime)
+    print(f"ARM64 cache layout OK, {len(runtime)} runtime files, {mappings} file mappings "
+          f"plus dynamic configuration, "
+          f"span {span:#x}, maximum slide {slide:#x}")
     for library in (b"/usr/lib/libSystem.B.dylib", b"/usr/lib/libobjc.A.dylib"):
         require(library + b"\0" in main, f"missing cache path {library!r}")
     print(f"20H392 cache headers and hard links OK, {len(sizes)} files, {sum(sizes)} bytes")

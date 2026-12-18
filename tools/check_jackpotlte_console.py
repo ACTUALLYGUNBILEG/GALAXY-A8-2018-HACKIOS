@@ -283,6 +283,9 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
     tick = b"A530N PID 1: heartbeat\n"
     report = (b"A8 VFS " if fixture else b"A8 eMMC ") + outcome.encode() + b"\n"
     lookup_msg = b"A8 HFSX " + lookup + b"\n" if lookup else None
+    mock = not fixture and lookup in (b"MD0 CASE PASS", b"MD0 CASE FAIL")
+    if mock:
+        lookup_msg = b"A8 " + lookup + b"\n"
     fork = b"A8 CHILD FORK OK\n" if child else None
     result_msg = b"A8 CHILD " + child + b"\n" if child else None
     for message in (b"\n*** A530N XNU diagnostic PID 1 running (pid ", b"1", b") ***\n",
@@ -313,6 +316,8 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
     if lookup and lookup != b"CASE PASS EXTRA":
         version = fixture_version(data) if fixture else b"v39"
         label = version + (b" lookup report write failed" if short_lookup else b" HFSX " + lookup)
+        if mock and not short_lookup:
+            label = b"v45 MockFS lookup " + (b"PASS" if lookup.endswith(b"PASS") else b"failed")
         assert marks[5] == (271, label), marks
         marks.pop(5)
         print("271 " + label.decode())
@@ -370,6 +375,9 @@ def main():
         check_writes(*inputs, outcome)
     check_writes(*inputs, "BOOT 4K PASS", short=True)
     if b"v39 PID 1 console open entered\0" in data:
+        if b"v45 MockFS lookup PASS\0" in data:
+            for lookup in (b"MD0 CASE PASS", b"MD0 CASE FAIL"):
+                check_writes(*inputs, "BOOT 4K PASS", lookup=lookup)
         for lookup in (b"CASE PASS", b"CASE FOLDED", b"EXACT FAIL", b"LOOKUP ERROR", b"CASE PASS EXTRA"):
             check_writes(*inputs, "BOOT 4K PASS", lookup=lookup)
         check_writes(*inputs, "OPEN FAIL", lookup=b"CASE PASS", short_lookup=True)

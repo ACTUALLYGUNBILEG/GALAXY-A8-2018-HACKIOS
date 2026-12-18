@@ -5,6 +5,21 @@ from pathlib import Path
 import struct
 
 
+def check_source(original, prepared):
+    """Compare with the pinned clean tree, including after DXB's patch pass."""
+    for name in ("bsd/kern/ubc_subr.c", "osfmk/vm/vm_shared_region.c"):
+        if (original / name).read_bytes() != (prepared / name).read_bytes():
+            raise ValueError(f"expected unmodified {name}")
+    name = "bsd/kern/bsd_init.c"
+    source = (original / name).read_text()
+    output = (prepared / name).read_text()
+    start = source.index("if (!bsd_rooted_ramdisk()) {")
+    end = source.index("\n\t}\n", start) + len("\n\t}\n")
+    if output.count(source[start:end]) != 1 or output.count("FSIOC_KERNEL_ROOTAUTH") != 1:
+        raise ValueError("unexpected change to root authentication")
+    print("Upstream UBC, VM shared region and root authentication checks preserved")
+
+
 def build_version(data, filetype=2):
     """Read LC_BUILD_VERSION from a thin arm64 executable or dynamic linker."""
     if len(data) < 32:
@@ -41,8 +56,8 @@ def check(data, lines):
     platform, minimum, sdk = build_version(data)
     if (platform, minimum) != (2, 16 << 16):
         raise ValueError(f"expected iOS 16.0, got platform {platform}, min {minimum:#x}")
-    if b"v45 iPhoneOS exec target\0" not in data:
-        raise ValueError("missing v45 iPhoneOS marker")
+    if any(s not in data for s in (b"v45 iPhoneOS exec target\0", b"v45 iPhoneOS md0 control\0")):
+        raise ValueError("missing v45 iPhoneOS control or exec marker")
     seen = False
     for line in lines:
         if "/bsd/kern/kern_exec.c" not in line or "clang -c " not in line:
@@ -62,8 +77,12 @@ def check(data, lines):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kernel", type=Path)
-    parser.add_argument("log", type=Path)
+    parser.add_argument("--source", action="store_true", help="compare clean and prepared XNU trees")
+    parser.add_argument("kernel", type=Path, help="kernel or clean XNU tree")
+    parser.add_argument("log", type=Path, help="build log or prepared XNU tree")
     args = parser.parse_args()
-    with args.log.open(encoding="utf-8", errors="replace") as log:
-        check(args.kernel.read_bytes(), log)
+    if args.source:
+        check_source(args.kernel, args.log)
+    else:
+        with args.log.open(encoding="utf-8", errors="replace") as log:
+            check(args.kernel.read_bytes(), log)

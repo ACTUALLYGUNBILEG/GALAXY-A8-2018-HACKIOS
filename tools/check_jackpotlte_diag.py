@@ -29,6 +29,7 @@ def check(image, page, case, expected):
     cpu.reg_write(UC_ARM64_REG_SP, top)
     calls, writes, paths, closed = [], [], [], []
     lookup = b"/sbin/Launchd\0" in image
+    mock = b"A8 MD0 CASE PASS\n" in image
     fixture = b"A8 VFS TEXT 4K PASS\n" in image
     child = b"/sbin/a8launchd\0" in image
     target = b"/sbin/launchd" if fixture else b"/dev/emmcroot0"
@@ -54,7 +55,8 @@ def check(image, page, case, expected):
                     errno = 13 if case == "denied" else 2
             else:
                 assert path == target and buf == count == 0
-                assert writes[-1].startswith(b"A8 HFSX ") if lookup else writes[-1] == TICK
+                prefix = b"A8 MD0 " if mock else b"A8 HFSX "
+                assert writes[-1].startswith(prefix) if lookup else writes[-1] == TICK
                 result, failed = 4, case == "missing"
         elif nr == 2:
             assert child and calls.count(2) == 1
@@ -116,7 +118,10 @@ def check(image, page, case, expected):
             fds.append(6)
         label = {"exact": b"EXACT FAIL", "folded": b"CASE FOLDED",
                  "denied": b"LOOKUP ERROR", "close": b"LOOKUP ERROR"}.get(case, b"CASE PASS")
-        reports.append(b"A8 HFSX " + label + b"\n")
+        if mock:
+            reports.append(b"A8 MD0 CASE PASS\n" if label == b"CASE PASS" else b"A8 MD0 CASE FAIL\n")
+        else:
+            reports.append(b"A8 HFSX " + label + b"\n")
     assert paths == [b"/dev/console", *probes, target]
     assert closed == fds + ([] if case == "missing" else [4])
     assert calls.count(3) == int(case != "missing"), (case, calls)

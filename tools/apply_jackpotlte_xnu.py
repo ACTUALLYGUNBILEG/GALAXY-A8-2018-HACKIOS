@@ -105,6 +105,16 @@ def main():
         raise SystemExit(f"{tree}: not an XNU source tree")
 
     plans = {
+        # Match the embedded syscall table (including pid_hibernate) and
+        # VM compressor interfaces for the iPhoneOS development target.
+        # The control disk is a single MockFS executable. No HFS provider
+        # is available on this board for the iPhoneOS kernel configuration.
+        "config/MASTER.arm64.a5xelte": [
+            ("medium msgb_large config_requires_u32_munging",
+             "medium msgb_large config_embedded config_requires_u32_munging", 1),
+            ("vm_pressure_events memorystatus", "vm_pressure_events jetsam memorystatus", 1),
+            ("fifo mockfs sweet_hfs fs_compression", "fifo mockfs fs_compression", 1),
+        ],
         "pexpert/pexpert/arm64/A5XELTE.h": [(
             "#define A5XELTE_VTIMER_INTID         27\n",
             """#define A5XELTE_VTIMER_INTID         30
@@ -141,36 +151,6 @@ def main():
              "\t}\n"
              "#endif\n\n"
              "#if defined(ARM64_BOARD_CONFIG_SWEET)\n//\n//\tSWEET: root on a GPT partition of the internal UFS", 1),
-        ],
-        "bsd/kern/ubc_subr.c": [
-            ("if ((cd->pageSize != PAGE_SHIFT_4K) && (cd->pageSize != PAGE_SHIFT)) {",
-             "if ((cd->pageSize != PAGE_SHIFT_4K) && (cd->pageSize != PAGE_SHIFT)\n"
-             "#if defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
-             "\t    && (cd->pageSize != 14)\n"
-             "#endif\n"
-             "\t    ) {", 1),
-            ("\t*tainted_p = VMP_CS_ALL_FALSE;\n\t*nx_p = VMP_CS_ALL_FALSE;\n\n\tfor (offset_in_page = 0;",
-             "\t*tainted_p = VMP_CS_ALL_FALSE;\n\t*nx_p = VMP_CS_ALL_FALSE;\n\n"
-             "#if defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
-             "\t/* iOS 16 hashes this shared cache in 16 KiB units; this port maps 4 KiB pages. */\n"
-             "\treturn;\n"
-             "#endif\n\n"
-             "\tfor (offset_in_page = 0;", 1),
-        ],
-        "osfmk/vm/vm_shared_region.c": [
-            ("\t/* shared regions should always enforce code-signing */\n"
-             "\tvm_map_cs_enforcement_set(sub_map, true);\n"
-             "\tassert(vm_map_cs_enforcement(sub_map));\n"
-             "\tassert(pmap_get_vm_map_cs_enforced(vm_map_pmap(sub_map)));",
-             "#if defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
-             "\t/* Lab bring-up: the 16 KiB iOS cache runs on the A8's 4 KiB VM pages. */\n"
-             "\tvm_map_cs_enforcement_set(sub_map, false);\n"
-             "#else\n"
-             "\t/* shared regions should always enforce code-signing */\n"
-             "\tvm_map_cs_enforcement_set(sub_map, true);\n"
-             "\tassert(vm_map_cs_enforcement(sub_map));\n"
-             "\tassert(pmap_get_vm_map_cs_enforced(vm_map_pmap(sub_map)));\n"
-             "#endif", 1),
         ],
         "iokit/KernelConfigTables.cpp": [
             ("#if defined(ARM64_BOARD_CONFIG_SWEET)\n",
