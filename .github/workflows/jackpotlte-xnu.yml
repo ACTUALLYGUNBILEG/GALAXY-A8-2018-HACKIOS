@@ -143,6 +143,22 @@ jobs:
               raise SystemExit(f'expected one A53 compiler flag insertion point in {path}')
           text = text.replace(old, new)
 
+          # The release manifest and host tools use macOS. Cross-compile
+          # the kernel, exported ARM64 headers and firehose for iOS 16.
+          target = 'SDKROOT=iphoneos SDKVERSION=16.0 HOST_SDKROOT=macosx'
+          for before, after, count in (
+              ('make installhdrs SDKROOT=macosx ARCH_CONFIGS="X86_64 ARM64"',
+               f'make installhdrs {target} ARCH_CONFIGS=ARM64', 1),
+              ('SDKROOT=macosx TARGET_CONFIGS=', f'{target} TARGET_CONFIGS=', 3),
+              ('-target libfirehose_kernel -sdk macosx',
+               '-target libfirehose_kernel -sdk iphoneos IPHONEOS_DEPLOYMENT_TARGET=16.0', 1),
+              ('$(SDKROOT)/System/Library/Frameworks/Kernel.framework/PrivateHeaders|$(FAKEROOT_DIR)/System/Library/Frameworks/Kernel.framework/PrivateHeaders',
+               '$(SDKROOT)/System/Library/Frameworks/Kernel.framework/|$(FAKEROOT_DIR)/System/Library/Frameworks/Kernel.framework/', 1),
+          ):
+              if text.count(before) != count:
+                  raise SystemExit(f'unexpected pinned DXB target setup for {before}')
+              text = text.replace(before, after)
+
           # Replace the donor's sed expression with literal string edits;
           # preserve all trailing include flags and handle both Apple forms.
           old_sed = "sed -i '' 's|^\\(INCFLAGS_SDK[[:space:]]*=\\) -I$(SDKROOT)/usr/local/include/\\(kernel\\)\\{0,1\\}|\\1 -I$(FAKEROOT_DIR)/usr/local/include/kernel|' \"${WORK_DIR}/xnu/makedefs/MakeInc.def\""
@@ -174,8 +190,12 @@ jobs:
         if: always()
         run: |
           mkdir -p out
-          cp -R dxb/fakeroot/System/Library/Kernels/. out/ 2>/dev/null || true
-          (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
+          # The embedded target installs mach.* at DSTROOT. Keep the
+          # existing artifact filename expected by the A8 packager.
+          kernel=out/kernel.development.a5xelte
+          cp dxb/fakeroot/mach.development.a5xelte "$kernel"
+          python3 tools/check_jackpotlte_target.py "$kernel" out/build.log
+          (cd out && shasum -a 256 kernel.* > SHA256SUMS)
 
       - name: Summarize XNU build diagnostics
         if: always()

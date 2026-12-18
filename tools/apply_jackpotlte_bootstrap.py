@@ -605,6 +605,9 @@ sweet_early_map_final(void)
 	int a8_trace = PE_parse_boot_argn("rd", a8_root, sizeof(a8_root)) &&
 	    ((proc_pid(p) == 1 && !strcmp(a8_root, "a8file")) ||
 	    (proc_pid(p) > 1 && proc_ppid(p) == 1 && !strcmp(a8_root, "a8hfsx")));
+#if XNU_TARGET_OS_IOS && XNU_PLATFORM_iPhoneOS
+	if (a8_trace) sweet_early_mark(313, "v45 iPhoneOS exec target");
+#endif
 	error = exec_activate_image(imgp);
 	if (a8_trace) sweet_early_mark(310, error == 0 ? "v44 activation returned zero" :
 	    error == EACCES ? "v44 activation EACCES" : error == ENOENT ?
