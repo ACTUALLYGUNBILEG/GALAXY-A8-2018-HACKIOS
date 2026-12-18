@@ -73,10 +73,13 @@ def main() -> None:
         if not path.is_file():
             raise SystemExit(f"required source-staging script is missing: {name}")
         output = destination / name
+        if name == "0020-stage-bearssl.sh":
+            shutil.copy2(path, output)
+            continue
+        text = path.read_text(encoding="utf-8")
         if name == "0026-stage-hfs.sh":
             # 0026-sweet-builtin-hfs.patch creates this directory for its
             # integration shims before the script stages Apple's HFS sources.
-            text = path.read_text(encoding="utf-8")
             old = """if target.exists():
     raise SystemExit(f'refusing to overwrite existing HFS sources: {target}')
 """
@@ -86,9 +89,14 @@ target.mkdir(parents=True, exist_ok=True)
 """
             if text.count(old) != 1:
                 raise SystemExit(f"unexpected HFS staging guard in {path}")
-            output.write_text(text.replace(old, new), encoding="utf-8")
-        else:
-            shutil.copy2(path, output)
+            text = text.replace(old, new)
+        # HFS and pthread each carry a private TargetConditionals.h.
+        # Select it from the same SDK as the kernel and libfirehose.
+        query = "xcrun --sdk macosx --show-sdk-path"
+        if text.count(query) != 1:
+            raise SystemExit(f"unexpected target header lookup in {path}")
+        output.write_text(text.replace(query, "xcrun --sdk iphoneos --show-sdk-path"),
+                          encoding="utf-8", newline="\n")
 
     print(f"prepared {len(chosen)} donor patches and {len(STAGE_SCRIPTS)} staging scripts")
 

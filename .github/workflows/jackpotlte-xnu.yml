@@ -86,6 +86,10 @@ jobs:
 
       - name: Configure pinned build helper for A53 CI
         run: |
+          # -nostdinc excludes the SDK. Supply just the platform header
+          # alongside XNU's Availability.h, never the userspace include tree.
+          ios_sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+          cp "$ios_sdk/usr/include/TargetConditionals.h" dxb/xnu/EXTERNAL_HEADERS/
           python3 - <<'PY'
           from pathlib import Path
 
