@@ -138,7 +138,10 @@ jobs:
           path = Path('dxb/build.sh')
           text = helper.read_text()
           old = 'ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"'
-          new = "ARCHS=arm64 VALID_ARCHS=arm64 OTHER_CFLAGS='-mkernel -nostdinc -Wno-packed -mcpu=cortex-a53 -march=armv8-a+crypto'"
+          # The public iPhoneOS SDK has no Kernel.framework. Use the
+          # same Availability.h and low-level headers as the kernel.
+          new = ("ARCHS=arm64 VALID_ARCHS=arm64 OTHER_CFLAGS='-mkernel -nostdinc -Wno-packed "
+                 "-mcpu=cortex-a53 -march=armv8-a+crypto -I$(PROJECT_DIR)/../xnu/EXTERNAL_HEADERS'")
           if text.count(old) != 1:
               raise SystemExit(f'expected one A53 compiler flag insertion point in {path}')
           text = text.replace(old, new)
