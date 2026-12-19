@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Check ARM64 build versions and the actual A8 XNU exec compile line."""
+import argparse
+from pathlib import Path
+import struct
+
+
+CONTROL = b"v45 iPhoneOS md0 control\0"
+CONTROL_ARGS = "debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT"
+CATALOG = b"v46 checking 20H392 via ext4\0"
+CATALOG_ARGS = CONTROL_ARGS + " a8catalog=1"
+
+
+def control_args(kernel):
+    return CATALOG_ARGS if CATALOG in kernel else CONTROL_ARGS
+
+
+def check_lookup(data):
+    # The A8 static test issues access(path, F_OK) twice. An open on
+    # /sbin/launchd always fails in MockFS, even after a successful lookup.
+    # mov x1, #0 / mov x16, #33 / svc #0x80
+    access = struct.pack("<III", 0xd2800001, 0xd2800430, 0xd4001001)
+    if data.count(access) != 2:
+        raise ValueError("expected two MockFS access(F_OK) probes")
+
+
+def check_control(data):
+    """Verify our static PID 1 before treating it as a whole MockFS disk."""
+    if build_version(data)[:2] != (2, 16 << 16):
+        raise ValueError("expected iPhoneOS 16.0 PID 1")
+    strings = (b"/dev/console\0", b"/dev/emmcroot0\0", b"/sbin/launchd\0",
+               b"/sbin/Launchd\0", b"A8 MD0 CASE PASS\n", b"A8 MD0 CASE FAIL\n",
+               b"A8 eMMC BOOT 4K PASS\n", b"A530N PID 1: heartbeat\n")
+    if any(s not in data for s in strings) or b"/sbin/a8launchd\0" in data:
+        raise ValueError("expected the MockFS BOOT read diagnostic only")
+    check_lookup(data)
+    # No external loader or libraries are available on this mount.
+    offset = 32
+    commands = []
+    for _ in range(struct.unpack_from("<I", data, 16)[0]):
+        cmd, size = struct.unpack_from("<II", data, offset)
+        commands.append(cmd)
+        if cmd == 0x1d:  # LC_CODE_SIGNATURE ends the CI executable
+            if size != 16:
+                raise ValueError("bad signature command")
+            start, length = struct.unpack_from("<II", data, offset + 8)
+            if not length or start + length != len(data):
+                raise ValueError("truncated or padded executable")
+        offset += size
+    if (set(commands) != {0x19, 0x32, 0x5, 0x1d} or
+            commands.count(0x5) != 1 or commands.count(0x1d) != 1):
+        raise ValueError("expected the static diagnostic command list")
+
+
+def check_source(original, prepared):
+    """Compare with the pinned clean tree, including after DXB's patch pass."""
+    for name in ("bsd/kern/ubc_subr.c", "osfmk/vm/vm_shared_region.c"):
+        if (original / name).read_bytes() != (prepared / name).read_bytes():
+            raise ValueError(f"expected unmodified {name}")
+    name = "bsd/kern/bsd_init.c"
+    source = (original / name).read_text()
+    output = (prepared / name).read_text()
+    start = source.index("if (!bsd_rooted_ramdisk()) {")
+    end = source.index("\n\t}\n", start) + len("\n\t}\n")
+    if output.count(source[start:end]) != 1 or output.count("FSIOC_KERNEL_ROOTAUTH") != 1:
+        raise ValueError("unexpected change to root authentication")
+    print("Upstream UBC, VM shared region and root authentication checks preserved")
+
+
+def build_version(data, filetype=2):
+    """Read LC_BUILD_VERSION from a thin arm64 executable or dynamic linker."""
+    if len(data) < 32:
+        raise ValueError("truncated Mach header")
+    magic, cpu, subtype, kind, count, size = struct.unpack_from("<6I", data)
+    if (magic, cpu, subtype, kind) != (0xfeedfacf, 0x100000c, 0, filetype):
+        raise ValueError(f"expected thin arm64 Mach-O type {filetype}")
+    offset, end = 32, 32 + size
+    if end > len(data) or count > size // 8:
+        raise ValueError("bad Mach-O command area")
+    targets = []
+    for _ in range(count):
+        if offset + 8 > end:
+            raise ValueError("short load command")
+        cmd, length = struct.unpack_from("<II", data, offset)
+        if length < 8 or length % 8 or offset + length > end:
+            raise ValueError("bad load command length")
+        if cmd == 0x32:  # LC_BUILD_VERSION
+            if length < 24:
+                raise ValueError("short LC_BUILD_VERSION")
+            platform, minimum, sdk, tools = struct.unpack_from("<4I", data, offset + 8)
+            if length != 24 + 8 * tools:
+                raise ValueError("bad LC_BUILD_VERSION tools")
+            targets.append((platform, minimum, sdk))
+        elif cmd in (0x24, 0x25, 0x2f, 0x30):
+            raise ValueError("unexpected legacy minimum version")
+        offset += length
+    if offset != end or len(targets) != 1:
+        raise ValueError("expected exactly one LC_BUILD_VERSION")
+    return targets[0]
+
+
+def check(data, lines):
+    platform, minimum, sdk = build_version(data)
+    if (platform, minimum) != (2, 16 << 16):
+        raise ValueError(f"expected iOS 16.0, got platform {platform}, min {minimum:#x}")
+    if any(s not in data for s in (b"v45 iPhoneOS exec target\0", CONTROL, b"v45 MockFS lookup PASS\0")):
+        raise ValueError("missing v45 iPhoneOS control or exec marker")
+    seen = False
+    for line in lines:
+        if "/bsd/kern/kern_exec.c" not in line or "clang -c " not in line:
+            continue
+        words = line.split()
+        args = set(words)
+        overrides = args | {a + b for a, b in zip(words, words[1:]) if a in ("-D", "-U")}
+        for flag in ("CONFIG_PROTECT", "CONFIG_UBSAN_MINIMAL"):
+            if ("-D" + flag not in args or "-U" + flag in overrides
+                    or any(a.startswith("-D" + flag + "=") for a in overrides)):
+                raise ValueError(f"missing or overridden {flag} on kern_exec.c")
+        if not {"-DXNU_TARGET_OS_IOS", "-DXNU_PLATFORM_iPhoneOS",
+                "-miphoneos-version-min=16.0", "-DARM64_BOARD_CONFIG_A5XELTE",
+                "-DMOCKFS", "-DCONFIG_EMBEDDED", "-DCONFIG_JETSAM"} <= args:
+            raise ValueError("missing iPhoneOS target flags on kern_exec.c")
+        if any(a.startswith(("-DXNU_TARGET_OS_OSX", "-DXNU_PLATFORM_MacOSX",
+                             "-mmacosx-version-min=", "-DSWEET_HFS")) for a in args):
+            raise ValueError("unexpected desktop target or HFS flag")
+        seen = True
+    if not seen:
+        raise ValueError("missing kern_exec.c compile command")
+    print(f"iPhoneOS arm64 kernel, minimum 16.0, SDK field {sdk:#x}, exec flags and stage 313 OK")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", action="store_true", help="compare clean and prepared XNU trees")
+    parser.add_argument("kernel", type=Path, help="kernel or clean XNU tree")
+    parser.add_argument("log", type=Path, help="build log or prepared XNU tree")
+    args = parser.parse_args()
+    if args.source:
+        check_source(args.kernel, args.log)
+    else:
+        with args.log.open(encoding="utf-8", errors="replace") as log:
+            check(args.kernel.read_bytes(), log)

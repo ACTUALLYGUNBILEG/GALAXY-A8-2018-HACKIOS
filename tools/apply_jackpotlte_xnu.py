@@ -32,6 +32,70 @@ def apply_file(tree, rel, edits):
     return path, text
 
 
+def normalize_a8_storage_hooks(tree):
+    """Keep the A8 diagnostic storage hooks unique across patcher revisions."""
+    conf_path = tree / "bsd/conf/files"
+    conf_lines = conf_path.read_text().splitlines()
+    conf_lines = [
+        line for line in conf_lines
+        if not line.startswith((
+            "bsd/dev/jackpotlte_dwmmc.c",
+            "bsd/dev/jackpotlte_emmc.c",
+        ))
+    ]
+    anchor = "bsd/dev/sweet_ufs.c"
+    if sum(line.startswith(anchor) for line in conf_lines) != 1:
+        raise SystemExit(f"{conf_path}: expected the SWEET UFS anchor exactly once")
+    anchor_index = next(i for i, line in enumerate(conf_lines) if line.startswith(anchor))
+    conf_lines[anchor_index + 1:anchor_index + 1] = [
+        "bsd/dev/jackpotlte_dwmmc.c\t\tstandard",
+        "bsd/dev/jackpotlte_emmc.c\t\tstandard",
+    ]
+    conf_text = "\n".join(conf_lines) + "\n"
+    if conf_path.read_text() != conf_text:
+        conf_path.write_text(conf_text)
+        print(f"normalized {conf_path.relative_to(tree)}")
+
+    init_path = tree / "bsd/kern/bsd_init.c"
+    init_text = init_path.read_text()
+    declaration_lines = {
+        "extern int jackpotlte_dwmmc_probe(void);",
+        "extern void jackpotlte_emmc_probe(void);",
+    }
+    call_lines = {
+        "(void)jackpotlte_dwmmc_probe();",
+        "jackpotlte_emmc_probe();",
+    }
+    init_lines = [
+        line for line in init_text.splitlines()
+        if line.strip() not in (declaration_lines | call_lines)
+    ]
+    init_text = "\n".join(init_lines) + "\n"
+    setconf_anchor = "static void\nsetconf(void)\n{"
+    if init_text.count(setconf_anchor) != 1:
+        raise SystemExit(f"{init_path}: expected setconf exactly once")
+    init_text = init_text.replace(
+        setconf_anchor,
+        "extern int jackpotlte_dwmmc_probe(void);\n"
+        "extern void jackpotlte_emmc_probe(void);\n\n"
+        + setconf_anchor,
+        1,
+    )
+    root_anchor = "\terr = IOFindBSDRoot(rootdevice, sizeof(rootdevice), &rootdev, &flags);\n"
+    if init_text.count(root_anchor) != 1:
+        raise SystemExit(f"{init_path}: expected IOFindBSDRoot call exactly once")
+    init_text = init_text.replace(
+        root_anchor,
+        "\t(void)jackpotlte_dwmmc_probe();\n"
+        "\tjackpotlte_emmc_probe();\n"
+        + root_anchor,
+        1,
+    )
+    if init_path.read_text() != init_text:
+        init_path.write_text(init_text)
+        print(f"normalized {init_path.relative_to(tree)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("xnu_tree", type=Path)
@@ -41,6 +105,22 @@ def main():
         raise SystemExit(f"{tree}: not an XNU source tree")
 
     plans = {
+        # Match the embedded syscall table (including pid_hibernate) and
+        # VM compressor interfaces for the iPhoneOS development target.
+        # The control disk is a single MockFS executable. No HFS provider
+        # is available on this board for the iPhoneOS kernel configuration.
+        "config/MASTER.arm64.a5xelte": [
+            ("medium msgb_large config_requires_u32_munging",
+             "medium msgb_large config_embedded config_requires_u32_munging", 1),
+            ("vm_pressure_events memorystatus", "vm_pressure_events jetsam memorystatus", 1),
+            ("fifo mockfs sweet_hfs fs_compression", "fifo mockfs fs_compression", 1),
+            # iPhoneOS DEVELOPMENT and DEBUG instrument integer arithmetic.
+            # Select XNU's san/memory/ubsan_minimal.c just as MASTER.arm64.iPhoneOS does.
+            ("VM_BASE dynamic_codesigning pgzalloc",
+             "VM_BASE dynamic_codesigning ubsan_minimal pgzalloc", 2),
+            ("options   CONFIG_VNODES=1024", "options   CONFIG_UBSAN_MINIMAL\t\t# <ubsan_minimal>\n"
+             "options   CONFIG_VNODES=1024", 1),
+        ],
         "pexpert/pexpert/arm64/A5XELTE.h": [(
             "#define A5XELTE_VTIMER_INTID         27\n",
             """#define A5XELTE_VTIMER_INTID         30
@@ -55,6 +135,29 @@ def main():
 #define A5_BOOT_MPIDR                 0x100
 #define A5_USE_PHYS_TIMER             1
 """, 1)],
+        "iokit/bsddev/IOKitBSDInit.cpp": [
+            ("extern boolean_t cpuid_vmm_present(void);\n",
+             "extern boolean_t cpuid_vmm_present(void);\n"
+             "#if defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
+             "extern int jackpotlte_emmc_rootdev(dev_t *dev, int mode);\n"
+             "#endif\n", 1),
+            ("#if defined(ARM64_BOARD_CONFIG_SWEET)\n//\n//\tSWEET: root on a GPT partition of the internal UFS",
+             "#if defined(ARM64_BOARD_CONFIG_A5XELTE)\n"
+             "// A8: opt-in root on the selected read-only eMMC GPT partition.\n"
+             "\tif (!strcmp(rdBootVar, \"emmcroot0\") || !strcmp(rdBootVar, \"a8hfsx\") || !strcmp(rdBootVar, \"a8file\")) {\n"
+             "\t\tOSSafeReleaseNULL(matching);\n"
+             "\t\tint emmc_error = jackpotlte_emmc_rootdev(root, !strcmp(rdBootVar, \"a8file\") ? 2 : !strcmp(rdBootVar, \"a8hfsx\"));\n"
+             "\t\tif (emmc_error) {\n"
+             "\t\t\tpanic(\"IOFindBSDRoot: A8 eMMC root unavailable: %d\", emmc_error);\n"
+             "\t\t}\n"
+             "\t\tstrlcpy(rootName, \"emmcroot0\", rootNameSize);\n"
+             "\t\tIOLog(\"BSD root: %s, major %d, minor %d\\n\", rootName, major(*root), minor(*root));\n"
+             "\t\t*oflags = 0;\n"
+             "\t\tgoto iofrootx;\n"
+             "\t}\n"
+             "#endif\n\n"
+             "#if defined(ARM64_BOARD_CONFIG_SWEET)\n//\n//\tSWEET: root on a GPT partition of the internal UFS", 1),
+        ],
         "iokit/KernelConfigTables.cpp": [
             ("#if defined(ARM64_BOARD_CONFIG_SWEET)\n",
              "#if defined(ARM64_BOARD_CONFIG_SWEET) || defined(ARM64_BOARD_CONFIG_A5XELTE)\n", 1),
@@ -179,22 +282,6 @@ def main():
              '\tprintf("SWEET AMFI: built-in interface registered (no entitlements)\\n");\n'
              '#endif\n', 1),
         ],
-        "bsd/conf/files": [
-            ("bsd/dev/sweet_ufs.c\t\t\tstandard\n",
-             "bsd/dev/sweet_ufs.c\t\t\tstandard\n"
-             "bsd/dev/jackpotlte_dwmmc.c\t\tstandard\n"
-             "bsd/dev/jackpotlte_emmc.c\t\tstandard\n", 1),
-        ],
-        "bsd/kern/bsd_init.c": [
-            ("static void\nsetconf(void)\n",
-             "extern int jackpotlte_dwmmc_probe(void);\n"
-             "extern void jackpotlte_emmc_probe(void);\n\n"
-             "static void\nsetconf(void)\n", 1),
-            ("\terr = IOFindBSDRoot(rootdevice, sizeof(rootdevice), &rootdev, &flags);\n",
-             "\t(void)jackpotlte_dwmmc_probe();\n"
-             "\tjackpotlte_emmc_probe();\n"
-             "\terr = IOFindBSDRoot(rootdevice, sizeof(rootdevice), &rootdev, &flags);\n", 1),
-        ],
         "bsd/conf/Makefile.template": [
             ("# This provider is built into SWEET; other boards use their normal kext.\n",
              "# This provider is built into SWEET and A5XELTE diagnostic kernels.\n", 1),
@@ -277,6 +364,8 @@ def main():
     for path, text in pending:
         path.write_text(text)
         print(f"updated {path.relative_to(tree)}")
+
+    normalize_a8_storage_hooks(tree)
 
     probe_path = tree / "bsd/dev/jackpotlte_dwmmc.c"
     probe_source = """/*
@@ -368,7 +457,14 @@ jackpotlte_dwmmc_probe(void)
 #endif
 """
     if probe_path.exists():
-        if probe_path.read_text() != probe_source:
+        existing_probe = probe_path.read_text()
+        legacy_probe = probe_source.replace(
+            "(requested != 1 && requested != 2)", "requested != 1", 1
+        )
+        if existing_probe == legacy_probe:
+            probe_path.write_text(probe_source)
+            print(f"updated legacy {probe_path.relative_to(tree)}")
+        elif existing_probe != probe_source:
             raise SystemExit(f"{probe_path}: refusing to replace different source")
     else:
         probe_path.write_text(probe_source)
@@ -379,6 +475,8 @@ jackpotlte_dwmmc_probe(void)
     if not emmc_source_path.is_file():
         raise SystemExit(f"missing A8 eMMC source: {emmc_source_path}")
     emmc_source = emmc_source_path.read_text()
+    for header in ("jackpotlte_ext4.h", "jackpotlte_hfsx.h"):
+        emmc_source = emmc_source.replace(f'#include "{header}"', emmc_source_path.with_name(header).read_text())
     if emmc_path.exists():
         if emmc_path.read_text() != emmc_source:
             raise SystemExit(f"{emmc_path}: refusing to replace different source")

@@ -1,5 +1,7 @@
 # SM-A530N bring-up plan
 
+Start with the [v45 build](#v45-iphoneos-build), [v44 test](#v44-full-root-exec-trace) and [v41 phone evidence](#v41-device-result). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+
 ## Scope and confidence
 
 Target only the **Samsung Galaxy A8 (2018), SM-A530N**. The upstream Linux board file is for the SM-A530F and uses the compatible strings `samsung,jackpotlte` and `samsung,exynos7885`. A public LineageOS device tree explicitly describes the SM-A530N as `jackpotlte`. This makes `jackpotlte` a good working codename, but does not prove that every F variant device-tree value applies to the Korean N variant.
@@ -58,7 +60,7 @@ The Korean `jackpotlte_kor_07` Samsung kernel device tree describes eight CPUs: 
 - Candidate v12 (`outputs/jackpotlte-xnu-8796.141.3-entry-candidate-v12-pthread-provider.img`, 17,192,976 bytes, SHA-256 `2cd53d95863631da2a8fa474af316fe6e5357dbd8ccafbc850c76390be5b96b7`) was written to BOOT by TWRP and verified by readback. The user reports that boot reached `HANDOFF TO XNU` and stopped without visible XNU stage text.
 - Candidate v12-fbfix (`outputs/jackpotlte-xnu-8796.141.3-entry-candidate-v12-fbfix.img`, 17,192,976 bytes, SHA-256 `e8915590c5e03a906675eace2fa71b512c6a8c5d7cd27000fca243d02ddbc8fd`) was installed through a TWRP ZIP with a matching BOOT readback hash. The user reports the screen goes black with one bright pixel after the Samsung splash. Binary inspection found the kernel lacked the A8 early-stage strings and final framebuffer mapping code: GitHub Actions had built without running `tools/apply_jackpotlte_bootstrap.py`. The CI workflow now applies that patch before the next kernel build. The v12-fbfix image should not be described as containing those source changes.
 
-The candidates preserve the v4 loader and its validated A530N DTBH, remove the Samsung OEM signature, and assume a live FDT `linux,initrd-start/end` range plus the provisional `0x880000000+0x20000000` XNU RAM window. Do not treat them as known-good install or recovery images. V26 remains the latest device-tested BOOT diagnostic: the HFS root mounted and BSD init returned, then a data abort occurred at stage 107. The user reports seeing v32 stage 243, followed by XNU text or a black screen without the diagnostic PID 1 heartbeat. The installer readback hash was not confirmed, so the installed candidate is not hash-verified. The image contains diagnostic PID 1, not the iOS 16 userland. Keep BOOT-only experiments, and retain the verified TWRP backup on removable storage.
+The candidates preserve the v4 loader and its validated A530N DTBH, remove the Samsung OEM signature, and assume a live FDT `linux,initrd-start/end` range plus the provisional `0x880000000+0x20000000` XNU RAM window. Do not treat them as known-good install or recovery images. At the time of v34, v26 was the last image confirmed by readback. The v34 photo shows stages 243–251. BSD init returned to AST, diagnostic PID 1 opened `/dev/console`, wrote to it, entered a sleep call and successfully wrote a heartbeat. Stage 249 is absent. The stage labels match v34, which the user reports installing, but its BOOT readback hash was not captured; the exact image is unverified. This is diagnostic PID 1, not iOS 16 userland. Keep device trials BOOT-only, and retain the verified TWRP backup on removable storage.
 - Bring up exception vectors, memory regions, early allocator, serial/framebuffer diagnostics, GIC interrupt delivery, and the physical/architected timer.
 - Boot only the primary core first. Test the provisional high-RAM window before allocator use; do not assume the lower banks or all 2 GiB of RAM2 are free.
 - Keep logging persistent so panics can be collected after returning to recovery.
@@ -66,14 +68,14 @@ The candidates preserve the v4 loader and its validated A530N DTBH, remove the S
 ### 4. Add CPU and basic I/O support
 
 - Bring up secondary Cortex-A53 and Cortex-A73 cores through the boot firmware's PSCI path, validating cluster power and coherency separately.
-- Probe storage and partition mapping from device evidence; choose a read-only diagnostic root before considering a writable filesystem. Linux's [Galaxy A8 eMMC bring-up patch set](https://lkml.rescloud.iu.edu/2206.0/01202.html) reports reliable reads and writes and a postmarketOS boot, while adding Exynos7885 FSYS/TREX clocks and the board's eMMC device-tree setup. It notes that Samsung's runtime pin-drive setup mattered and lv3 worked best on jackpotlte. Use this as hardware evidence, not proof of the XNU path: `tools/jackpotlte_emmc.c` currently relies on the bootloader's existing host setup and does only an opt-in GPT scan; it does not expose a block device yet.
+- Probe storage and partition mapping from device evidence; choose a read-only diagnostic root before considering a writable filesystem. Linux's [Galaxy A8 eMMC bring-up patch set](https://lkml.rescloud.iu.edu/2206.0/01202.html) reports reliable reads and writes and a postmarketOS boot, while adding Exynos7885 FSYS/TREX clocks and the board's eMMC device-tree setup. It notes that Samsung's runtime pin-drive setup mattered and lv3 worked best on jackpotlte. Use this as hardware evidence, not proof of the XNU path. Run #61 compiled a read-only eMMC provider, but it has not been device-tested. The v38 package below checks the first 4 KiB of BOOT through the read-only block provider.
 - Identify the panel controller, display engine, touch controller, regulators, and GPIOs from the exact A530N device tree and kernel sources.
 - Present a basic framebuffer and input events before attempting iOS userland.
 
 ### 5. Reach an iOS diagnostic shell, then GUI
 
-- After diagnostic PID 1 console output and heartbeat are confirmed, use the pinned S8 project's iPhone X 20H392 workflow as the root-image starting point: extract `OS.dmg`, `SystemOS.dmg`, `AppOS.dmg`, and `DeviceTree.d22ap.im4p` from user-supplied firmware, then build a 16 GiB case-sensitive HFS+ root image with its `mkiosroot.sh`. That workflow preserves ownership, hard links, and Cryptex shared-cache placement; its resulting root has not been adapted or tested on the A8.
-- The A8 still needs a functioning Exynos 7885 eMMC block device before it can mount that root. `tools/jackpotlte_emmc.c` currently performs an opt-in read-only GPT scan only; v32 disables that probe and boots its 8 MiB HFS+ diagnostic RAM disk. Confirm the on-device GPT and implement/test block reads before planning an iOS root mount.
+- Diagnostic PID 1 console output and heartbeat are now visible (IMG_0939, reported v34). Use the Galaxy S8 project's iPhone X 20H392 workflow as the root-image starting point: extract `OS.dmg`, `SystemOS.dmg`, `AppOS.dmg`, and `DeviceTree.d22ap.im4p` from user-supplied firmware, then build a 16 GiB case-sensitive HFS+ root image. That reference port reports the same 20H392 userland reaching the lock screen from HFS+; this validates the compatibility-root strategy, not the A8 image or its boot path. The A8 staging image has not been mounted on the phone.
+- IMG_0939 shows a diagnostic heartbeat from a reported v34 trial without a BOOT readback hash. The v37 trace panicked during the first console open. The [v38 console fix](#v38-pid-1-console-fix) is the next hardware check.
 - Use user-supplied Apple firmware; do not check IPSW contents, extracted system images, or proprietary binaries into the repository.
 - Start with launchd and diagnostics. Add display services, backboardd, and SpringBoard incrementally, recording logs and known failures.
 - Track security stubs, unavailable services, and nonfunctional hardware plainly. A booting UI is not evidence of a secure or daily-usable phone.
@@ -98,6 +100,7 @@ The intended system is the experimental **iOS 16.7.16 (20H392) iPhone X userland
 | [`ios-a5xelte` `herolte` branch](https://github.com/wardevsa/ios-a5xelte/tree/herolte) | Primary process reference: Samsung S-Boot loader in BOOT, XNU 8796 setup, diagnostics, and the underlying A5XELTE Exynos/eMMC bring-up | `herolte` is Exynos 8890 and uses UFS; the embedded A5XELTE path is Exynos 7580. Neither is Exynos 7885 |
 | [`ios-galaxy-s8`](https://github.com/Floppikrob/ios-galaxy-s8) | Samsung S-Boot → loader → XNU handoff, iPhone X iOS 16.7.16 userland, recovery-based logging, 4 KiB XNU setup | Exynos 8895 SoC, CPU/PMU startup, memory/carve-outs, UFS, touch and panel are different |
 | [`ios-v60`](https://github.com/ch1tmdgus/ios-v60) | Recent example of carrying an iOS 16/XNU port to another board and validating GUI/touch on hardware | Snapdragon 865; little A8 hardware code transfers |
+| [`hakios-xnu-kernel`](https://github.com/oosexgang/hakios-xnu-kernel) | Compare its documented separation of host tests, software rendering and device evidence | Its README reports Snapdragon 780G and XNU 12377.121.6. The A8 uses Exynos 7885, eMMC and XNU 8796.141.3. |
 | [`pixelios-kernel`](https://github.com/PixOS-Project/pixelios-kernel) | Clear shared-kernel / SoC / device-tree structure, memory captures, and staged hardware gates | Tensor G1 with fastboot, UFS, and Pixel boot flow; not an A8 donor |
 | [`hackiosx.dev`](https://hackiosx.dev/) | Porting sequence, source map, and examples of real iOS userland running on Android hardware | HackiOS's UEFI path targets a Snapdragon 778G device; use its Samsung-specific guidance only where applicable |
 
@@ -127,11 +130,11 @@ The most transferable combination is therefore the Samsung Exynos loader/XNU wor
 
 ## Initial exit criteria
 
-The diagnostic boot, live RAM-map, and reservation-parse milestones are complete: v1, v2, and v3.1 reached their screens. XNU candidate v4 passed the Samsung splash, then reached a black screen with one fixed bright pixel. V5 reached stages 1–7 and panicked when `sweet_early_map_final` found no valid table descriptor at the alias VA's L1 index. V6 fixed the L1 table issue and reached stage 20; v7 reached stage 33; v8 reached stage 42; and v9 passed stage 79 before an IOKit platform-UUID SHA-1 panic. V10 skipped that optional calculation and reached stage 82 before the CPU 0 startup timeout. V11 passed the timeout but panicked during BSD initialization because the pthread provider's function table remained null. V12 fixed the pthread-provider issue sufficiently to reach the XNU handoff in the custom loader, but no kernel stage text was visible. V12-fbfix was an earlier verified BOOT trial; v16 is the latest tested candidate and its loading-bar stall is the current result. TWRP remains available and a BOOT backup exists. Probe v3 boot-looped and must not be flashed again. A verified stock restore, GIC interrupt delivery, and allocator-safe memory ownership remain unresolved.
+The diagnostic boot, live RAM-map, and reservation-parse milestones are complete: v1, v2, and v3.1 reached their screens. XNU candidate v4 passed the Samsung splash, then reached a black screen with one fixed bright pixel. V5 reached stages 1–7 and panicked when `sweet_early_map_final` found no valid table descriptor at the alias VA's L1 index. V6 fixed the L1 table issue and reached stage 20; v7 reached stage 33; v8 reached stage 42; and v9 passed stage 79 before an IOKit platform-UUID SHA-1 panic. V10 skipped that optional calculation and reached stage 82 before the CPU 0 startup timeout. V11 passed the timeout but panicked during BSD initialization because the pthread provider's function table remained null. V12 fixed the pthread-provider issue sufficiently to reach the XNU handoff in the custom loader, but no kernel stage text was visible. V12-fbfix was an earlier verified BOOT trial; v16 later stalled at its loading bar. TWRP remains available and a BOOT backup exists. Probe v3 boot-looped and must not be flashed again. A verified stock restore, GIC interrupt delivery, and allocator-safe memory ownership remain unresolved.
 
 ## Live probe observations
 
-### Latest v26 result and next fix
+### Historical v26 panic diagnosis
 
 The read-only device hash matches the v26 BOOT image. Its photos show stages 208–211 returned, `vfs_mountroot` succeeded, `VFS_ROOT` completed, and BSD init returned. The kernel then panicked at stage 107 while entering `vm_pageout`: data abort at PC `0xfffffff0077d5a60`, LR `0xfffffff0077d4c64`, FAR `0x1a0`. Symbolizing with the exact run-36 kernel maps PC to `accelerate_entitlement_queries`, called from `ubc_cs_blob_add` during code-signature handling. That function dereferences `amfi->OSEntitlements.adjustContextWithoutMonitor`; the A5XELTE build left `amfi` null because `sweet_amfi.c` only registered its provider under the SWEET board guard. The HFS root mount is confirmed; the diagnostic PID 1 heartbeat is not visible.
 
@@ -153,7 +156,7 @@ The SM-A530N bring-up ADT now describes the Exynos 7885 embedded-MMC host at `0x
 
 GitHub Actions [run 47633415799](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/47633415799) built the v31 kernel successfully from commit `feee7972ecee893e8283ff8fc209e0c80adbea10`. The kernel SHA-256 is `f072c9f68dbe87af2ef8631381ffa4a0805160e8cff0becd7d6666a88b48b7a4`. The TWRP package is `outputs/jackpotlte-xnu-v31-emmc-gpt-final-twrp.zip` (6,361,661 bytes; SHA-256 `962afc46a9f686ae9ffcd325acc8f557f0b88db8be8afd3833a92e4aa7205e90`). Its BOOT image is `outputs/jackpotlte-xnu-v31-emmc-gpt-final.img` (25,634,832 bytes; SHA-256 `eea00bae7b03c951260df2ed0189723f1e944731c02cd87794d0e59683a6c4ed`), below the 33,554,432-byte partition limit. Static checks confirmed the kernel contains the new eMMC/GPT messages, the candidate preserves the validated loader and Exynos 7885 DTBH, the command line is `debug=0x14 cpus=1 keepsyms=1 emmcprobe=2 emmcpart=SYSTEM rd=md0`, and the TWRP installer writes BOOT only and verifies the readback hash. The HFS+ diagnostic root remains selected. V31 has not been tested on the phone; keep an eMMC root path deferred until its read-only A530N GPT scan succeeds.
 
-The latest verbose photos are not tied to a kernel hash; their stage 107 marker is printed immediately before the non-returning `vm_pageout()` loop and does not by itself show whether PID 1 started. V29's markers 232–240 identify progress inside `bsdinit_task()`, `load_init_program()`, and `execve()`. The photos supplied so far do not show those labels, so they do not confirm that the v29 trace candidate was installed.
+The earlier IMG_0906–0908 verbose photos are not tied to a kernel hash; their stage 107 marker is printed immediately before the non-returning `vm_pageout()` loop and does not by itself show whether PID 1 started. V29's markers 232–240 identify progress inside `bsdinit_task()`, `load_init_program()`, and `execve()`. Those earlier photos do not show those labels, so they do not confirm that the v29 trace candidate was installed.
 
 The v32 source candidate adds a one-shot trace around the actual `bsd_ast()` gate that calls `bsdinit_task()`: stage 241 means the BSD init gate was reached, 242 means the call is starting, and 243 means it returned. The display filter now permits stages through 260. The lower-numbered 232–240 markers then report progress inside `bsdinit_task()`, `load_init_program()`, and `execve()`; follow the labels rather than assuming every stage number increases in execution order. The user reports seeing stage 243, then XNU text or a black screen, without the PID 1 heartbeat; the installed BOOT readback hash is unconfirmed. The next candidate adds one-shot PID 1 syscall markers: 244/245 bracket `/dev/console` open and its result; 246/247 bracket the first console write and its result; 248/249 bracket the first five-second `select()` wait; 250/251 bracket the first heartbeat write and its result. These isolate console-open failure from a stuck write or sleep without changing the root device or touching eMMC.
 
@@ -212,13 +215,14 @@ early read/write memory test before general allocation. The probe does not
 initialize GIC interrupts, program a timer interrupt, test secondary CPUs, read
 storage, enter XNU, or implement an automatic reboot to recovery.
 
-### PID 1 console-open failure
+### PID 1 console and heartbeat confirmed
 
-The latest photos show stages 244–245: PID 1 enters its /dev/console open,
-and the open fails. XNU 8796.141.3 calls devfs_kernel_mount("/dev") during
-BSD startup, and devfs creates its console node during initialization. The
-CI root image builder previously omitted the /dev mountpoint, which is the
-leading cause of the failed open.
+The reported v34 photo (IMG_0939.jpeg) shows stage 243 (`bsdinit_task returned to
+AST`), stages 244–245 (`/dev/console` open succeeded), stages 246–247 (first
+console write succeeded), stage 248 (first sleep entered), and stages 250–251
+(PID 1 heartbeat write succeeded). This confirms that the diagnostic PID 1
+task is running and can use the console. It is a meaningful boot milestone,
+but it does not show iOS 16 userland or a graphical interface.
 
 GitHub Actions [run 50](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/47658943563)
 built commit 90f1a99 successfully. The CI build now creates and checks /dev
@@ -231,10 +235,1560 @@ bytes; SHA-256 b46046ba187f3aa1aa3d8faaca46f256c47ee3e7b1cc53e8e815a95616f2d38e)
 It contains the verified 25,634,832-byte BOOT image, SHA-256
 cfd6338365721689440fd23823feab679e9dc17e9f0cdc79b6048a5836f502c6. ZIP CRC
 and embedded BOOT hash checks passed. The BOOT remains below the 32 MiB
-partition limit. The diagnostic trace reports devfs mount success, ENOENT,
-ENOTDIR, or another error at stages 254–257 and retains PID 1 markers 244–251.
+partition limit. The diagnostic trace can report devfs mount success, ENOENT,
+ENOTDIR, or another error at stages 254–257 while retaining PID 1 markers
+244–251. IMG_0939 does not show stages 254–257, and no BOOT readback
+hash was captured, so the photo cannot prove which exact package produced it.
+Record the TWRP BOOT readback SHA-256 on the next install. This package remains
+an XNU bring-up diagnostic, not iOS 16 userland.
 
-The phone has not yet been booted with this candidate. After installing the
-ZIP in TWRP, read BOOT back and check its SHA-256 against the value above,
-then reboot and capture stages 244–257. This package remains an XNU bring-up
-diagnostic, not iOS 16 userland.
+### Clean PR build status (2026-12-12)
+
+PR runs 51–53 failed before Xcode because the stage-211 trace patch relied on
+brace context that changed with the donor patch stack. The patch now anchors on
+the unique memory-root section heading. Run
+[54](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48968689372)
+passed clean source preparation, Xcode selection, and diagnostic root-disk
+construction, then was cancelled during dependency setup when the next commit
+arrived. Run
+[55](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48970690472)
+passed those same steps but remained in dependency setup and did not reach XNU
+compilation before this workflow correction. The current workflow checks only
+the command-line tools needed for CI and adjusts the pinned helper to skip its
+interactive `gum` and `xcodes` checks after Xcode and `MACOS_VERSION` are set.
+Run [56](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48971263280)
+passed source prep, Xcode selection, root-disk creation, dependency verification,
+and helper configuration, then failed before XNU compilation: Apple's macOS
+13.5 KDK package installer reported an extraction error. Its 12,513-byte
+artifact contains no kernel. The workflow now expands the KDK package payload
+and stages the expected `.kdk` bundle directly, with a `System.kext` check.
+This workaround remained unverified until run #61 below passed KDK setup and compiled XNU.
+
+The first workaround push failed before creating a job in
+[run 57](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48972598205):
+the multiline replacement text was under-indented in the workflow YAML. No
+KDK extraction or XNU compilation ran. A later source revision corrected the indentation; run #58 below reached helper parsing.
+
+Run
+[58](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48972972776)
+passed source prep, Xcode selection, root-disk creation, dependency verification,
+and helper configuration, then failed parsing the generated `dxb/build.sh` at
+line 491 before `choose_xnu()` ran because the replacement lacked a trailing
+newline. Run
+[59](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48973673083)
+passed source prep and helper parsing, entered `choose_xnu()`, and attempted
+`pkgutil --expand-full`, but failed with `File exists`: the expansion
+destination was the already-created directory returned by `mktemp -d`. The KDK
+bundle was not staged and XNU compilation did not run; the artifact contains no
+kernel. Commit `a4cd861` expanded into a new child directory. Run
+[60](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48974741087)
+confirmed package expansion, but the expected `.kdk` directory name was not in
+the expanded tree. KDK staging and XNU compilation did not run; its artifact
+contains no kernel. Commit `a1b11c2` changed discovery to find `System.kext` inside the expanded KDK package and derive the bundle root. Run #61 confirmed KDK setup, `Build XNU 8796`, kernel artifact collection, and upload for commit `a1b11c26a69a049767a2fc3c4e56fa55789c2752`. GitHub reports artifact `jackpotlte-xnu-kernel` at 73,699,431 bytes with archive digest `sha256:c9452895dda9b1583f287ffbcd8d07ce4726fb0d4fbe4f5146d9ed5a48090c14`; it expires 2026-12-19. The extracted `kernel.development.a5xelte` is 16,332,784 bytes, SHA-256 `8e98bb32cccfcc9f093972b508358d5f6928e8cc0192840491e0fa95d68364a5`, matching the artifact's `SHA256SUMS`. Mach-O inspection identifies a 64-bit ARM executable (`cputype 0x0100000c`, 26 load commands). Its strings/symbols include the A8 CMD17 GPT probe, read-only `/dev/emmcroot0` provider/root hooks, and XNU's `/sbin/launchd` load path; those markers prove only that code was compiled. The artifact also contains `jackpotlte-root.cdr` (8,388,608 bytes) and `build.log` (111,806,683 bytes). The build log ends with `done building xnu` and `build.sh exit status: 0`, with non-fatal compiler/tool warnings. Run #61 confirms a clean CI compile, not a tested package or device behavior.
+
+PR run [#62](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48977790845) later completed successfully for documentation-only commit `31625198109c5787eb95d8cdbcaffe6f6ee7b43b`; the source files match run #61. It uploaded a second artifact (73,797,073 bytes; archive digest `sha256:b30b62f2b25b2e086775ac4fa1a3b8782c307b14d271a914a334cb7cc0dbf802`, expires 2026-12-19). The v36 package below uses the already-inspected run #61 artifact.
+
+### v35: read-only USERDATA GPT probe
+
+The local package is `outputs/jackpotlte-xnu-v35-userdata-gpt-twrp.zip`
+(6,361,790 bytes; SHA-256
+`1b8862f459b3635cc6fccd149ebea6ddf3571710e992d7dab5a6473a00df3cad`). Its
+embedded BOOT image is 25,634,832 bytes (SHA-256
+`ac334e50ee50a6796eca0a1da06b2a2332f4d16eb31f624a96ce81db72dc8eed`), below
+the 32 MiB BOOT limit. It reuses the v34 XNU kernel and diagnostic HFS+ RAM
+disk, with command line `debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=2
+emmcpart=USERDATA`. The probe reads the GPT header and primary partition
+entries with CMD17, validates CRCs, and reports USERDATA's starting LBA and
+sector count. Controller FIFO/status registers are used for PIO; the probe
+does not send an eMMC write command, expose a block device, select eMMC as
+root, or modify USERDATA. The TWRP ZIP writes BOOT only and checks the BOOT
+readback hash. The v35 artifact has not been installed or device-tested.
+
+The newer v36 package used the run #61 kernel. Both were GPT-only tests.
+
+### v36: run #61 kernel, read-only USERDATA GPT probe
+
+The local ignored candidate is `outputs/jackpotlte-xnu-v36-ci61-emmc-probe-twrp.zip`
+(6,361,997 bytes; SHA-256
+`79fb71e8fb4c4afafccf712f3ea58407e6cdfde134e911ec0539b0113b172ef2`). It
+contains BOOT image `outputs/jackpotlte-xnu-v36-ci61-emmc-probe.img` (25,634,832
+bytes; SHA-256
+`212db787038c1124dffc8dc84c63dac43ec45aec4be1c08de057d38704db01f2`), below
+the 32 MiB partition limit. The package embeds this same BOOT hash and its TWRP
+installer checks the written image size and readback SHA-256. The installer
+targets BOOT (`/dev/block/mmcblk0p12` or a by-name BOOT path); it does not write
+USERDATA.
+
+The image uses the run #61 ARM64 XNU kernel and 8 MiB diagnostic root disk,
+the v28 eMMC ADT, and the v34 Samsung loader/header/DTBH. The command line is
+`debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=2 emmcpart=USERDATA`. This
+leaves the diagnostic RAM disk as root. Probe mode 2 uses CMD17 reads for the
+GPT header and entries, checks CRCs, and prints the selected partition's LBA
+and sector count. It does not issue an eMMC write command, expose/select the
+eMMC root device, mount USERDATA, or modify it. Payload SHA-256 is
+`ad60b12e27f28b28c77439e813e80b7923356e208cc677003dcf60aed0522ab5`; diagnostic
+root disk SHA-256 is
+`236b99aea5c3c63cf20058d66cb085b924b9c1f0aeea7da29bfb8d7d44533a4d`.
+
+This candidate was built locally from the run #61 artifact and validated by
+the repository's image/ZIP builders. It has not been installed or device-tested.
+The untested v36 GPT-only package was superseded by v37.
+
+### v37 read-only BOOT header diagnostic
+
+**Retired after a confirmed v37 trial.** The console trace panicked before
+stage 244. See the [v38 diagnosis](#v38-pid-1-console-fix). The remaining
+v37 information documents the old build and intended test sequence.
+
+[Run #63](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48979853682)
+passed on the earlier source. [Run #64](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/48982655495)
+compiled an intermediate test that could loop at its own return instruction
+after either result. The kernel also treated write number four as a heartbeat,
+which could misidentify the storage message. Do not use that build for v37.
+
+[Run #65](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49275107279)
+built XNU 8796.141.3 at `1952752c983567a316b2b1b7c8cd35e489960031`.
+The archive matched GitHub's digest and the kernel matched `SHA256SUMS`.
+The build log ended with exit status 0. The CI artifact expires December 21.
+The local TWRP ZIP is separate from the GitHub Actions artifact.
+
+| Item | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI archive 16744814397 | 73,832,123 | `4878484a0dc868d794e81d2f442316b27c7dcd1a1a293c2086af9f00e0567ed0` |
+| `kernel.development.a5xelte` | 16,333,000 | `afd29da28231233962133f386da1dfdd46cafa528efc1e0618f4f51763bfcd04` |
+| `jackpotlte-root.cdr` | 8,388,608 | `6c9526601a1521f6269449ee3198bb5d3cdc1a3e86d9f5c95ac1d2ac84c345c2` |
+| Diagnostic PID 1 | 16,635 | `020bf899536782004f71871c884521573047ec4cc04fad80e38440715292e26b` |
+| SWEETXNU payload | 24,710,496 | `559473ca2e1cdd74631a152b0aef04ab32d682e869ade4aab7323003809b8c26` |
+| BOOT image | 25,634,832 | `7a3eee917c6ecf7621d5eaa4ea786aa39e0e17ff35f5f977a8ff5b96d9163efd` |
+| `outputs/jackpotlte-xnu-v37-boot-read-twrp.zip` | 6,363,276 | `61caf07661d19c5dcee829a3aaa78721a5a3f4b0c45c51bba8a8e6f4683ae8f5` |
+
+The local package uses the v34 shim and DTBH, the v28 eMMC ADT and the
+run #65 kernel and md0. Its exact command line is
+`debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT`.
+
+#### What the phone should show
+
+| Marker | Interpretation |
+| --- | --- |
+| 261–262 | The v37 probe starts, maps the controller and attempts the GPT header read. |
+| 263–265 | The GPT header and entry CRCs pass, BOOT is 32 MiB, and the 4 KiB read-only node is ready at 265. |
+| 266 | Setup failed. Record the label and preceding marker. An open failure is expected if the node is missing. |
+| 244–251 | Diagnostic console activity and first heartbeat before opening the block node. |
+| 267–268 | The BSD driver attempts the read. Read the result text at 268. |
+| 269 | Look for `PID 1 BOOT 4K PASS`, `OPEN FAIL`, `READ FAIL`, `DATA MISMATCH` or a result-write failure. |
+| 270 | `PID 1 heartbeat resumed` confirms the loop continued after a result, including failure. |
+
+The GPT test runs during setconf, before the lower-numbered PID 1 stages.
+Only a 269 PASS with a successful 270 confirms both the content check and
+continued activity. If the display stops, capture the whole screen including
+any panic and the last new label. For 266, investigate the controller or
+partition scan before changing filesystem code. For 265 followed by OPEN FAIL,
+check devfs and block open. A mismatch calls for checking partition selection,
+sector order and FIFO access. No filesystem mount is attempted on eMMC.
+
+The installer **replaces BOOT** on jackpotlte. It requires a 32 MiB
+`/dev/block/mmcblk0p12`, verifies the ZIP's image and reads back exactly
+25,634,832 bytes after writing. Compare the two displayed hash lines joined
+together with the BOOT row above. A whole-partition digest will include the
+remaining bytes and is a different measurement. Retain a restorable BOOT
+backup off the phone and access to TWRP before considering a trial. This
+package does not require wiping or modifying USERDATA.
+
+The running kernel uses CMD17 reads and changes host PIO control registers.
+The diagnostic exposes only the first 4 KiB of BOOT via `/dev/emmcroot0`
+(mode 0400), with no raw character node or eMMC root selection. PID 1 checks
+the Android magic, page size, padded board name and ARM64 shim signature
+in the returned buffer. These fields identify the expected layout. The
+readback hash is still required to identify the exact build.
+
+#### Host checks
+
+The extracted ZIP passed CRC and installer checks. BOOT matched the packed
+image, its ID was recomputed, and the shim and DTBH matched v34. The payload
+contained the expected arguments, the entire CI RAM disk and one byte-exact
+copy of the locally assembled Mach-O. The kernel contained the new screen
+labels. The checks below use no phone.
+
+- `python tools/check_jackpotlte_diag.py <diagnostic-mach-o> <boot.img>`
+  uses Unicorn 2.1.4 with simulated Darwin system calls. All nine cases
+  reported the expected result and two further heartbeats. Cases cover
+  success, missing node, short read, read error and five corrupted fields.
+- `python tools/check_jackpotlte_emmc.py` uses a C compiler (`CC` can be
+  `zig cc`) and ten synthetic GPT fixtures. It exercises the actual parser
+  and block strategy with simulated sector I/O, including CRC failures,
+  invalid bounds, duplicate names, read errors, write rejection and overflow.
+  It cannot exercise the real controller, kernel scheduling or TWRP.
+
+The next step after verified hardware reads is a small disposable HFSX
+fixture on a non-destructive storage path. The 16 GiB iOS image cannot fit
+in the 32 MiB BOOT partition or the 512 MiB kernel RAM window.
+
+### v38 PID 1 console fix
+
+**December 15, 2026.** The user confirmed that IMG_1129 and IMG_1130 came
+from v37. There is no independent BOOT readback hash for this trial.
+IMG_1130 shows root selection, a successful devfs mount (254), BSD init
+completion (204), entry to `vm_pageout` (107) and the init path. IMG_1129
+shows stages 238–240, 243 and a kernel data abort. No storage outcome can
+be read from these photos. The framebuffer wraps, and the numbers identify
+code paths rather than elapsed time.
+
+#### Why v37 stopped before 244
+
+| Evidence | Match in the linked run #65 kernel |
+| --- | --- |
+| PC `0xfffffff007a776d8` | `_copyinstr + 0x18` executes `str xzr, [x3]`. |
+| LR `0xfffffff0074a4060` | `_open_nocancel + 0x70`, just after the call at `0xfffffff0074a405c`. The caller sets `x3` to zero at `0xfffffff0074a4058`. |
+| ESR `0x96000045`, FAR `0`, `x3 = 0` | The store through the null length pointer faults before any path comparison. |
+| `x0 = 0x1000005c4`, `x2 = 13` | The diagnostic's `/dev/console` string at offset `0x5c4`, including its terminator. |
+
+The [ARM64 implementation](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/osfmk/arm64/copyio.c#L310-L332)
+clears the output length before validating the user address. The v37 trace in
+`tools/apply_jackpotlte_bootstrap.py` passed NULL there. Earlier host tests
+stubbed every system call, so they could exercise PID 1 but missed the kernel
+bug. Do not retest v37.
+
+[Run #66](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49335240891)
+uses source `ac4c436a4e85d44fde10703dcf1e66232bdaf7c2`. The new trace passes a writable
+`size_t`, checks the returned length and exact path, and runs only for PID 1
+with `rd=md0`. Stage 244 includes `v38`. The driver saves the setup result
+during `setconf` and displays 265 or 266 again at the first diagnostic write.
+The repeat performs no additional storage I/O. A 266 label now distinguishes
+host mapping, power, clock, transfer, timeout, GPT validation and node errors.
+
+#### v38 package and hashes
+
+Run #66 passed and uploaded the kernel and diagnostic disk. The archive
+digest matched GitHub and the kernel matched the enclosed `SHA256SUMS`.
+The local installer was built separately. See the [subsequent phone result](#v39-hfsx-lookup-test).
+
+| Item | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI archive 16782428517 | 73,542,432 | `a66e7186f830855742e70f0e1bb50bc0d526024eb6f5466ce4bbdaebdafe2900` |
+| `kernel.development.a5xelte` | 16,333,112 | `97938d0f9ccd7e17f10f15b34047db37d611afa8e5bec8725bb1d68073154886` |
+| `jackpotlte-root.cdr` | 8,388,608 | `4496d1d1d66968ba0109d68b96e00f8db5435977425ad852a717ad89f44953bc` |
+| Diagnostic PID 1 | 16,635 | `020bf899536782004f71871c884521573047ec4cc04fad80e38440715292e26b` |
+| SWEETXNU payload | 24,710,608 | `1682068536f5d4e6fbecbe7b3cd6a2abaa5c809f197addf11954afc2e5854757` |
+| BOOT image | 25,634,832 | `c5592a5bad9c5ef26d262b373c4aa43d4e229bdeff06a6529c36bf6cc56b7f45` |
+| `outputs/jackpotlte-xnu-v38-openfix-twrp.zip` | 6,363,487 | `488296044935e4cddb61bd0d6f067a90f6b975029a038aed9dec9dbec512d563` |
+
+#### v38 hardware check
+
+The local test keeps the v34 shim and DTBH, v28 ADT, HFS+ diagnostic root
+and v37 PID 1 program. Boot arguments remain
+`debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT`.
+The installer **replaces BOOT**. Keep recovery access and a restorable
+off-device BOOT backup. The local experimental backup is not stock firmware.
+No USERDATA write or wipe is needed. Capture both lines of the installer's
+BOOT readback hash and a full-screen photo after at least two heartbeat
+intervals. The installer hashes the written image length only.
+
+| Observation | What to check next |
+| --- | --- |
+| 243 then a panic | Capture PC, LR, ESR, FAR and registers together with the readback. Symbolicate against that exact kernel. |
+| 244 `v38 PID 1 console open entered` and successful 245 | The console trace got past the v37 fault and the open succeeded. |
+| 265 or 266 between 245 and 246 | 265 means the bounded block node was registered. For 266 record the full setup error, even if 270 later appears. |
+| 247 and 251 success | Diagnostic console and initial heartbeat work. This precedes the storage read. |
+| 265 then 269 OPEN FAIL | Check devfs visibility and block open. For READ FAIL, record 267 and 268 if present. For DATA MISMATCH check sector order and the header fields. |
+| 269 `PID 1 BOOT 4K PASS` and 270 `PID 1 heartbeat resumed` | The diagnostic recognized the expected BOOT layout and continued after the read. A heartbeat by itself is insufficient. |
+
+The diagnostic checks selected fields within the 4 KiB buffer. Only the
+installer's full readback identifies the BOOT image. Neither check proves
+an HFSX mount from eMMC or Apple userland execution.
+
+#### v38 host verification
+
+Run with Python assertions enabled and Unicorn 2.1.4 for the first three
+commands. Supply the unpacked development kernels, the static diagnostic
+Mach-O and the locally packed BOOT image. The parser reads the Mach-O symbol
+table and slides addresses into emulator memory. It never patches a kernel.
+
+```sh
+python tools/check_jackpotlte_console.py "$KERNEL65" --reproduce-v37
+python tools/check_jackpotlte_console.py "$KERNEL66"
+python tools/check_jackpotlte_diag.py "$DIAG" "$BOOT38"
+python tools/check_jackpotlte_emmc.py
+```
+
+The first command reproduces the exact fault PC, return address and null
+argument. The second executes the linked open wrapper with simulated VFS
+operations, including the real ARM64 `copyinstr` and `_bcopyinstr`. It also exercises
+the compiled write markers. Process identity, boot arguments, VM validation,
+write completion, stored probe status and the screen are simulated. The last
+two commands exercise the diagnostic and C parser/strategy separately.
+All 33 host cases passed, covering nine open scenarios, five write scenarios,
+nine PID 1 paths and ten synthetic disk cases. At `0xfffffff0074a445c` the
+new caller uses `mov x3, sp` before the call at `0xfffffff0074a4464`.
+The simulated console open produced 244 and 245. Simulated storage outcomes
+included PASS, OPEN FAIL, READ FAIL, DATA MISMATCH and a short result write.
+These simulations omit hardware timing, MMIO, real VFS behavior and the
+recovery installer. See the [v38 phone observations](#v39-hfsx-lookup-test).
+
+The [package checker](../tools/check_jackpotlte_package.py) rebuilt the
+payload from the exact CI inputs, compared all 11 segments including md0
+and verified the BOOT ID, shim, DTBH, ZIP CRCs and installer template.
+With the pinned donor tools available under `work/references/s8`, run
+
+```sh
+python tools/check_jackpotlte_package.py outputs/jackpotlte-xnu-v38-openfix-twrp.zip outputs/jackpotlte-ci66 outputs/jackpotlte-xnu-v34-devfs.img outputs/jackpotlte-v28-emmc.adt outputs/v37-diag-init.mach --name 'v38 A530N PID 1 open fix HFS+'
+```
+
+The original 8 MiB HFSX experiment, `jackpotlte-v38-hfsx-checked.cdr`,
+was separate from the photographed v38 HFS+ root. Retire that fixture.
+The stricter inspector found the same absent root folder count as on the
+16 GiB image. [The builder](../tools/build_jackpotlte_hfsx_fixture.py) now
+sets it on a private copy before verifying the completed disk.
+
+### v39 HFSX lookup test
+
+**Phone evidence from December 15.** IMG_1146 identifies v38 at 261.
+Stages 263 and 264 show successful CRC checks for the primary GPT header
+and entries and detection of a 32 MiB BOOT. Stage 265 reports the bounded
+read-only node ready. The RAM disk root mounted and 254 confirms devfs.
+IMG_1145 shows v38 at 244, console success at 245 and 247, heartbeat at
+251, a block read at 267–268, `PID 1 BOOT 4K PASS` at 269 and
+`PID 1 heartbeat resumed` at 270. This clears the photographed v37
+fault. The two 239/240 pairs give no errno. The photographs contain no
+installer hash or sustained timing measurement. PID 1 is the test binary.
+
+**v39 comparison trial.** Keep the v38 package available for comparison.
+The v39 TWRP ZIP replaces BOOT on the SM-A530N. Keep recovery access
+and a known-good off-device BOOT backup. No data wipe or USERDATA write.
+Record both installer hash lines and photograph the display after the
+second heartbeat. The framebuffer wraps. Look for labels in this order.
+
+| Stage | Expected result | If it differs |
+| --- | --- | --- |
+| 261 | The version label says v39 | Check BOOT readback before diagnosing the new disk. |
+| 188–195, 254 | RAM disk mounts, root vnode and devfs work | Capture the mount error or panic, including PC/LR. |
+| 244, 245, 247, 251 | v39 console label, open, write and first heartbeat | Record the last successful call. |
+| 271 | `v39 HFSX CASE PASS` | `CASE FOLDED` means both names opened. `EXACT FAIL` means the correct name failed. `LOOKUP ERROR` means an exact-name close error or an unexpected variant errno. A report write failure leaves the case result unknown. |
+| 269, 270 | `PID 1 BOOT 4K PASS`, then `PID 1 heartbeat resumed` | Check the [v38 storage labels](#v38-hardware-check) even if 271 passed. |
+
+PID 1 opens `/sbin/launchd` read-only, closes it, then expects
+`/sbin/Launchd` to fail with ENOENT. It continues to the unchanged BOOT
+test on all reported outcomes. The separate HFS+ CI control should fold
+the names. The local HFSX fixture has catalog key comparison type 0xbc
+as used by the [Apple implementation](https://github.com/apple-oss-distributions/hfs/blob/31d5ec238dfab485e78a9a30b8b92d13e8914f03/core/hfs_vfsutils.c#L414-L425).
+Both roots use the same static executable. Neither contains iOS.
+
+#### v39 package and verification
+
+[Build #67](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49454598693)
+passed at `0d4b59f22e8d1501bbdc8997355b54b231841587`. The archive digest
+matches GitHub and the kernel matches the enclosed `SHA256SUMS`. The
+static PID 1 built locally matches the CI executable byte for byte.
+The local TWRP ZIP uses the v34 loader and DTBH, v28 ADT, v39 kernel
+and the separate HFSX md0. See the [v39 device result](#v39-device-result).
+
+| Item | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `CI archive 16839989707` | 73,704,258 | `24540ebf9028acf2c519ef77df0a59377a53a6308fbfca9ec5e9d427f135f125` |
+| `kernel.development.a5xelte` | 16,333,112 | `0da390bc9b1b1d3ed78bd36f67965f880a84c73716cde0d66e4e4776cf04a989` |
+| `jackpotlte-diag.mach` | 16,635 | `b81ba2ed9dd7a12a54faeee6ca326c56657e195bb70b09e6091b00a5bc9f5cc6` |
+| `jackpotlte-v39-hfsx.cdr` | 8,388,608 | `9938320a517c31aebb6f4bd61c1503764f7cd20863247165b914eb8843512c6a` |
+| `jackpotlte-xnu-v39-hfsx.payload` | 24,710,608 | `d6b3265c1101f9ea2f67cae182c23775feda6246040189a1326cfc9268406f25` |
+| `jackpotlte-xnu-v39-hfsx.img` | 25,634,832 | `da6c90331dd4934f3b0c91464ce137bbb9399dc5d7a8eb5de87a871566640ca7` |
+| `jackpotlte-xnu-v39-hfsx-twrp.zip` | 6,363,329 | `5c99de3e690ec07ec730a0f51242e14361e35555b6b4ff8332640e247d6b439e` |
+
+**Hardware readback.** The expected TWRP lines for this exact BOOT are
+
+```text
+da6c90331dd4934f3b0c91464ce137bb
+b9399dc5d7a8eb5de87a871566640ca7
+```
+
+**Build locally.** Unpack the CI archive in `outputs/jackpotlte-ci67`.
+On Linux with hfsprogs, guestfish and Python, create a new disk and
+copy the CI executable into the location used by the checks. With the
+pinned S8 reference tools under `work/references/s8`, use the same
+v34 and v28 inputs as v38. Use a fresh output directory layout or
+unused candidate names. Creation times and volume IDs can change the
+disk, BOOT and ZIP hashes on rebuild. Use that build's own manifest.
+
+```sh
+cp -n outputs/jackpotlte-ci67/jackpotlte-diag.mach outputs/v39-diag-init.mach
+python3 tools/build_jackpotlte_hfsx_fixture.py outputs/v39-diag-init.mach outputs/jackpotlte-v39-hfsx.cdr
+python3 tools/mkpayload_jackpotlte.py \
+  outputs/jackpotlte-ci67/kernel.development.a5xelte \
+  outputs/jackpotlte-v28-emmc.adt \
+  outputs/jackpotlte-xnu-v39-hfsx.payload \
+  --cmdline 'debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT' \
+  --ramdisk outputs/jackpotlte-v39-hfsx.cdr
+python3 tools/a530n_boot.py pack \
+  outputs/jackpotlte-xnu-v34-devfs.img \
+  outputs/jackpotlte-xnu-v34-devfs-loader.img \
+  outputs/jackpotlte-xnu-v39-hfsx.img \
+  --ramdisk outputs/jackpotlte-xnu-v39-hfsx.payload
+python3 tools/make_twrp_v12_zip.py \
+  --boot outputs/jackpotlte-xnu-v39-hfsx.img \
+  --output outputs/jackpotlte-xnu-v39-hfsx-twrp.zip \
+  --name 'v39 A530N HFSX case test'
+python3 tools/check_jackpotlte_package.py \
+  outputs/jackpotlte-xnu-v39-hfsx-twrp.zip \
+  outputs/jackpotlte-ci67 \
+  outputs/jackpotlte-xnu-v34-devfs.img \
+  outputs/jackpotlte-v28-emmc.adt \
+  outputs/v39-diag-init.mach \
+  --name 'v39 A530N HFSX case test' \
+  --hfsx outputs/jackpotlte-v39-hfsx.cdr \
+  --source-commit 0d4b59f22e8d1501bbdc8997355b54b231841587 \
+  --run-id 49454598693 \
+  --manifest outputs/jackpotlte-xnu-v39-hfsx.json
+```
+
+**Host checks.** With Unicorn 2.1.4 and assertions enabled, run
+
+```sh
+python3 tools/check_jackpotlte_console.py outputs/jackpotlte-ci67/kernel.development.a5xelte
+python3 tools/check_jackpotlte_diag.py outputs/v39-diag-init.mach outputs/jackpotlte-xnu-v39-hfsx.img
+python3 tools/check_jackpotlte_hfsx.py outputs/jackpotlte-v39-hfsx.cdr outputs/v39-diag-init.mach
+python3 tools/check_jackpotlte_emmc.py
+python3 tools/check_jackpotlte_installer.py outputs/jackpotlte-xnu-v39-hfsx-twrp.zip \
+  --name 'v39 A530N HFSX case test'
+```
+
+- All 20 linked console cases, 13 PID 1 cases and 10 synthetic disk
+  cases passed. They simulate dependencies including the VFS, syscalls
+  and storage. They do not exercise the phone's HFS driver.
+- Guestfish mounted each disk read-only. Both spellings opened on the
+  HFS+ control. Only the exact spelling opened on HFSX. The diagnostic
+  hashes were identical. The fixture tests detected damaged fields,
+  a changed catalog comparison mode and an altered executable.
+- The package checker verified all 11 segments, the full BOOT header,
+  padding, BOOT ID, installer and ZIP CRCs. It rejected the HFS+ control
+  supplied as HFSX and two repacked samples with a changed header byte
+  or a changed padding byte. The original v38 package still passed.
+- The Linux [installer simulation](../tools/check_jackpotlte_installer.py)
+  passed five cases. It substitutes a temporary regular file and mock
+  recovery properties, keeps the tail intact with `conv=notrunc`, and
+  runs the matching repository template. Wrong device, wrong size and
+  bad image hash stopped before the test copy. Injected corruption
+  failed readback. A good copy printed the two expected lines. This
+  leaves TWRP, real block discovery and boot behavior untested.
+- The local `outputs/jackpotlte-xnu-v39-hfsx.json` records nine component
+  digests and sizes. Run and commit are supplied to the checker. Compare
+  both with GitHub's artifact metadata before using an unfamiliar build.
+
+#### v39 device result
+
+**December 15, 2026.** IMG_1149 identifies v39 at 261. Stages 263–265
+confirm both GPT checks and the bounded BOOT node. Stages 189 and 254
+confirm the root mount and devfs. IMG_1148 identifies v39 at 244 and
+shows 251, 271 `v39 HFSX CASE PASS`, 267–268, 269 `PID 1 BOOT 4K PASS`
+and 270 `PID 1 heartbeat resumed`. This demonstrates case-sensitive
+lookup on the HFSX RAM disk and a separate read of BOOT. The tester
+reports reliable operation. The photos provide no boot count, uptime
+measurement or installer hash. They do not show an eMMC root mount.
+
+The v39 disk starts at BOOT byte 16,358,736, which is 336 bytes into
+a 512-byte sector. Keep v39 as a control. The v40 image intentionally
+aligns the disk at a different offset.
+
+#### Reference port
+
+The [Renoir image notes](https://github.com/oosexgang/hakios-xnu-kernel/blob/e0a081abc507a8856b09576efbfb901dfc7497de/Documentation/images.md)
+inspired the local JSON manifest. Record the build commit, boot arguments
+and component digests alongside the package. Verify the actual bytes with
+the package checker. The reference's UEFI packaging and Qualcomm hardware
+differ from the A8's Samsung BOOT and Exynos loader.
+The [Renoir boot log](https://github.com/oosexgang/hakios-xnu-kernel/blob/e0a081abc507a8856b09576efbfb901dfc7497de/Documentation/darwin26-boot.md)
+reports Apple launchd treating `rd=md0` as restore mode. That observation
+comes from another Darwin release. Check this independently when testing
+20H392. The current A8 static PID 1 does not run Apple launchd.
+
+### v40 eMMC root trial
+
+**Mounted on the phone.** See [device evidence and a display limitation](#v40-device-result).
+This test asks whether XNU can mount
+HFSX using the A8 block driver and run PID 1 from that filesystem.
+v39 mounted md0 and read the BOOT header separately. v40 uses
+`debug=0x14 cpus=1 keepsyms=1 rd=a8hfsx` and has no md0 fallback.
+The diagnostic at `/sbin/launchd` is a static test executable. The
+16 GiB iOS 16.7.16 filesystem remains on the host.
+
+**Before testing on the SM-A530N**, keep working TWRP recovery and a
+known-good BOOT backup off the phone. The installer **writes BOOT**
+and checks the image-length readback on the 32 MiB mmcblk0p12.
+Read-only describes the XNU driver. This trial needs no data wipe,
+repartitioning or USERDATA write. Keep the v39 control available.
+Record both TWRP lines and the full screen, including any panic PC/LR.
+The expected readback for this exact local BOOT is
+
+```text
+a1ad5f4d34fa5bca4c0d660b3eb59d29
+da42867c243ec0ed68e2bec29caaaa1b
+```
+
+The framebuffer wraps. Read by message and call order. The table
+records the messages the kernel requests. **v40 hides 272–280.**
+Only v41 or later can display those results. A resumed heartbeat
+can follow a failed check.
+
+| Stage | Expected evidence | How to interpret a stop or error |
+| --- | --- | --- |
+| 272 | `v40 locating read-only BOOT slice` | Hidden on v40. If present alone on v41, check the controller mapping, partition slot and GPT. |
+| 273, 274 | BOOT GPT OK, then `HFSX primary and alternate headers OK` | A header read failure and a header mismatch have separate labels. Check the exact image before changing the driver. |
+| 275 | `v40 eMMC HFSX 8 MiB root selected` | Registration succeeded. This message repeats on the first PID 1 console write. |
+| 188, 277, 278, 189 | Mount starts, first root read starts and succeeds, mount returns successfully | Record stage 279 for a rejected write, out-of-range read or I/O error. Stage 276 reports a mount failure and errno category. |
+| 254, 244–245, 247, 251 | devfs, v40 eMMC console open, console write and heartbeat | A stop after mount and before 244 points to the path through devfs, exec or the first console call. |
+| 271 | `v40 HFSX CASE PASS` | The [v39 lookup outcomes](#v39-hfsx-lookup-test) still apply. |
+| 280 | `PID 1 root file 4K PASS` | Capture any open failure, read failure, mismatch or failed report. Stage 269 belongs to the BOOT header test. |
+| 270 | `PID 1 heartbeat resumed` | A further heartbeat write succeeded. The display stops logging repeated ticks. |
+
+The [payload builder](../tools/mkpayload_jackpotlte.py) puts the disk
+at bytes [16 MiB, 24 MiB) relative to the **start of BOOT**. The Android
+initrd carries the bytes after the ADT with zero padding. No SWEETXNU
+segment maps them and the ADT has no RAMDisk property. The
+[loader](../shim/jackpotlte/xnu_loader.c) copies the segments and ADT.
+A `RAMDisk device check complete` marker only records that the check ran.
+
+The [driver](../tools/jackpotlte_emmc.c) checks the primary GPT header
+and entry array CRCs, BOOT at slot 12 and its size of 65,536 sectors.
+It checks matching HFSX headers at sectors 2 and 16,382 relative to the
+slice, then publishes a root-only block node for 16,384 sectors. This
+mode has no raw character node. The [diagnostic](../shim/jackpotlte/diag-init.S)
+reopens its own file using VFS and compares the first 4096 bytes against
+the page containing the running code. That read may be cached.
+After a pass, verify actual storage geometry and the alternate header
+location before planning a [full root trial](#full-root-checks-on-2026-12-15).
+
+#### v40 package and verification
+
+[CI #68](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49458667625)
+passed at `3fc0f49d3914876459756078d865718e83cfdda2`. GitHub's archive
+digest matched the download and the kernel matched `SHA256SUMS`.
+The locally assembled eMMC PID 1 matched the CI executable byte for byte.
+Use the eMMC executable for this test. The CI HFS+ disk contains
+the earlier BOOT-header diagnostic.
+
+| Item | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `CI archive 16842433315` | 73,749,504 | `9fdffe13f8db8b031f363a09cdd39f482ecc66c5f01ee04a1251dad5c10353ad` |
+| `kernel.development.a5xelte` | 16,333,344 | `c4f111cba9bbd630c7dd58976c25374d17d3d5955100bc025a9baf6af4377fde` |
+| `jackpotlte-emmc-init.mach` | 16,635 | `793c92e0058e2b637233c47e41667d66193795522748347a3a1a01f954f971cf` |
+| `jackpotlte-v40-hfsx.cdr` | 8,388,608 | `c902dd2ed2a4c8367b8c9663e3c696ef5106b7f5cc17e1fbe2c7f184e38f7a41` |
+| `jackpotlte-xnu-v40-emmc-root.payload` | 25,124,864 | `64b882003141fcf2f5c29317f1e7168d99ab4b593ad7d27d2b8ace85f64b3a4c` |
+| `jackpotlte-xnu-v40-emmc-root.img` | 26,048,528 | `a1ad5f4d34fa5bca4c0d660b3eb59d29da42867c243ec0ed68e2bec29caaaa1b` |
+| `jackpotlte-xnu-v40-emmc-root-twrp.zip` | 6,364,047 | `13316685422b453c5a68aad8c640e50b2f8e43d1630128037fa491f932d804ea` |
+
+Use the same Linux dependencies and reference tools as the
+[v39 build](#v39-package-and-verification), plus a C compiler and
+Unicorn 2.1.4 for tests. Unpack the CI files under `outputs/jackpotlte-ci68`.
+Use fresh output names when rebuilding. Creation times and volume IDs
+can change the digests. Check the new manifest against that build.
+
+```sh
+set -eu
+ci=outputs/jackpotlte-ci68
+kernel=$ci/kernel.development.a5xelte
+init=$ci/jackpotlte-emmc-init.mach
+disk=outputs/jackpotlte-v40-hfsx.cdr
+base=outputs/jackpotlte-xnu-v34-devfs.img
+adt=outputs/jackpotlte-v28-emmc.adt
+out=outputs/jackpotlte-xnu-v40-emmc-root
+label='v40 A530N read-only eMMC HFSX root'
+
+python3 tools/build_jackpotlte_hfsx_fixture.py "$init" "$disk"
+python3 tools/mkpayload_jackpotlte.py "$kernel" "$adt" "$out.payload" \
+  --emmc-fixture "$disk" --base-boot "$base" --emmc-init "$init"
+python3 tools/a530n_boot.py pack "$base" outputs/jackpotlte-xnu-v34-devfs-loader.img \
+  "$out.img" --ramdisk "$out.payload"
+python3 tools/make_twrp_v12_zip.py --boot "$out.img" --output "$out-twrp.zip" --name "$label"
+python3 tools/check_jackpotlte_package.py "$out-twrp.zip" "$ci" "$base" "$adt" "$init" \
+  --name "$label" --hfsx "$disk" --emmc-root \
+  --source-commit 3fc0f49d3914876459756078d865718e83cfdda2 \
+  --run-id 49458667625 --manifest "$out.json"
+python3 tools/check_jackpotlte_emmc.py --boot "$out.img"
+python3 tools/check_jackpotlte_root.py "$kernel" "$out.img"
+python3 tools/check_jackpotlte_console.py "$kernel"
+python3 tools/check_jackpotlte_diag.py "$init" "$out.img"
+python3 tools/check_jackpotlte_hfsx.py "$disk" "$init"
+python3 tools/check_jackpotlte_installer.py "$out-twrp.zip" --name "$label"
+```
+
+**Host results on December 15**
+
+- The package check passed on Windows and Linux. It rebuilt all ten
+  segments and checked the ADT, padding, disk placement, BOOT, installer
+  and ZIP. All nine manifest digests matched. The v39 package still passed.
+  Read-only guestfish inspection of the slice extracted from the ZIP
+  found the exact name, rejected the case variant and matched the CI hash.
+- The C harness passed ten existing cases and twelve BOOT slice cases.
+  Four full passes matched independent reads, using 4 KiB and 64 KiB
+  requests at 512 and 4096 byte block sizes. Negative cases include bad
+  headers, GPT errors, timeouts, boundary crossings and write refusal.
+- The [ARM64 test](../tools/check_jackpotlte_root.py) ran the linked
+  root selector and first strategy read. The valid path reached
+  272–275 and 277–278. Wrong GPT slot, bad entries CRC, mismatched
+  alternate header, failed node creation and bad ADT registers stopped
+  before publication. The test substitutes sector reads and kernel services.
+- The v40 kernel passed 32 simulated console cases, including md0
+  regressions. The v40 diagnostic passed 11 syscall cases including
+  corruption at bytes 0, 2048 and 4095. The v39 regressions passed
+  20 console and 13 diagnostic cases. The HFSX corruption tests and five
+  installer simulations passed. All installer writes targeted temporary
+  regular files. The tests exclude real eMMC timing, XNU HFS mount
+  behavior, recovery and a full boot.
+
+### v40 device result
+
+**December 15, 2026.** IMG_1151 shows root selection (206–207),
+mount (188–189), root vnode setup (192–193), devfs and BSD startup.
+The wrapped screen in IMG_1150 and IMG_1151 identifies `v40 eMMC`
+at 244 and shows the console opening and writing, heartbeat (251),
+`v40 HFSX CASE PASS` (271) and `PID 1 heartbeat resumed` (270).
+Together with the absence of an md0 fallback in this build, that is
+evidence of the static PID 1 running from the eMMC-backed HFSX volume.
+The tester reports reliable operation. The photos do not measure uptime
+or repeat count. A [later TWRP readback](#measured-recovery-layout)
+independently matched the v40 image.
+
+**The 4 KiB comparison is unresolved.** The linked v40 `sweet_early_mark`
+returns for stages above 271. This hid 272–280, including the driver
+messages and both the good and bad outcomes of the file check. Either
+outcome permits 270. The earlier console tests intercepted calls before
+the range check. The [new regression test](../tools/check_jackpotlte_console.py)
+also runs the compiled formatter, captures the characters and checks row
+advance with a simulated framebuffer and display registers. It reproduces
+the cutoff in the kernel from run #68.
+
+### v41 iOS loader trial
+
+**Question for the phone** — Can the mounted volume supply a dynamic
+Mach-O and its interpreter, and can the new image issue a BSD syscall?
+Keep `rd=a8hfsx` and the same read-only 8 MiB BOOT slice. The HFSX header
+now describes three regular files and five folders excluding the root.
+The static [PID 1](../shim/jackpotlte/diag-init.S) stays at `/sbin/launchd`.
+Only if both checks pass does it fork once. Its child calls `execve` on
+`/sbin/a8launchd` with a single argument and an empty environment.
+The parent polls `wait4(WNOHANG)` on later heartbeats and retries EINTR.
+An exec error exits the child with 127. The parent reports exit versus
+signal without printing a numeric status. The kernel traces the first 64
+PID 1 writes at most, so a late exit may be invisible.
+
+The private test uses the unmodified arm64 launchd and dyld from the
+staged iPhone10,6 iOS 16.7.16 (20H392) root. The [builder](../tools/build_jackpotlte_hfsx_fixture.py)
+and [inspector](../tools/inspect_jackpotlte_hfsx.py) check their sizes
+and SHA-256 digests. The executable requests `/usr/lib/dyld`,
+`/usr/lib/libSystem.B.dylib` and `/usr/lib/libobjc.A.dylib`. The last
+two and the 3,330,359,296-byte cache set are absent. Early failure is
+expected. The child has a different PID and path from normal launchd.
+Even a successful exec cannot establish launchd service startup or
+SpringBoard. Keep the inputs, root, payload, BOOT and ZIP private.
+
+| Stage | What to look for | What the evidence supports |
+| --- | --- | --- |
+| 272–275, 277–278 | v41 BOOT selection and first strategy read | Use the [root table](#v40-emmc-root-trial) with v41 labels. Capture 274, 276 or 279 errors. |
+| 189, 244–245, 251 | Mount returns successfully, v41 console opens and heartbeat succeeds | The static parent is running. |
+| 271, 280 | `v41 HFSX CASE PASS`, then `PID 1 root file 4K PASS` | Both tests passed. On failure record the message and expect no fork. The 4 KiB read can be cached. |
+| 281 | `PID 1 fork succeeded` or failure | Parent's fork result. Child messages may appear first. |
+| 282 | `v41 child execve entered` | The child entered the exec syscall. |
+| 283, 284 | `child load_dylinker entered` and mapping result | A successful mapping alone does not prove the interpreter ran. |
+| 285 | `child execve returned success` or errno category | Check the exact error and any later exit. |
+| 286 | `a8launchd first BSD syscall` | A BSD syscall reached XNU under the new process name. The marker does not identify the syscall. |
+| 287, 288 | Shared region check or shared cache map request | Entry into a syscall. Neither confirms an available cache. |
+| 289 | `child abort_with_payload entered` | The child requested an abort. Record earlier messages too. |
+| 270, 290 | Resumed heartbeat and child exited, signaled or wait failed | The parent can stay alive after the child fails. The screen wraps and repeated ticks are quiet. |
+
+Capture the full screen after roughly 20 seconds, including the lines
+above and below the wrap. A panic needs the message and PC/LR. A stop
+before 282 calls for checking the parent tests and fork. After 285 success
+without 286, check the user entry point, initial stack, commpage and
+exception path. After 286, use the cache and child outcome to decide
+what to test next. Preserve USERDATA. A larger storage trial requires
+independent geometry checks and separate authorization.
+
+#### v41 device result
+
+On December 17, IMG_1191 and IMG_1192 showed the same v41 trace. Read
+the wrapped screen from 208 through 237, then continue at 238 at the top.
+The two views do not establish two separate boots.
+
+- 272–275, 277–278, 189 and 254 show BOOT selection, a successful first
+  read, root mount and devfs. The v41 diagnostic PID 1 reached the console.
+- 271 and 280 both passed. The parent forked (281). The child entered
+  exec (282) and the kernel mapped dyld (283–284).
+- 285 read `child execve EACCES`. At 270 the parent resumed its
+  heartbeat. At 290 it reported `child signaled and reaped`. The signal
+  number is unknown. There is no 286 or evidence that dyld issued a
+  syscall. Neither a missing cache nor a specific policy failure is
+  established by these messages.
+- TWRP readback of the first 26,048,528 bytes matched the v41 BOOT
+  digest below. The separate off-device backup
+  `outputs/jackpotlte-v41-confirmed-boot-32MiB-readback.img` matched the
+  phone's full 33,554,432-byte BOOT SHA-256
+  `31e281aab2d96e84f65a19caf8c1f90c782d1afb09dec9f7a55704a2e39b45ca`.
+  This backup restores a diagnostic environment.
+
+#### v41 package and verification
+
+[Run #69](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49540062069)
+built commit `a04428ecec0c1321154bc842e22507d2df2f9417`. The downloaded
+archive matched GitHub's SHA-256 `3cc01819aa6732cad9c3e54b89fcd906dbdff2e42561d793362c2e694d396d5a`.
+The kernel matched `SHA256SUMS`. The local init matched the eMMC CI
+binary byte for byte. The ordinary CI disk uses a different init.
+The full iOS volume remains separate. See the [device result](#v41-device-result).
+
+The local TWRP ZIP replaces BOOT on the **SM-A530N**. Keep a known-good
+off-device BOOT backup and working recovery. The installer checks the
+device codename, BOOT path, size, image hash and image-length readback.
+It does not wipe or install the full root. Keep the package private.
+Capture both readback lines for this build.
+
+```text
+b9b812b4cdbbbe9ece2be87de23f71be
+3c500cd4b6d7359850ee09a79f96a1ee
+```
+
+| Local file | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `kernel.development.a5xelte` | 16,333,640 | `64c10da7a85a75858466a460ad7263954104161be00b2cc6f71928f24e80c6ab` |
+| `v41-emmc-init.mach` | 16,635 | `4f00d2bd1b93d9ef1ae1e8dc5c99aadd79261f17aa80ee62e1135f5d489532a0` |
+| `/sbin/a8launchd` | 541,600 | `12370e5ee35bf28ae479b6c4b4455f4f4693ab803e37c5eb3032537c18cac61c` |
+| `/usr/lib/dyld` | 922,912 | `5806834564fe6462ae981d0915d612b1eb2f6f168822b5d278bee56254933757` |
+| `jackpotlte-v41-hfsx.cdr` | 8,388,608 | `f35d46df28f2047d8a71e70abfd300181c5460984bcfd1289cd769e513404b6c` |
+| `jackpotlte-xnu-v41-emmc-root.payload` | 25,124,864 | `7aed667dcc42026cfa75c5fc1e615d1b40a398e2cfc5fe6116b0882859a8bed1` |
+| `jackpotlte-xnu-v41-emmc-root.img` | 26,048,528 | `b9b812b4cdbbbe9ece2be87de23f71be3c500cd4b6d7359850ee09a79f96a1ee` |
+| `jackpotlte-xnu-v41-emmc-root-twrp.zip` | 6,888,584 | `98aa7b2d0106c8d18a5a2bf965443fae573ad9db434682c0156ccab72e13d11c` |
+
+**December 16 host checks** — Windows and Linux rebuilt the ten payload
+segments and checked the BOOT layout and ZIP. A read-only Linux guest
+mount of the slice extracted from the ZIP matched all three hashes
+and rejected the case variant. Altering either iOS executable failed
+inspection. The C storage harness passed 22 cases. The linked ARM64
+root selector passed six. All five installer simulations used temporary
+files. No test wrote a phone partition.
+
+The linked renderer accepted 270–290 and 999 and rejected 1000.
+The exec wrapper preserved nine simulated results for each of four
+process and root combinations. The diagnostic passed 17 simulated
+syscall scenarios. The [loader test](../tools/check_jackpotlte_dyld.py)
+ran the two local Mach-O files with dyld at two addresses, a synthetic
+stack and a zeroed commpage. At both addresses the first trap was
+`mprotect` for dyld's `__DATA_CONST` at offset `0x6798`. The emulator
+stopped at the trap. This does not test XNU's real exec or page mappings.
+
+To reproduce with fresh output paths, use the same host prerequisites
+as v40. Supply the local `launchd` and `dyld` under `work/v41`.
+The filesystem and ZIP metadata can change on rebuild. Use that
+build's own manifest for the readback.
+
+```sh
+set -eu
+ci=outputs/jackpotlte-ci69
+kernel=$ci/kernel.development.a5xelte
+init=$ci/jackpotlte-emmc-init.mach
+disk=outputs/jackpotlte-v41-hfsx.cdr
+base=outputs/jackpotlte-xnu-v34-devfs.img
+adt=outputs/jackpotlte-v28-emmc.adt
+out=outputs/jackpotlte-xnu-v41-emmc-root
+label='v41 A530N private iOS 16 loader test'
+
+python3 tools/build_jackpotlte_hfsx_fixture.py "$init" "$disk" --ios-bin work/v41
+python3 tools/check_jackpotlte_dyld.py work/v41
+python3 tools/mkpayload_jackpotlte.py "$kernel" "$adt" "$out.payload" \
+  --emmc-fixture "$disk" --base-boot "$base" --emmc-init "$init"
+python3 tools/a530n_boot.py pack "$base" outputs/jackpotlte-xnu-v34-devfs-loader.img \
+  "$out.img" --ramdisk "$out.payload"
+python3 tools/make_twrp_v12_zip.py --boot "$out.img" --output "$out-twrp.zip" --name "$label"
+python3 tools/check_jackpotlte_package.py "$out-twrp.zip" "$ci" "$base" "$adt" "$init" \
+  --name "$label" --hfsx "$disk" --emmc-root \
+  --source-commit a04428ecec0c1321154bc842e22507d2df2f9417 \
+  --run-id 49540062069 --manifest "$out.json"
+python3 tools/check_jackpotlte_emmc.py --boot "$out.img"
+python3 tools/check_jackpotlte_root.py "$kernel" "$out.img"
+python3 tools/check_jackpotlte_console.py "$kernel"
+python3 tools/check_jackpotlte_diag.py "$init" "$out.img"
+python3 tools/check_jackpotlte_hfsx.py "$disk" "$init"
+python3 tools/check_jackpotlte_installer.py "$out-twrp.zip" --name "$label"
+```
+
+### v42 file-backed iOS root
+
+**December 17, 2026. Host-tested only.** The v42 snapshot below predates
+the [verified file transfer and v44 trial](#v44-full-root-exec-trace).
+
+#### Measured recovery layout
+
+TWRP on the SM-A530N reported `jackpotlte`. The primary GPT header and
+entry-array CRCs matched. Recovery readback of the first 26,048,528 bytes
+of BOOT matched v40 SHA-256
+`a1ad5f4d34fa5bca4c0d660b3eb59d29da42867c243ec0ed68e2bec29caaaa1b`.
+The full partition was backed up locally as
+`outputs/jackpotlte-v40-confirmed-boot-32MiB-readback.img` and checked
+against an independent device-side hash. This restores an experimental
+diagnostic environment. The original Samsung system is a separate recovery concern.
+
+| Measurement | Read-only observation |
+| --- | --- |
+| BOOT | p12, LBA 145408–210943 inclusive, 33,554,432 bytes |
+| USERDATA | p25, LBA 8480768–61057023 inclusive, 26,919,043,072 bytes |
+| Mounted /data | Direct ext4, 6,572,032 blocks of 4096 bytes, 512-byte inodes, 8,176 inodes per group |
+| Root directory | Inode 2, one 4096-byte extent, extents flag, no index or encryption flag |
+| Available using statfs | 24,473,038,848 bytes (22.79 GiB) before staging |
+| Image | `/data/a8ios16.img` absent. No partition write or file transfer performed. |
+
+The [recovery survey](../tools/check_jackpotlte_recovery.py) reads only
+from a single USB TWRP device. It checks the model, mount, partition, size,
+geometry, superblock, group descriptor, root inode and free space.
+`--verify` additionally requires the file and hashes it in recovery.
+This check does not prove its extents are supported or that /data will
+be clean at the next boot. The December 17 mounted snapshot had
+`RECOVER` set. Running the linked selector on the PC with actual GPT and
+superblock bytes rejected it at 292. A separate in-memory simulation
+of clean unmount using the same directory metadata reached 293 and
+reported the absent file. Neither test booted v42 or modified the phone.
+
+#### Storage design
+
+The [driver](../tools/jackpotlte_emmc.c) selects `rd=a8file` explicitly.
+Its [ext4 reader](../tools/jackpotlte_ext4.h) locates one regular file
+named `a8ios16.img` under the **root of the ext4 volume**. In recovery
+that path is `/data/a8ios16.img`. The directory must remain a single
+linear 4 KiB block. The file must be unencrypted, root-owned, single-link,
+without group or other write permissions, exactly 16 GiB and fully
+allocated. The reader accepts 256- and 512-byte inodes. Its extent
+tree limits are depth two, 64 nodes and 2,048 initialized runs. It
+rejects holes, overlapping physical ranges and unsupported metadata.
+See the kernel documentation on [extent trees](https://www.kernel.org/doc/html/latest/filesystems/ext4/ifork.html)
+and [metadata checksums](https://www.kernel.org/doc/html/latest/filesystems/ext4/checksums.html).
+
+XNU exposes only the file as a read-only block device. There is no raw
+character node, RAM disk fallback, ext4 mount or journal replay in this
+mode. A selection error leads to a kernel panic. The reader checks
+the HFSX header pair and header CRC32 `cffb4548`. This cannot authenticate
+file contents. It does not check all allocation bitmaps or prove every
+extent is disjoint from filesystem metadata. Use only a trusted clean
+filesystem and independently verify the exact file SHA-256.
+
+The [non-journaled test copy](#full-root-checks-on-2026-12-15) was later
+staged as one regular file. **Never flash the raw HFSX file over p25,
+format /data or clear journal flags.** A boot requires a verified image
+and a clean unmount. A first full mount still leaves the single-core, 512 MiB memory
+window, writable runtime paths, launch policy, graphics and input to test.
+
+#### Build and host evidence
+
+[Run #71](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49787560385)
+built `d31e8946aaa2ed7b3a226f8f619d2e90f0ec3121`. It supersedes the
+cancelled run #70, whose code assumed 256-byte inodes. The local BOOT
+has ten kernel segments and the existing eMMC ADT, with no embedded
+filesystem or installer.
+
+| Item | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI archive | 73,660,381 | `a400847c0350cbaf659a4ae16cc9a05d1aa29210ed831160e3f39416da273cf4` |
+| `kernel.development.a5xelte` | 16,334,264 | `94ff1eedd0a4f2d7b5136da5eb98daa95723dcc0fdd7c149d65b588fbbc4c9c5` |
+| `jackpotlte-xnu-v42-ios-file.img` | 17,248,272 | `d27d31ffcb286019d2ec75a08fc656a3e8853730109c5ea6a078e3551a5ab621` |
+| Required `ios16-root-ro-test.img` | 17,179,869,184 | `8d6c7cc54a795e6b730bd58a1b056948a0edd6869cf73522332ba29153deec32` |
+
+- A temporary ext4 file matched the phone's block count, inode size and
+  inodes per group. A Linux guest placed the HFSX file at the volume root
+  as mode 0400, then unmounted it. All five read-only e2fsck passes succeeded.
+- The C harness ran with AddressSanitizer and UndefinedBehaviorSanitizer.
+  All 41,660 distinct pages matched at both logical block sizes (666,560
+  sector reads). It rejected the wrong GPT slot, dirty or recovery-required
+  ext4, damaged metadata and headers, timeout, invalid extents, writes and
+  out-of-range reads.
+- The linked ARM64 selector ran in Unicorn with a synthetic GPT at the
+  measured start LBA. It read 259 pages across all 129 extents. Streaming
+  all 16 GiB in logical order through the resulting extent map matched
+  the source digest. Eight negative cases covered GPT, alternate header,
+  node creation, MMIO configuration, filesystem state and the missing
+  image. With valid checksums, a journal requiring recovery stopped at
+  stage 292 and an absent filename produced `a8ios16.img missing` at 293.
+  Hardware I/O, full XNU VFS and scheduling are outside this simulation.
+- The [HFSX inspector](../tools/inspect_jackpotlte_hfsx.py) verified the
+  SystemOS symlink, both hard-link paths per cache member, architecture,
+  UUIDs and aggregate size of 44 files (3,330,359,296 bytes). It found
+  libSystem and libobjc paths in the main cache. This uses Apple's
+  [dyld cache format](https://github.com/apple-oss-distributions/dyld/blob/main/include/mach-o/dyld_cache_format.h).
+  In-memory tests rejected a mismatched hard link and a changed subcache
+  UUID. The checks do not establish that the cache will map on this kernel.
+- The [BOOT verifier](../tools/check_jackpotlte_file_boot.py) rejected a
+  v41 image given v42 inputs. In-memory changes to the ID, header, shim,
+  payload and footer also failed verification.
+- With a synthetic stack and commpage, real dyld reached the mprotect
+  trap at two slide addresses for both executable names. Separate tests
+  ran the linked formatter, 54 simulated exec outcomes and selected
+  [CI #71 instruction sequences](../tools/check_jackpotlte_ci71.py)
+  for root mode dispatch, loader results and syscall markers.
+
+#### What a future v42 phone test needs to show
+
+The full volume supplies Apple's `/sbin/launchd` as PID 1. Expect no
+diagnostic parent heartbeat. Record the full wrapped screen in time order.
+
+| Stages | Meaning |
+| --- | --- |
+| 291–293 | Locate p25, check clean ext4, then look up the image. Record the exact success or failure string. |
+| 294–296 | Parse all extents, check both HFSX headers, then register the read-only block device. |
+| 277–279, 189 | First root I/O and any later error. Only 189 confirms that vfs_mountroot succeeded. |
+| 297–299 | Enter dyld load, report mapping result, then report exec return. Mapping alone does not prove execution. |
+| 300 | First observed BSD syscall from PID 1 named launchd. The text distinguishes mprotect. |
+| 301–303 | Shared region check, cache mapping request and its return status. Keep the errno label. |
+| 304 | PID 1 entered abort_with_payload. Capture prior errors, panic text and PC/LR. |
+
+#### Reproduce the offline checks
+
+Use a fresh output basename. Set `root` to the unmodified local test
+copy and `outer` to a disposable, clean ext4 **regular file** with a fully
+allocated copy at its root. The temporary volume is not shipped. The
+ARM64 tests need Unicorn and the donor ADT parser. The linked tests require the exact CI #71, #72 or #73 kernel digest
+because instruction positions are specific to the build.
+
+```sh
+set -eu
+ci=outputs/jackpotlte-ci71
+kernel=$ci/kernel.development.a5xelte
+base=outputs/jackpotlte-xnu-v34-devfs.img
+adt=outputs/jackpotlte-v28-emmc.adt
+out=outputs/jackpotlte-xnu-v42-ios-file
+python3 tools/mkpayload_jackpotlte.py "$kernel" "$adt" "$out.payload" \
+  --cmdline 'debug=0x14 cpus=1 keepsyms=1 rd=a8file'
+python3 tools/a530n_boot.py pack "$base" outputs/jackpotlte-xnu-v34-devfs-loader.img \
+  "$out.img" --ramdisk "$out.payload"
+python3 tools/check_jackpotlte_file_boot.py "$out.img" "$ci" "$base" "$adt" --manifest "$out.json"
+python3 tools/check_jackpotlte_console.py "$kernel"
+python3 tools/check_jackpotlte_ci71.py "$kernel"
+python3 tools/check_jackpotlte_dyld.py work/v41
+python3 tools/test_jackpotlte_recovery.py
+python3 tools/inspect_jackpotlte_hfsx.py "$root" --ios-cache
+python3 tools/check_jackpotlte_emmc.py --root "$root" --outer "$outer" \
+  --boot outputs/jackpotlte-xnu-v41-emmc-root.img
+python3 tools/check_jackpotlte_root.py "$kernel" "$out.img" --outer "$outer" --root "$root" --full-hash
+```
+
+### v43 volatile iOS root
+
+**December 17, 2026. Host tests only.** The [A5 reference](https://github.com/Floppikrob/ios-galaxy-s8/blob/04b41729e89f702261e5599dbe3677e8ee5f5ee3/A5XELTE_PROGRESS.md#L73-L75)
+reported a launchd boot task failure when HFS refused a read-write
+remount. The A8 has no matching panic yet. Treat that report as a
+reason to test writable runtime paths independently. Keep v42 as a
+read-only control. The [v42 prerequisites](#measured-recovery-layout)
+apply to both versions. See [v44](#v44-full-root-exec-trace) for the later
+staging and recovery checks.
+
+#### What changes in v43
+
+The [A8 block driver](../tools/jackpotlte_emmc.c) supports an opt-in
+RAM overlay with `rd=a8file a8ram=1`. It still issues only reads to
+the physical eMMC. Boot requires the same checked ext4 file, headers
+and block map. The XNU root starts read-only. HFS can request a
+read-write upgrade through the ordinary mount path. The driver
+reports writable media through `DKIOCISWRITABLE`, which [Apple HFS
+checks during mount](https://github.com/apple-oss-distributions/hfs/blob/31d5ec238dfab485e78a9a30b8b92d13e8914f03/core/hfs_vfsops.c#L1307-L1312).
+The file-backed device has no raw character node.
+
+The driver reserves 17,039,364 bytes before registration, including the
+index and 32,768 sectors of 512 bytes. An unavailable allocation fails
+selection. Each unique modified sector takes one slot. The strategy
+mutex serializes lookup and updates. A request can write at most 64 KiB.
+It checks bounds, checks space for all new sectors, and reads any short
+tail before updating RAM. A failed request leaves its earlier sectors
+unchanged. Overwrites of existing slots still work at capacity. A full
+overlay returns `ENOSPC`. There is no eviction or writeback to the
+underlying file. Sync completes in RAM. **All changes disappear at
+restart**, including new files, settings and logs. The free-space value
+reported by HFS is unrelated to available RAM slots. Running out of
+slots can stop boot. The limit is an experimental choice within the
+current 512 MiB XNU memory window.
+
+| Marker | Interpretation |
+| --- | --- |
+| 291–295 | The shared v42 reader checks the image. The first line still says v42. |
+| 305 | RAM allocation succeeded or failed. Capture the text. |
+| 296 | Require `v43 volatile iOS root selected` for this test. The v42 message means read-only mode. |
+| 306 | The first successful root write reached RAM. It does not identify the caller. |
+| 307 | A RAM write failed. Record whether full, invalid range or another error. |
+| 308–309 | XNU entered a root read-write update at VFS_MOUNT and reported its return status. A failure before VFS_MOUNT can omit both markers. |
+
+The existing [loader markers](#what-a-future-v42-phone-test-needs-to-show)
+still apply. Capture screen order, including any wrap. A completed
+remount is separate from launchd jobs, display output and touch.
+
+#### HFSX and RAM tests
+
+- A disposable ext4 volume used the measured block count and inode
+  geometry. Its mode 0400 image occupied 133 extents and passed all
+  five read-only e2fsck phases on the outer filesystem.
+- The [host C harness](../tools/check_jackpotlte_emmc.py) passed under
+  AddressSanitizer and UndefinedBehaviorSanitizer. It checked 41,660
+  pages twice at 512 and 4096 bytes per logical block. RAM tests cover
+  collisions, partial writes, short-tail I/O failure, multi-sector
+  out-of-space rollback, overwrite at capacity, bounds and reset.
+- The [guest test](../tools/check_jackpotlte_ram_mount.py) ran the same
+  strategy and extent reader against an ext4 regular file opened read-only.
+  An isolated Linux guest mounted the HFSX volume read-only, remounted
+  read-write, wrote a file under `/private/var/tmp`, synced, unmounted
+  and read it back on a new mount. The overlay held 65 sectors. A fresh
+  process mounted the same source with zero dirty sectors and no test
+  file. The launchd and dyld SHA-256 values matched in both runs.
+  This used the Linux HFS+ driver, a synthetic GPT and simulated eMMC.
+  It did not run XNU, the Apple executables or phone hardware.
+
+[Run #72](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49847822625)
+at `5c2d99f` produced the v43 kernel with SHA-256
+`585689e2859bb470c39f82891fc1c57dbec2511a348f9f35315e84e8725432fc`.
+The local host-only BOOT SHA-256 was
+`ade5d37a6d1099e5c8d8050f59d3619a83e48435e594c4c2997d5a5074bb3a27`.
+
+### v44 full root exec trace
+
+**December 18, 2026. Device result.** The SM-A530N mounted the 16 GiB
+HFSX image and mapped the dynamic linker for Apple's launchd. XNU then
+panicked during PID 1 exec. No successful exec return, first userspace
+syscall, cache mapping, services or SpringBoard have been observed.
+
+#### Reading the photos
+
+IMG_1243 and IMG_1242 show consecutive portions of a wrapped console.
+Read the labels in execution order. The v42 and v43 strings identify
+reused code in the v44 kernel. The photos establish one trace.
+
+| Stage or message | Observation |
+| --- | --- |
+| 291–295 | ext4, the file inode, the 16 GiB extent map and both 20H392 HFSX headers passed. |
+| 305 then 296 | The RAM overlay was allocated and the volatile root selected. No 306 write or 308–309 remount is visible. |
+| 277–278, 189, 254, 204 | The first read, root mount, devfs and BSD initialization succeeded. |
+| 107, 241–242, 232–239 | The bootstrap thread entered pageout and PID 1 reached its first exec attempt. |
+| 310 ENOENT, 299 ENOENT, 240 | First attempt returned. A DEVELOPMENT kernel [tries the internal launchd name first](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/kern/kern_exec.c#L6834-L6842). The path itself was not printed. |
+| 239, 297, 298, 310 returned zero | The next attempt mapped dyld. Image activation returned zero, which alone cannot prove exec succeeded. |
+| `unexpected SIGKILL of launchd (CS_KILLED)` | The panic reports `namespace 9 code 0xe description none`. No second 299, 311 or 312 is visible. |
+
+In XNU 8796.141.3, namespace 9 is [OS_REASON_EXEC](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/sys/reason.h#L90-L96).
+Code 14 is [EXEC_EXIT_REASON_WRONG_PLATFORM](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/sys/reason.h#L244-L258).
+The [platform check](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/kern/kern_exec.c#L7389-L7428)
+is specific to the macOS target. The [PID 1 signal path](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/kern/kern_sig.c#L2056-L2074)
+can panic before `process_signature` returns and emits 311. The panic
+identifies a platform mismatch. It does not establish a bad signature,
+missing shared cache or the reason for the earlier v41 child EACCES.
+
+Two independent checks agree. The #73 `kern_exec.c` compile command
+included `-mmacosx-version-min=15.5 -DXNU_TARGET_OS_OSX -DXNU_PLATFORM_MacOSX`.
+Its linked arm64 kernel has LC_BUILD_VERSION platform 1, minimum 15.5.
+The local full HFSX image's launchd, dyld and SpringBoard each report
+platform 2, minimum iOS 16.7, SDK 16.7.3. The first two binaries match
+the original 20H392 file digests. The [HFSX inspector](../tools/inspect_jackpotlte_hfsx.py)
+checks those values and the 44 cache files with `--ios-cache`.
+
+#### Transfer and readback
+
+On December 17, TWRP received one regular file at `/data/a8ios16.img`
+on the existing p25 ext4 filesystem. It was root-owned, mode 0400,
+with one link. Recovery reported 7,286,276,096 bytes available after
+the copy. The installer checked the full file digest again before
+writing BOOT. Neither the installation nor the kernel requires a raw
+write of the HFSX image to USERDATA.
+
+[Run #73](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/49971202875)
+built `0e260ca008bb2887b3b21b5b5a39fd330609bc02`. The boot arguments were
+`debug=0x14 cpus=1 keepsyms=1 rd=a8file a8ram=1`.
+
+| Object | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI archive | 73,915,654 | `e7751869a9d088b259c422f77f80b5e3e70129353949aa3f29bfe00860af85cb` |
+| Kernel | 16,350,848 | `55f96e0f7498268c5dca728686d7fd6143a9b37fc3e4408af833c094282b6907` |
+| Local TWRP ZIP | 6,361,561 | `9f1bd69f89728e314afaf3a2835ea0a570b32530f7f9194d1b8d076b6d85b83c` |
+| BOOT image and readback prefix | 17,264,656 | `17834b416e7bfa6a1c44b3a641fcf02cc1facf46b967c1929b13e86c3d720c27` |
+| Full BOOT partition after install | 33,554,432 | `0b4fc233549cf7e831ca85b579ffe16d92d2de72c8ff0d5ace591d135d1bfa54` |
+| Local HFSX copy and staged file | 17,179,869,184 | `8d6c7cc54a795e6b730bd58a1b056948a0edd6869cf73522332ba29153deec32` |
+
+- A full readback matched the new image followed by the untouched tail
+  of the [v41 backup](#v41-device-result). The TWRP installer verifies
+  the prefix. The full partition digest depends on its previous tail.
+- The linked ARM64 reader ran on the PC using read-only samples from
+  the phone's GPT and p25. It matched 261 pages across all 130 extents
+  using 268 distinct p25 blocks. With /data mounted, the on-disk
+  journal flag correctly stopped selection at 292. Modeling a clean
+  unmount changed a private in-memory copy only. After TWRP unmounted
+  /data, the same test passed with untouched metadata, state 1 and
+  RECOVER clear. The phone then rebooted for the approved v44 trial.
+- After the panic, TWRP was reachable. A fresh read-only check on
+  December 18 matched both the full BOOT and staged file digests above.
+  The full off-device v41 backup still matched its original digest.
+  **Do not repeat the known panicking v44 install.**
+
+#### Reproduce v44 checks without flashing
+
+Use the [v42 prerequisites](#reproduce-the-offline-checks) and a fresh
+output name. The installer simulation needs Linux. The files stay local.
+
+```sh
+set -eu
+ci=outputs/jackpotlte-ci73
+kernel=$ci/kernel.development.a5xelte
+base=outputs/jackpotlte-xnu-v34-devfs.img
+adt=outputs/jackpotlte-v28-emmc.adt
+out=outputs/jackpotlte-xnu-v44-ios-ram
+label='v44 A530N iOS 16 file root RAM exec trace'
+python3 tools/mkpayload_jackpotlte.py "$kernel" "$adt" "$out.payload" \
+  --cmdline 'debug=0x14 cpus=1 keepsyms=1 rd=a8file a8ram=1'
+python3 tools/a530n_boot.py pack "$base" outputs/jackpotlte-xnu-v34-devfs-loader.img \
+  "$out.img" --ramdisk "$out.payload"
+python3 tools/make_twrp_v12_zip.py --boot "$out.img" --output "$out-twrp.zip" --name "$label"
+python3 tools/check_jackpotlte_file_boot.py "$out.img" "$ci" "$base" "$adt" \
+  --ram --exec-trace --package "$out-twrp.zip" --name "$label" --manifest "$out.json"
+python3 tools/check_jackpotlte_installer.py "$out-twrp.zip" --name "$label"
+python3 tools/test_jackpotlte_recovery.py
+python3 tools/check_jackpotlte_console.py "$kernel"
+python3 tools/check_jackpotlte_ci71.py "$kernel"
+python3 tools/check_jackpotlte_root.py "$kernel" "$out.img" --outer "$outer" --root "$root" --full-hash
+```
+
+All 14 installer scenarios passed on regular files. The linked tests
+covered 310–312 with simulated return codes and the v43 RAM strategy
+over a 133-extent fixture. These checks are separate from the phone
+trace. The [layout checker](../tools/check_jackpotlte_layout.py)
+uses USB reads in recovery. Use it only after independently verifying
+the full file. Its `--unmounted` option requires an already clean,
+unmounted p25. Neither mode changes mount state.
+
+### v45 iPhoneOS build
+
+**Scope change on December 19.** Test whether the iPhoneOS kernel can
+start the project's own standalone arm64 PID 1. XNU MockFS exposes
+one executable as `/sbin/launchd` and provides the devfs mount point.
+This test uses no Apple userspace files. It cannot mount the 16 GiB
+HFSX file. Leave that file intact for a future full-root build.
+
+| Run | What the build established |
+|---|---|
+| [#74](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50303514994) | The public iPhoneOS SDK search path lacked Availability.h for libfirehose_kernel. |
+| [#75](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50304792988) | XNU external headers resolved that include. TargetConditionals.h was still missing. |
+| [#76](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50337373504) | The kern_exec.c compile line selected iPhoneOS 16.0 on Cortex-A53. The embedded syscall table and jetsam settings were inconsistent. The donor HFS driver needed AppleKeyStore and content protection interfaces and used desktop-only encodings. No linked kernel. |
+| [#77](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50341027376) | `2e35c7f` selected embedded and jetsam settings and MockFS. Both diagnostic executables passed macOS code signature checks. The link failed on five missing UBSan overflow handlers. |
+| [#78](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50441109489) | `dad26b6` linked all five handlers. The kernel declares platform 2 and minimum 16.0. The compile log confirms Cortex-A53, iPhoneOS, embedded, MockFS, jetsam and content protection. Both diagnostic executables passed strict macOS signature verification. |
+| [#79](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50443288221) | `1a3be79` built v45.1 successfully. The signed diagnostic now uses two existence probes on MockFS. The HFSX comparison executable is byte-identical to #78. |
+
+Build #78 selects XNU's `ubsan_minimal` runtime for DEVELOPMENT and
+DEBUG, following `config/MASTER.arm64.iPhoneOS`. The compiler already
+instruments signed integer overflow for these iPhoneOS configurations.
+
+The [workflow](../.github/workflows/jackpotlte-xnu.yml) keeps the
+macOS release manifest and host tools. XNU 8796.141.3, ARM64 headers
+and libfirehose_kernel target iPhoneOS. The A8 keeps its A5XELTE
+machine overrides, one CPU, 4 KiB pages and 512 MiB RAM window.
+The build restores upstream UBC, VM shared-region and root authentication
+checks. [Source verification](../tools/check_jackpotlte_target.py)
+compares those two files and the non-RAM root authentication block
+against the clean XNU tree. It runs after source preparation and again
+at kernel collection. A full-root retest requires a compatible filesystem
+and the relevant platform protection and authentication services.
+
+The [pinned HFS source](https://github.com/apple-oss-distributions/hfs/blob/31d5ec238dfab485e78a9a30b8b92d13e8914f03/core/hfs_iokit.h)
+requires AppleKeyStore filesystem services. Run #76 specifically lacked
+`AppleKeyStore/AppleKeyStoreFSServices.h`, `cp_handle_vnop` declarations
+and the desktop HFS converter types. A working file reader alone cannot
+satisfy [XNU's root authentication contract](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/kern/bsd_init.c#L908-L929).
+The development kernel targeting iOS 16.0 and the iOS 16.7.16 files
+are distinct artifacts.
+
+#### v45 package and host verification
+
+**Use v45.1 for the next device test.** [Run #79](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50443288221)
+built commit `1a3be7941ed82d5948bc101756c9f923e1785ca2`. GitHub's archive
+digest and the three internal checksums matched. The corrected executable
+also matched an independent build with Clang 21 under WSL. The installer
+was packaged locally. Its hash identifies this specific ZIP. The kernel
+still displays v45 labels. Device execution is pending.
+
+| v45.1 file | Bytes | SHA-256 |
+|---|---:|---|
+| CI archive | 14,482,121 | `a9b7fd78397ec1b46b290f11dd5ef45d13a5d6faa8cc3a43044e2cba13ca1aed` |
+| kernel.development.a5xelte | 16,334,856 | `e3de5e305a20b6f94443173b9df6d4904241a88d452d972fd9cee16c53765515` |
+| jackpotlte-diag.mach | 16,635 | `7519137d2fdb0b5328c326f7a047ddba78b4974190d5d30bd4e0eb8de9d5d612` |
+| BOOT image | 16,674,832 | `ccce35535e2ca05bafcee3694819478031f95c3a4e8ed2a7a57276a2d7e5a8fe` |
+| jackpotlte-xnu-v45.1-iphoneos-mockfs-twrp.zip | 6,191,621 | `5da41cae92b837bd6ab7e208f801350c0c6b7d6da2d20965cdd0e9f17c3076c1` |
+
+The revised [ARM64 test](../tools/check_jackpotlte_mockfs.py) checks the
+seven syscall numbers and argument counts against the linked syscall
+table. It runs MockFS mount and lookup, confirms ENOTSUP for open and
+close, and connects the diagnostic's existence probes to the linked
+lookup routine. The executable vnode reported the expected size,
+one link and owner mode 0700. All five md0 pages mapped correctly at
+both 512 and 4,096 bytes per block. The test used those block numbers
+with the linked `mdevstrategy` and a simulated zero-padded RAM disk.
+Every byte matched. Reads spanning the end were clipped, reads at EOF
+returned no data and reads past EOF returned EINVAL. Read and page-in
+propagated simulated success and I/O errors. The allocator, vnode
+wrapping, buffer cache, device registration and cluster I/O are simulated.
+Thirteen PID 1 scenarios, the BOOT read bounds,
+console checks, nine isolated installer cases and 25 unit tests passed.
+Repacking the same inputs under WSL produced a byte-identical BOOT
+image to the Windows build. ZIP timestamps can vary.
+
+##### Retired v45 package
+
+**Retired before installation.** The original #78 package passed separate
+lookup and simulated PID 1 tests, but the simulation allowed a file open
+that MockFS cannot perform. The linked vnode operation table assigns
+`err_open` and `err_close` (ENOTSUP, 45). This would give a false failure
+at 271. v45.1 uses `access(path, F_OK)` for MockFS and requires ENOENT
+on the case variant. The HFSX comparison program is unchanged. The
+current package checker rejects the original #78 diagnostic.
+
+The archive digest matched GitHub for commit
+`dad26b6f67b02b4b10a2d511130214cf09b396bf`. All three entries in the
+archive's checksum file passed. The BOOT image and ZIP were built
+locally using the branch's stricter SM-A530N TWRP checks. ZIP timestamps
+can vary. These hashes identify the December 19 copies.
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| CI archive | 14,662,161 | `aecb5072e3f5be15ceb065a2ace1d831a26351dfcd8d2b7d9668f1fa69a44017` |
+| kernel.development.a5xelte | 16,334,856 | `10ce0deb001f6fd7c2f37eed05b3604cc8b9fd94fb0b3218af7a6c7ab113faf0` |
+| jackpotlte-diag.mach | 16,635 | `7a4b71d0d3a3d04cd341259f79c4cea9d745d2454cbced5fa8e248b0e6290929` |
+| BOOT image | 16,674,832 | `dafc35d2b4cedec69391e30cf24d7dc0697d65047027d3434f586523e7dc699c` |
+| jackpotlte-xnu-v45-iphoneos-mockfs-twrp.zip | 6,191,623 | `b3e0aa082431968b0155b123d8577e1fd765f288fb114e32934ff7dcf26086c2` |
+
+##### Reproduce v45.1
+
+To reproduce the corrected checks, use an empty output directory, the
+matching archive and the existing private v34 base, loader and v28
+ADT. The ADT helpers `adt.py` and `mkadt.py` came from the local
+`work/references/s8/ios-galaxy-s8-04b41729e89f702261e5599dbe3677e8ee5f5ee3/tools`
+directory. The ARM64 tests require Unicorn and enabled Python assertions.
+Run the installer simulation on Linux or WSL. It uses a temporary file.
+
+```sh
+set -eu
+ci=outputs/jackpotlte-ci79
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+base=outputs/jackpotlte-xnu-v34-devfs.img
+adt=outputs/jackpotlte-v28-emmc.adt
+out="$(mktemp -d)/v45"
+name='v45.1 A530N iPhoneOS 16 MockFS control'
+python3 tools/check_jackpotlte_target.py "$kernel" "$ci/build.log"
+python3 tools/mkpayload_jackpotlte.py "$kernel" "$adt" "$out.payload" \
+  --cmdline 'debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT' --ramdisk "$init"
+python3 tools/a530n_boot.py pack "$base" outputs/jackpotlte-xnu-v34-devfs-loader.img \
+  "$out.img" --ramdisk "$out.payload"
+python3 tools/make_twrp_v12_zip.py --boot "$out.img" --output "$out-twrp.zip" --name "$name"
+python3 tools/check_jackpotlte_package.py "$out-twrp.zip" "$ci" "$base" "$adt" "$init" \
+  --name "$name" --mockfs --source-commit 1a3be7941ed82d5948bc101756c9f923e1785ca2 \
+  --run-id 50443288221 --manifest "$out.json"
+python3 tools/check_jackpotlte_diag.py "$init" "$out.img"
+python3 tools/check_jackpotlte_root.py "$kernel" "$out.img"
+python3 tools/check_jackpotlte_console.py "$kernel"
+python3 tools/check_jackpotlte_mockfs.py "$kernel" "$init" --boot "$out.img"
+python3 tools/check_jackpotlte_installer.py "$out-twrp.zip" --name "$name"
+python3 -m unittest discover -s tools -p 'test_jackpotlte_*.py'
+```
+
+#### How to recognize the control
+
+Only use a matching successful build, kernel and build log. The
+[target check](../tools/check_jackpotlte_target.py) requires platform 2,
+minimum iOS 16.0, the iPhoneOS flags on kern_exec.c and the new markers.
+Use `jackpotlte-diag.mach` itself as the RAM disk. The loader zero-fills
+the last page. [Package verification](../tools/check_jackpotlte_package.py)
+with `--mockfs` checks the executable against CI, its placement, the
+ADT memory map, reconstructed BOOT, installer and ZIP. The arguments
+are `debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT`.
+The probe reads GPT and exposes only the first 4 KiB of BOOT to PID 1.
+
+| Stage | Meaning on this build |
+|---|---|
+| 313 | `v45 iPhoneOS md0 control` before activation. The v44 label on 310 is inherited. |
+| 310, 311, 312 | Check the actual return values from activation, process_signature and proc_transstart. An earlier ENOENT may precede the real attempt. |
+| 245, 247, 251 | Console open, first write and heartbeat succeeded if the messages say so. |
+| 271 | Expect `v45 MockFS lookup PASS` for an exact existence check and ENOENT on the case variant. |
+| 269, 270 | Expect `PID 1 BOOT 4K PASS` followed by a resumed heartbeat. Record failure labels as well. |
+
+The full-root exec, dyld and cache markers do not apply to this control.
+Even a successful test would leave Apple launchd, services, display
+ownership and input unconfirmed.
+
+#### Separate host storage evidence
+
+The Linux host reader matched 41,660 pages twice via a temporary
+133-extent ext4 file, including the 20H392 cache metadata. The
+[cache inspector](../tools/inspect_jackpotlte_hfsx.py) found 43 runtime
+files plus the symbols file, 51 file mappings and one dynamic configuration
+region. The span was `0xaade8000` with a maximum slide of `0x55214000`
+inside the 4 GiB range. These are static layout checks. The phone has
+yet to demonstrate mapping the cache.
+
+Run `python3 tools/inspect_jackpotlte_hfsx.py "$image" --libraries` on
+the 20H392 test copy to repeat the read-only dependency check. It uses
+the [dyld image index](https://github.com/apple-oss-distributions/dyld/blob/main/include/mach-o/dyld_cache_format.h)
+to locate each header within an executable mapping, then reads the
+[Mach-O load commands](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/EXTERNAL_HEADERS/mach-o/loader.h#L679-L698)
+across the catalog extents. This copy has 2,709 dylibs with matching
+install names and one dyld entry. All required library names resolved.
+There were 22 weak references outside the index across the cache.
+
+| Program | Direct required libraries | Required libraries including indirect imports |
+|---|---:|---:|
+| `/sbin/launchd` | 2 | 36 |
+| `SpringBoard.app/SpringBoard` | 4 | 1,003 |
+
+These counts exclude weak imports and the loader itself. The check
+does not cover symbol binding, dynamic loads, executable trust,
+entitlements, launch jobs or service availability.
+
+#### Launch configuration comparison
+
+**December 19. The existing HFSX copy fails the launch configuration
+comparison.** The archive's launch cache matches the bytes independently
+read from `System/Library/xpc/launchd.plist` in the local 20H392 OS.dmg.
+The file in `ios16-root-ro-test.img` differs. Its job dictionary omits
+two of the source jobs and changes seven other entries. No jobs were added.
+
+| Cache source | Bytes | LaunchDaemons | SHA-256 |
+|---|---:|---:|---|
+| OS.dmg and staging/os-root.tar | 1,456,980 | 532 | `810070302b5c4d7c5f00bdc8df20aaea2dd33cd8342d2402fcdf7ff6397d374c` |
+| HFSX test file | 795,217 | 530 | `7b41fa308304021a90fb8dfc4ac6224e6c1841fb73e47b7f09efbdd7167c91d1` |
+
+Run the [read-only comparison](../tools/check_jackpotlte_launch.py)
+with the extracted OS staging tar and the local HFSX copy. It checks
+the union of archive and image job paths. A nonzero exit is expected
+on this historical image.
+
+```sh
+python3 tools/inspect_jackpotlte_hfsx.py "$image" --launch-source "$staging/os-root.tar"
+```
+
+536 of 537 files compared equal. All 532 individual job plists,
+the companion `launchd.plist.sig`, launchd, dyld and SpringBoard matched
+the staging archive. This compares bytes only. It does not verify a
+signature, certify the rest of the image or explain v44's wrong-platform
+panic. Preserve the existing image for reproducibility. Any future
+full-root candidate should be built separately from unmodified sources,
+with the complete original launch configuration and platform validation.
+The v45.1 RAM disk has no dependency on these files.
+
+##### Restored launch cache on a separate PC image
+
+The PC reference image `ios16-root-original-launch.img` is 17,179,869,184
+bytes with SHA-256
+`49ec179382565256769f6d07d017dab006fbb64eaf2309f6eeb195684effbb0b`.
+It started as a verified copy of the v44 input. Only this separate
+copy received the original launch cache. The file retained inode
+321637, owner 0, group 80, mode 0644 and modification time 1777518794.
+The allocation bitmap confirmed 161 additional blocks in use.
+The Linux HFS write left the alternate volume header stale. After
+checking the four changed fields and the allocation count, the clean
+primary header was copied to the alternate location on this copy.
+
+The final checks found matching volume headers and 1,136,015 free
+4 KiB blocks. `fsck.hfsplus -f -n` reported a clean volume. A separate
+read-only guestfish mount reproduced the expected SHA-256 digests for
+the cache, launchd, dyld and SpringBoard. The case variant
+`/sbin/Launchd` did not exist. The archive comparison passed for all
+537 files with 532 jobs and zero missing, extra or changed entries.
+This image remains off-device. No change was made to the expected
+digest for the older file-root installer.
+
+Run these checks on local regular files. Set `reference` to the new
+PC image and `staging` to the directory containing the original tar.
+
+```sh
+fsck.hfsplus -f -n "$reference"
+python3 tools/inspect_jackpotlte_hfsx.py "$reference" --libraries --launch-source "$staging/os-root.tar"
+python3 tools/check_jackpotlte_emmc.py --root "$reference" --launch-source "$staging/os-root.tar"
+```
+
+The last command exercised the A8 driver's C read strategy with a
+synthetic GPT and the regular file backing it. All 46,746 distinct
+4 KiB pages touched by the inspector matched direct reads in both
+512-byte and 4 KiB block modes, for 747,936 simulated sector reads.
+This covers the inspected metadata, launch files and library headers.
+It does not exercise the phone's ext4 map or physical eMMC controller.
+
+### iOS 20H392 root-image preparation
+
+The local iPhone X 16.7.16 IPSW is 6,171,035,648 bytes (SHA-256
+`ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb`). Its
+OS image member, `087-86698-044.dmg`, is 4,730,814,044 bytes (SHA-256
+`80f426d5b8fca8552f95be427434f1911dbb4c2c6d28aad94f2426ddd0c92483`). The
+APFS inspection utility identifies volume `SydneyUpdate20H392.D22D221OS`, role
+System, with 5,259,272,192 bytes reported as consumed.
+
+The full-tree `ipsw mount fs` and `ipsw extract --files --dmg fs` attempts did
+not produce a readable APFS tree. A current Windows `ipsw` 3.1.758 binary
+also succeeded with ranged extraction: it fetched `/sbin/launchd` (541,600
+bytes) using 20 HTTP range requests and 3,651,166 transferred bytes from the
+6,171,035,648-byte IPSW. Mach-O inspection reports `AARCH64, ARM64`, an iOS
+minimum version of 16.7, and dependencies on `/usr/lib/dyld`,
+`libSystem.B.dylib`, and `libobjc.A.dylib`.
+
+The full arm64 dyld cache was separately extracted from `SystemOS.dmg`. Its 44
+main, subcache, symbols, data, and link-edit files total 3,330,359,296 bytes.
+The `.28.dyldlinkedit`, `.42.dyldlinkedit`, and `.symbols` files were stored as
+APFS `decmpfs` type-14 LZBITMAP data in resource forks, which Windows 7-Zip
+initially left as zero-byte placeholders. The new helper
+`tools/restore_decmpfs_lzbitmap.py` reconstructs those streams and recognizes
+the `0xFF` raw-block marker; it restored all three to the exact uncompressed
+sizes in their APFS headers. `ipsw dyld info --dylibs` then parsed the cache
+successfully and listed the iOS 16 system libraries, including
+`libsystem_kernel.dylib` version `8796.142.1.703.8`. This validates static
+extraction and cache structure; it does not establish that launchd can run on
+the A8 kernel.
+
+The ranged `ipsw` path preserves permission bits but not owners, symlink
+aliases, or other filesystem metadata. Windows 7-Zip exposes Unix mode bits but
+does not provide owner IDs for staging the complete tree. This was resolved
+for the local build by mounting the OS, SystemOS, and AppOS APFS volumes with
+`apfs-fuse`, staging their trees with numeric ownership, and generating the
+Cryptex aliases and compatibility tweaks from the Galaxy S8 reference layout.
+
+The resulting local image is
+`F:\hackios-ios16-20H392-root-build\ios16-root.img`: a 17,179,869,184-byte
+(16 GiB) journaled, case-sensitive HFSX volume. Its SHA-256 is
+`feb814759742c73ca914b6ec21b8cd7f9980c0156670f709083d7e53af67f24e`. Read-only
+guestfish inspection confirms `/sbin/launchd`,
+`/System/Library/CoreServices/SpringBoard.app/SpringBoard`, the root dyld cache,
+and the SystemOS Cryptex dyld cache are present; the volume reports about 4.4
+GiB free. `fsck.hfsplus -f -y` reports the volume OK after repair. A subsequent
+`fsck.hfsplus -f -n` still reports `Volume header needs minor repair` and
+`invalid primary VHB at 2 result 35`, despite the repair-mode check succeeding.
+Keep this warning visible and resolve or independently validate it before
+calling the filesystem clean or using it for a device boot.
+
+#### Independent read-only check on 2026-12-14
+
+The full image SHA-256 still matches the value above. Run
+`python tools/inspect_jackpotlte_hfsx.py <image>` on the raw file. The inspector
+found identical 512-byte header copies, 4,194,304 allocation blocks of 4 KiB
+and 1,136,176 free blocks in both the header and bitmap. All 18,975 catalog
+leaves linked correctly. Their 642,730 records paired each object with its
+thread, covering 184,161 files and 137,203 folders plus the root. Both
+`/sbin/launchd` (541,600 bytes) and SpringBoard (112,960 bytes) have ARM64
+Mach-O headers, owner/group 0 and mode 0755.
+
+The [journal flags](https://github.com/apple-oss-distributions/hfs/blob/main/core/hfs_format.h)
+are 0x5, including the initialization bit. A read-only Linux
+`fsck.hfsplus -f -n -d -c 128m` still gave primary VHB result 35.
+As controls, two fresh, empty journaled HFSX files created with
+`mkfs.hfsplus -s -J` at 128 MiB and 16 GiB reproduced the same error under
+`fsck.hfsplus -f -n -d` (Ubuntu hfsprogs 540.1.linux3-6build1). A 128 MiB test matrix reproduced result 35 only
+with journaling enabled, for both HFS+ and HFSX. Both non-journaled controls
+passed. SHA-256 stayed unchanged for each control during verification.
+Live-mode verification (`fsck.hfsplus -l -f -n -d`) on the staged image
+passed. This mode omits the offline journal check in the Linux 540.1
+[checker source](https://deb.debian.org/debian/pool/non-free/h/hfsprogs/hfsprogs_540.1.linux3.orig.tar.gz).
+The pattern suggests an issue with the journal check. It does not rule out image-specific issues.
+The inspector does not check all data extents, replay a journal or validate
+a kernel mount. Keep the source image unchanged.
+
+An independent `guestfish --ro` mount on Linux gave identical file sizes,
+modes, owners and SHA-256 for launchd and SpringBoard. It also found
+`/usr/lib/dyld`, both dyld cache paths, `/dev`, `/private/var` and the
+`/var` symlink to `private/var`. The next filesystem check is an independent
+journal-aware check or a read-only target mount of a disposable test image.
+Do not mark the source image clean on the strength of the live check.
+
+#### Full root checks on 2026-12-15
+
+The earlier warning had two separate causes. Keep the original image intact.
+
+1. **Host checker.** With GCC 15.2 and LTO, the Linux checker reported
+   primary header result 35 even on a disposable journaled control.
+   A trace showed `GetJournalInfoBlock` reading signature 0x5848 instead
+   of 0x4858, returning -50 and leaving sector 2 in the active buffer list.
+   A later `CacheRead` returned EDEADLK. The default “Journal is empty”
+   message can appear even after the journal read fails. Rebuilding the
+   same source with `-fno-strict-aliasing` gave journal result zero,
+   JIB flags 5 and a block size of 4096. Neither build changed the test
+   volume during verification. Both rejected a copy with its primary
+   signature zeroed, with result -60. No checker was installed system-wide.
+2. **Image metadata.** The new checker and the independent catalog walk
+   agreed on the root directory. CNID 2 had the right valence of 19, but
+   its subfolder count flag and count were zero. The other 137,203 folders
+   were consistent. The [format definition](https://github.com/apple-oss-distributions/hfs/blob/31d5ec238dfab485e78a9a30b8b92d13e8914f03/core/hfs_format.h#L319-L379)
+   defines that flag and the count. The inspector rejects directory hard
+   links, since it only counts direct folders in this staging layout.
+
+For reproduction, extract the [Debian 540.1.linux3-6 source package](https://deb.debian.org/debian/pool/non-free/h/hfsprogs/)
+including the Debian patch series with `dpkg-source -x`. Run in the extracted
+source directory with an absolute path to a regular image. To reproduce
+the result 35 control, omit only `-fno-strict-aliasing` and rebuild from clean.
+
+```sh
+make clean
+CFLAGS="-O2 -g -flto=auto -ffat-lto-objects -fno-strict-aliasing" make -j6
+./fsck_hfs.tproj/fsck_hfs -f -n -d -c 128m "$IMAGE"
+```
+
+The [copy tool](../tools/prepare_jackpotlte_20h392_copy.py) accepts only
+the exact original above. Use Python 3.11+ and a new output path each time.
+Both outputs are 16 GiB raw files. The non-journaled test copy was
+subsequently staged as a regular file for the v44 device trial.
+
+```sh
+python tools/prepare_jackpotlte_20h392_copy.py ios16-root.img ios16-root-counted.img
+python tools/prepare_jackpotlte_20h392_copy.py ios16-root.img ios16-root-ro-test.img --readonly-root
+python tools/inspect_jackpotlte_hfsx.py ios16-root-ro-test.img
+python tools/check_jackpotlte_emmc.py --root ios16-root-ro-test.img
+```
+
+| Local file | SHA-256 | Read-only results |
+| --- | --- | --- |
+| `ios16-root-counted.img` | `94446c202d5b7f74eec7ea03307ca534edde93b8002d205dc81ccc603354536f` | Rebuilt checker and guestfish pass. Default LTO build still reports 35. |
+| `ios16-root-ro-test.img` | `8d6c7cc54a795e6b730bd58a1b056948a0edd6869cf73522332ba29153deec32` | Stock and rebuilt checker pass. Guestfish opens the exact name and rejects the case variant. |
+
+The counted copy differs at offsets 752369703 and 752369787 only
+(flag 0x10 and count 13). The read-only test variant additionally clears
+the journaled bit in both volume headers, preserving file allocations.
+Reversing these four byte changes in the hash stream reproduces the original
+SHA-256. This is specific to the cleanly unmounted source with an unused
+internal journal marked for initialization. Never apply this method to an
+active or dirty volume. The file itself has no write protection.
+
+The reason to test this variant is XNU's `MNT_RDONLY | MNT_ROOTFS` mount.
+The volume has last-mounted tag `fsck`. Apple's [late journal path](https://github.com/apple-oss-distributions/hfs/blob/31d5ec238dfab485e78a9a30b8b92d13e8914f03/core/hfs_vfsutils.c#L2631-L2677)
+can attempt initialization on root even when read-only. The provider rejects
+writes. Later, v44 mounted the non-journaled file with a volatile
+overlay. That trial did not test journal initialization.
+
+Both copies returned identical SHA-256 values for launchd, dyld and
+SpringBoard through read-only guestfish. The [host provider test](../tools/check_jackpotlte_emmc.py)
+fed the non-journaled copy through the project's C GPT parser and block
+strategy using a synthetic, exactly 16 GiB USERDATA entry. All 41,477
+distinct 4 KiB pages touched by inspection matched independent reads
+at 512 and 4096 byte logical block sizes (663,632 sector reads). This
+covers the header pair, bitmap, inline catalog and three binaries.
+Writes and a read past the end failed. This test omits MMIO, real GPT
+geometry, physical timing and XNU VFS. Before any real root trial,
+check the partition size and the alternate volume header. The historical
+v12 recovery log reports /data on mmcblk0p25 as 24,739 MB. This is a
+filesystem size report, not exact GPT geometry. The general `rd=emmcroot0` path exposes
+the entire selected partition. The v40 and v41 BOOT slice has a fixed limit. A larger partition
+puts its last sector beyond this image's alternate header. Check both
+boundaries and use a size-limited read-only view for any mismatched medium.
+The [December 17 survey](#measured-recovery-layout) supersedes the
+historical size estimate. The v42 reader limits access to the file length.
+
+#### iOS filesystem boundary
+
+This image is a HFSX compatibility copy populated from the IPSW's APFS System,
+SystemOS, and AppOS trees, not the original APFS volume group. Apple's
+platform-security documentation describes iOS storage as APFS System and Data
+volumes, with signed-system-volume protection on iOS 15 and later. However, the
+Galaxy S8 reference port reports running the same iPhone X 20H392 userland from
+a case-sensitive HFS+ root through the lock screen. That is evidence that the
+extracted HFS+ route can work without an APFS VFS driver; it does not prove this
+A8 image or its launch policy. The [corrected copies](#full-root-checks-on-2026-12-15)
+address the host warnings. [v44](#v44-full-root-exec-trace) confirmed the
+full-root mount on this A8. Apple launchd execution, shared cache mapping
+with 4 KiB pages and writable runtime paths still need device evidence.
+The [launch configuration](#launch-configuration-comparison) also differs
+from the source. See Apple's [APFS volume
+roles](https://support.apple.com/guide/security/role-of-apple-file-system-seca6147599e/web)
+and [signed-system-volume security](https://support.apple.com/guide/security/signed-system-volume-security-secd698747c9/web),
+the [Galaxy S8 root builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),
+and its [A5XELTE bring-up record](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/A5XELTE_PROGRESS.md).
+
+v38 and v39 use md0. v40 and v41 select a BOOT slice. v42 through v44
+read a regular file inside the existing ext4 filesystem. v45 uses md0
+with the standalone MockFS diagnostic. Only the
+non-journaled 20H392 test copy was staged. No raw partition replacement
+is required. See the [transfer checks](#v44-full-root-exec-trace).
+See the [official ranged extraction
+guide](https://github.com/blacktop/ipsw/blob/master/www/docs/guides/extract.md),
+the [Galaxy S8 root-image builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),
+and [Apple's HFS verification source](https://github.com/apple-oss-distributions/hfs/blob/main/lib_fsck_hfs/dfalib/SVerify2.c).
