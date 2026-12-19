@@ -11,7 +11,8 @@ import struct
 import zipfile
 
 from a530n_boot import align, parse_boot
-from check_jackpotlte_target import CONTROL, CONTROL_ARGS, check as check_target, check_control
+from check_jackpotlte_target import CATALOG, CONTROL, CONTROL_ARGS, control_args, check as check_target, check_control
+from check_jackpotlte_recovery import DIGEST
 from inspect_jackpotlte_hfsx import IOS16_FILES, inspect
 from make_twrp_v12_zip import render_installer, validate_image
 from mkpayload_jackpotlte import FIXTURE_COMMAND, build, build_fixture_payload, reference_tools_path
@@ -22,14 +23,14 @@ def require(condition, message):
         raise SystemExit(message)
 
 
-def verify_control(payload, diag, tools):
+def verify_control(payload, diag, tools, command=CONTROL_ARGS):
     """Independently check the embedded executable and its physical memory map."""
     import sys
     sys.path.insert(0, str(tools))
     import adt
     magic, version, count, va, _, offset, size, end, pa, memory = struct.unpack_from("<8sII7Q", payload)
     require((magic, version) == (b"SWEETXNU", 1) and 1 < count <= 32, "bad control header")
-    require(payload[72:680].rstrip(b"\0") == CONTROL_ARGS.encode(), "unexpected control arguments")
+    require(payload[72:680].rstrip(b"\0") == command.encode(), "unexpected control arguments")
     address, length, start, used = struct.unpack_from("<4Q", payload, 680 + 32 * (count - 1))
     require(address >= va and address % 4096 == 0 and length == align(len(diag), 4096)
             and address + length == end <= va + memory, "bad md0 extent")
@@ -152,7 +153,7 @@ def main():
                 inspect(args.hfsx, args.diag)
             except ValueError as exc:
                 raise SystemExit(f"invalid diagnostic root: {exc}") from exc
-        command = CONTROL_ARGS
+        command = control_args(kernel.read_bytes()) if args.mockfs else CONTROL_ARGS
         payload, info = build(kernel, args.adt, tools, command, disk)
 
     installer = "META-INF/com/google/android/update-binary"
@@ -167,9 +168,14 @@ def main():
         boot_sha = hashlib.sha256(image).hexdigest()
         expected = render_installer(image, args.name)
         if args.mockfs:
-            require("requires SM-A530N TWRP" in expected and "/data/" not in expected and
+            catalog = CATALOG in kernel.read_bytes()
+            require("requires SM-A530N TWRP" in expected and ("/data/" in expected) == catalog and
                     expected.index("requires SM-A530N TWRP") < expected.index('dd if="$IMG" of="$TARGET"'),
                     "unexpected MockFS preflight")
+            if catalog:
+                require(DIGEST in expected and "/data/a8ios16.img" in expected and
+                        expected.index(DIGEST) < expected.index('dd if="$IMG" of="$TARGET"'),
+                        "missing v46 image verification")
         require(z.read(installer) == expected.encode(), "installer, label or BOOT digest mismatch")
         require(z.read("META-INF/com/google/android/updater-script") ==
                 b"# updater logic is in update-binary\n", "unexpected updater-script")
@@ -178,7 +184,7 @@ def main():
     if args.emmc_root:
         verify_slice(image, boot["ramdisk"], root, args.adt.read_bytes())
     if args.mockfs:
-        mapped = verify_control(boot["ramdisk"], root, tools)
+        mapped = verify_control(boot["ramdisk"], root, tools, command)
     source = "BOOT slice" if args.emmc_root else "md0"
     print(f"Verified {len(info['segments'])} segments, {source}, PID 1, BOOT, installer and ZIP CRC")
     print(f"BOOT {len(image)} bytes SHA-256 {boot_sha}")
@@ -210,6 +216,8 @@ def main():
             if args.mockfs:
                 manifest.update(md0_mapped_bytes=mapped, root_mode="MockFS diagnostic only",
                                 platform="iPhoneOS", minimum="16.0")
+                if catalog:
+                    manifest.update(read_only_catalog_image_sha256=DIGEST)
         with args.manifest.open("x", encoding="utf-8") as out:
             json.dump(manifest, out, indent=2)
             out.write("\n")

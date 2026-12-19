@@ -19,7 +19,7 @@ from a530n_boot import parse_boot
 from check_jackpotlte_console import ARGS, PATH, SLIDE, TOP, machine, read_symbols
 from check_jackpotlte_diag import check as run_pid1
 from check_jackpotlte_package import verify_control
-from check_jackpotlte_target import CONTROL, check_control
+from check_jackpotlte_target import CONTROL, check_control, control_args
 from mkpayload_jackpotlte import parse_macho, reference_tools_path
 
 
@@ -254,7 +254,7 @@ def exercise(kernel, diag, boot=None, reference_tools=None):
     print("All md0 pages mapped at 512 and 4096 bytes per block, cluster success and EIO propagated")
     if boot is not None:
         payload = parse_boot(boot)["ramdisk"]
-        assert verify_control(payload, diag, reference_tools_path(reference_tools)) == mapped
+        assert verify_control(payload, diag, reference_tools_path(reference_tools), control_args(kernel)) == mapped
         # The loader copies the segment's file bytes and zeroes the virtual tail.
         check_memdev(cpu, symbols, diag.ljust(mapped, b"\0"), requests)
 

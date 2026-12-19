@@ -15,7 +15,7 @@ from pathlib import Path
 
 from check_jackpotlte_target import build_version
 from check_jackpotlte_libraries import check_libraries
-from check_jackpotlte_launch import compare as compare_launch
+from check_jackpotlte_launch import CRYPTEXES, PROGRAM_LIMIT, check_programs, compare as compare_launch
 
 
 # Unmodified arm64 executables from the local iPhone10,6 20H392 OS image.
@@ -154,12 +154,40 @@ def check_ios_cache(selected, read, fork, bs, total, *, libraries=False):
         for path in ("/sbin/launchd", "/System/Library/CoreServices/SpringBoard.app/SpringBoard"):
             require(path in selected, f"missing {path}")
             programs[path] = fork(selected[path][88:168], 64 << 20)
-        check_libraries(main, files, read, bs, programs)
+        return check_libraries(main, files, read, bs, programs)
+
+
+def read_program(path, selected, fork, bs):
+    """Resolve the two known Cryptex aliases and HFS file links in this image."""
+    for prefix in CRYPTEXES:
+        if path.startswith(prefix):
+            alias = prefix.rstrip("/")
+            link = selected.get(alias)
+            target = alias.replace("/System/", "/private/preboot/")
+            require(link and struct.unpack_from(">H", link, 42)[0] & 0o170000 == 0o120000
+                    and fork(link[88:168], bs) == ("../.." + target).encode(),
+                    f"unexpected Cryptex alias at {alias}")
+            path = target + path[len(alias):]
+            break
+    body = selected.get(path)
+    if body is None:
+        return None
+    if body[48:56] == b"hlnkhfs+":
+        ino, = struct.unpack_from(">I", body, 44)
+        body = selected.get(f"/\0\0\0\0HFS+ Private Data/iNode{ino}")
+        require(ino and body and struct.unpack_from(">I", body, 44)[0] >= 2,
+                f"bad program hard link at {path}")
+    uid, gid, mode = struct.unpack_from(">II2xH", body, 32)
+    require(mode & 0o170000 == 0o100000, f"non-regular program at {path}")
+    return uid, gid, mode & 0o7777, fork(body[88:168], PROGRAM_LIMIT)
 
 
 def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None, ios_cache=False,
-            libraries=False, launch_source=None):
+            libraries=False, launch_source=None, programs=False):
     """Return proposed field edits only for an uninitialized root folder count."""
+    if programs and (not launch_source or launch_source.name != "os-root.tar" or diagnostic):
+        raise ValueError("--programs requires --launch-source pointing to the original os-root.tar")
+    libraries = libraries or programs
     ios_cache = ios_cache or libraries
     with path.open("rb") as stream:
         size = stream.seek(0, 2)
@@ -255,7 +283,7 @@ def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None, ios_c
                                 "directory hard links unsupported")
                     nf += typ == 2
                     nd += typ == 1
-                    if typ == 2 and (name in names or
+                    if typ == 2 and (programs or name in names or
                             (launch_source and name.endswith((".plist", ".plist.sig"))) or (ios_cache and
                             (name == "OS" or name.startswith(("iNode", "dyld_shared_cache_arm64"))))):
                         targets[cnid] = bytes(body)
@@ -309,9 +337,12 @@ def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None, ios_c
                         f"missing regular file at {name}")
                 return fork(body[88:168], 4 << 20)
 
-            compare_launch(launch_source, local_file)
+            entries_by_path = compare_launch(launch_source, local_file)
         if ios_cache:
-            check_ios_cache(selected, read, fork, bs, total, libraries=libraries)
+            cache_names = check_ios_cache(selected, read, fork, bs, total, libraries=libraries)
+        if programs:
+            check_programs(launch_source.parent, entries_by_path,
+                           lambda path: read_program(path, selected, fork, bs), cache_names)
         paths = ["/sbin/launchd"]
         if diagnostic is None:
             paths.append("/usr/lib/dyld")
@@ -361,11 +392,13 @@ if __name__ == "__main__":
     parser.add_argument("--libraries", action="store_true", help="also resolve 20H392 load commands")
     parser.add_argument("--launch-source", type=Path,
                         help="compare launch files with an uncompressed OS staging tar, fail on any difference")
+    parser.add_argument("--programs", action="store_true",
+                        help="compare launch programs and imports using the three adjacent staging archives")
     args = parser.parse_args()
     if args.diagnostic and (args.libraries or args.launch_source):
         parser.error("--libraries and --launch-source require the full 20H392 root")
     try:
         inspect(args.image, args.diagnostic, ios_cache=args.ios_cache, libraries=args.libraries,
-                launch_source=args.launch_source)
-    except ValueError as error:
+                launch_source=args.launch_source, programs=args.programs)
+    except (OSError, ValueError) as error:
         parser.error(str(error))

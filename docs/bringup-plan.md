@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v45 build](#v45-iphoneos-build), [v44 test](#v44-full-root-exec-trace) and [v41 phone evidence](#v41-device-result). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -1387,12 +1387,12 @@ are distinct artifacts.
 
 #### v45 package and host verification
 
-**Use v45.1 for the next device test.** [Run #79](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50443288221)
+**v45.1 is the verified iPhoneOS baseline.** [Run #79](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50443288221)
 built commit `1a3be7941ed82d5948bc101756c9f923e1785ca2`. GitHub's archive
 digest and the three internal checksums matched. The corrected executable
 also matched an independent build with Clang 21 under WSL. The installer
 was packaged locally. Its hash identifies this specific ZIP. The kernel
-still displays v45 labels. Device execution is pending.
+still displays v45 labels. See the [device result](#v451-device-result).
 
 | v45.1 file | Bytes | SHA-256 |
 |---|---:|---|
@@ -1499,8 +1499,28 @@ The probe reads GPT and exposes only the first 4 KiB of BOOT to PID 1.
 | 269, 270 | Expect `PID 1 BOOT 4K PASS` followed by a resumed heartbeat. Record failure labels as well. |
 
 The full-root exec, dyld and cache markers do not apply to this control.
-Even a successful test would leave Apple launchd, services, display
-ownership and input unconfirmed.
+Apple launchd, services, display ownership and input remain unconfirmed.
+
+#### v45.1 device result
+
+**December 19, 2026. The iPhoneOS MockFS diagnostic passed on the
+SM-A530N.** IMG_1282 shows the BOOT GPT check, root selection, devfs
+success at 254 and BSD completion. The framebuffer wrapped. IMG_1281
+shows 313 twice. The first 310 reported ENOENT. The next 310, 311
+and 312 returned zero. PID 1 opened the console, wrote a heartbeat,
+passed the MockFS lookup at 271 and read the BOOT header at 269.
+The last new line was **270 PID 1 heartbeat resumed**. The v44 prefix
+on stage 310 is inherited. This is the standalone project executable.
+There is still no evidence that Apple's launchd started on iPhoneOS.
+
+In TWRP 3.7.1_12 the first 16,674,832 bytes of p12 matched #79 byte
+for byte. The remaining bytes matched the previous v44 partition tail.
+The full 33,554,432-byte readback has SHA-256
+`fbe1cbe106a53176e48c0c6c2588f54d64596c814ef362d9e68043726574794c`.
+The independently checked PC backup is
+`outputs/jackpotlte-v45.1-confirmed-boot-32MiB-readback.img`.
+The complete staged 16 GiB file still matched
+`8d6c7cc54a795e6b730bd58a1b056948a0edd6869cf73522332ba29153deec32`.
 
 #### Separate host storage evidence
 
@@ -1599,6 +1619,170 @@ synthetic GPT and the regular file backing it. All 46,746 distinct
 This covers the inspected metadata, launch files and library headers.
 It does not exercise the phone's ext4 map or physical eMMC controller.
 
+##### Launch job executables
+
+Run the following on the restored PC reference. Keep `os-root.tar`,
+`appos-root.tar` and `systemos-root.tar` together. This includes the
+launch configuration comparison and shared cache checks above.
+
+```sh
+python3 tools/inspect_jackpotlte_hfsx.py "$reference" --programs --launch-source "$staging/os-root.tar"
+```
+
+The 532 jobs name 524 distinct executable paths. For each job the
+[program check](../tools/check_jackpotlte_launch.py) uses `Program` or,
+if absent, the first element of `ProgramArguments`. It checks the
+two Cryptex symlinks and resolves HFS file links in the catalog. The
+reference matched the source bytes, UID, GID and mode of all 520
+available executables (434,570,064 bytes). There were 511 in the base
+OS, eight in AppOS and one in SystemOS. For the eight universal binaries
+it inspected the baseline arm64 slice using the [Mach-O universal
+header](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/EXTERNAL_HEADERS/mach-o/fat.h).
+
+Four paths were absent from both the archives and the HFSX image.
+`sntpd` is marked disabled, and the two `dietapplecamerad` and
+`dietappleh13camerad` jobs use IOKit matching events. The factory job
+references `/Developer/usr/local/libexec/NFQRCoded`. The check reports
+these gaps separately from an image that lost a source program.
+
+519 programs had all required library names in the shared cache,
+including runningboardd, backboardd and SpringBoard. The exception was
+`/usr/libexec/fusiond`, which names `FusionPluginKit.framework/FusionPluginKit`.
+The index and staging archives had no exact match. Eight distinct weak
+imports were outside the cache across the programs. These observations
+do not establish which jobs run or explain the earlier exec panic.
+
+### v46 read-only HFSX catalog probe
+
+**Question.** Can iPhoneOS XNU read complete files by name on this A8's
+eMMC while the known-good v45.1 diagnostic still runs? The older v44
+mount used a kernel targeting macOS. The v45.1 iPhoneOS test only read
+the BOOT header.
+
+With `a8catalog=1` and the exact md0 BOOT arguments below, the kernel
+checks p25 and resolves the existing 16 GiB regular file through the
+[ext4 reader](../tools/jackpotlte_ext4.h). The [HFSX probe](../tools/jackpotlte_hfsx.h)
+walks the image's three-level binary UTF-16BE catalog, validates node and
+record boundaries, resolves the main cache hard link and checks each
+data fork through its inline extents. It compares a CRC32 over the exact
+length of each file. See [TN1150](https://developer.apple.com/library/archive/technotes/tn/tn1150.html)
+for the volume format. This reader is specific to the existing 20H392
+copy. Its checks detect read errors and are independent of code signing
+and root authentication.
+
+| Stage | Passing check | Bytes | CRC32 |
+| --- | --- | ---: | --- |
+| 316 | `/sbin/launchd` | 541,600 | `0dfa29ee` |
+| 317 | `/usr/lib/dyld` | 922,912 | `7ee75892` |
+| 318 | `SpringBoard.app/SpringBoard` | 112,960 | `5935144f` |
+| 319 | `dyld_shared_cache_arm64` main file only | 393,216 | `37d65434` |
+
+Read the text alongside the stage. Stage 314 starts the probe, 292–295
+check ext4 and HFSX, and 315 identifies the expected catalog header.
+The first failed file also prints its stage number. **320** means all
+four checks passed. **321** means the probe failed. The result is
+repeated on the console because the screen wraps. The kernel discards
+the mapping in either case and continues the independent BOOT test.
+Only the 4 KiB BOOT window can become a device node. Look for **271,
+269 and 270** as a separate check of the static PID 1. A heartbeat can
+still appear after a catalog failure.
+
+MockFS remains the root. The probe never mounts the HFSX file, launches
+its executables, processes its launch configuration or maps the shared
+cache. The next filesystem step is a read-only vnode lookup and read
+test on a secondary mount with the diagnostic still in charge. A full
+root also needs compatible platform services and root authentication.
+
+#### Build and verification
+
+[Run #80](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50499041113)
+built commit `7737a8954d953372fa1752a5c36b3c149293d11d` for iPhoneOS.
+The downloaded artifact matched GitHub's digest and all three entries
+in SHA256SUMS. The two test executables were identical to #79. Only
+`jackpotlte-diag.mach` goes into the RAM disk. The local installer
+requires SM-A530N TWRP and hashes the full staged image before any BOOT
+write. Keep the verified v45.1 backup off the device.
+
+| Local input or output | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI artifact 17314138783 | 14,673,051 | `6bbdf16e605abed904dff6e780dbf138795d770bb3074932424abf274c1e1ffe` |
+| Linked kernel | 16,351,592 | `e0f6790571f3b83084fe9a9cb56754fc59a61da38948f186d1403fa2003124cc` |
+| Static PID 1 | 16,635 | `7519137d2fdb0b5328c326f7a047ddba78b4974190d5d30bd4e0eb8de9d5d612` |
+| BOOT image | 16,674,832 | `eacd426d8799f754d50c39f04a5106d10adb06949811e8ec42b166e028b8071e` |
+| Local TWRP ZIP | 6,196,080 | `20b4fea872faa4ef9bddb84cf1b4642fd6e79fe9345606831871bcc90f2689be` |
+
+Use the same verified v34 shell, loader, v28 ADT and reference tools
+as v45.1. Set `image` to the local `ios16-root-ro-test.img` and `adb`
+to the platform-tools executable. The last two commands require the
+matching A8 in TWRP. Neither command writes to the phone.
+
+```sh
+set -eu
+ci=outputs/jackpotlte-ci80
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+base=outputs/jackpotlte-xnu-v34-devfs.img
+adt=outputs/jackpotlte-v28-emmc.adt
+out=outputs/jackpotlte-xnu-v46-iphoneos-catalog
+name='v46 A530N iPhoneOS 16 HFSX catalog probe'
+args='debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT a8catalog=1'
+python3 tools/check_jackpotlte_target.py "$kernel" "$ci/build.log"
+python3 tools/mkpayload_jackpotlte.py "$kernel" "$adt" "$out.payload" --cmdline "$args" --ramdisk "$init"
+python3 tools/a530n_boot.py pack "$base" outputs/jackpotlte-xnu-v34-devfs-loader.img "$out.img" --ramdisk "$out.payload"
+python3 tools/make_twrp_v12_zip.py --boot "$out.img" --output "$out-twrp.zip" --name "$name"
+python3 tools/check_jackpotlte_package.py "$out-twrp.zip" "$ci" "$base" "$adt" "$init" --mockfs --name "$name" \
+  --source-commit 7737a8954d953372fa1752a5c36b3c149293d11d --run-id 50499041113 --manifest "$out.json"
+python3 tools/check_jackpotlte_catalog.py "$image"
+python3 tools/check_jackpotlte_diag.py "$init" "$out.img"
+python3 tools/check_jackpotlte_root.py "$kernel" "$out.img"
+python3 tools/check_jackpotlte_console.py "$kernel"
+python3 tools/check_jackpotlte_mockfs.py "$kernel" "$init" --boot "$out.img"
+python3 tools/check_jackpotlte_installer.py "$out-twrp.zip" --name "$name"
+python3 -m unittest discover -s tools -p 'test_jackpotlte_*.py'
+python3 tools/check_jackpotlte_recovery.py --adb "$adb" --verify
+python3 tools/check_jackpotlte_layout.py "$kernel" "$out.img" "$image" --adb "$adb"
+```
+
+The PC C test read 4,683 sectors including the volume header with a
+linear simulated outer map. It rejected five timeouts, five mutations
+and six malformed index cases, also under ASan and UBSan. The packaged
+image passed the 11-segment comparison, 13 PID 1 cases, ten BOOT probe
+cases, console and MockFS tests, 33 Python unit tests and 17 installer
+simulations on temporary files. The synthetic BOOT-only GPT lacks p25,
+so its valid BOOT case expects 321 followed by the working 4 KiB reader.
+The tests check the repeated result at device registration.
+
+In the linked ARM64 test the mounted TWRP snapshot failed at 292 and
+321 as expected. The PC then modeled a clean unmount in memory. With
+the actual GPT and 528 sampled p25 blocks, the kernel made 4,773 sector
+reads before the BOOT scan and reported 320. Flipping one byte of the
+first launchd sector in the emulator produced 316 (read failed) and
+321. All three cases cleared the file mapping, returned the correct
+first 4 KiB of the packaged BOOT image and rejected the next page and
+a write request. Both 320 and 321 also repeated in the simulated first
+console write. These are host tests. Hardware must independently reach
+320 and 270.
+
+#### v46 installation
+
+On December 19 the SM-A530N in TWRP 3.7.1_12 matched the full v45.1
+backup before installation. The ZIP in recovery RAM matched the local
+SHA-256. The installer verified all 16 GiB of the staged image, wrote
+BOOT only and verified the written prefix. TWRP returned success.
+An independent read of all 33,554,432 bytes matched the package image
+followed by the untouched v45.1 partition tail. Full p12 SHA-256 was
+`5069071c8e8abf4d8c48e0e0418d2279d9a1c87e69b47e95c0bc1d1ced92eaf7`.
+
+TWRP unmounted `/data` cleanly. The same PC layout check with
+`--unmounted` found clean p25 before and after the test, used
+unchanged physical metadata and reproduced the four-file pass and
+the deliberate read failure. The latter was confined to one sector
+returned to the emulator. No changes were made to the file.
+
+The reboot request went through. The phone's v46 screen result is
+pending. An installer readback or a PC test does not establish 320 on
+the A8.
+
 ### iOS 20H392 root-image preparation
 
 The local iPhone X 16.7.16 IPSW is 6,171,035,648 bytes (SHA-256
@@ -1648,6 +1832,44 @@ GiB free. `fsck.hfsplus -f -y` reports the volume OK after repair. A subsequent
 `invalid primary VHB at 2 result 35`, despite the repair-mode check succeeding.
 Keep this warning visible and resolve or independently validate it before
 calling the filesystem clean or using it for a device boot.
+
+#### Native APFS reference
+
+On December 19, two extractions of partition 3 of the original OS.dmg
+produced the same 5,635,047,424 bytes. The PC file
+`ios16-system-20H392.apfs` has SHA-256
+`0c638c90c6dbc7ab037dc932967f95ed97d6aee380d00e808d02e9c7260588b8`.
+Use 7-Zip's DMG handler on the local source in an empty directory,
+then run the [read-only verifier](../tools/check_jackpotlte_apfs.py)
+with Python 3.11 or later.
+
+```sh
+7z e -tdmg "$source/OS.dmg" 3.apfs
+python3 tools/check_jackpotlte_apfs.py "$source/OS.dmg" 3.apfs
+fsapfsinfo 3.apfs
+```
+
+The verifier pins the source digest, checks the 1,375,744-block NXSB
+geometry and walks all 3,633 runs. The expanded CRC32 is `b0df860c`.
+The [DMG reader](https://github.com/ip7z/7zip/blob/main/CPP/7zip/Archive/DmgHandler.cpp#L73-L90)
+distinguishes type 2 sparse sectors. Excluding their 314,613,760 bytes
+reproduced the table CRC32 `dee926a4` and the nsiz SHA-256 digest.
+The verifier also requires zeros throughout those ranges.
+
+With `fsapfsinfo` 20240429, the base volume reported incompatible
+features `0x08`. The separate AppOS and SystemOS Cryptex volumes each
+reported `0x28`. All three reported zero snapshots. The
+[Apple File System Reference](https://developer.apple.com/support/downloads/Apple-File-System-Reference.pdf#page=69)
+defines the sealed-volume flag as `0x20`. Only the two Cryptexes have
+that flag. A flag or matching file hash does not establish
+[XNU root authentication](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/kern/bsd_init.c#L908-L929).
+
+A read-only, no-exec apfs-fuse mount reproduced the hashes of launchd,
+dyld, SpringBoard, runningboardd, backboardd and the original launch
+cache in the restored PC reference. The phone uses the earlier HFSX
+copy. Its volume header CRC32 is `cffb4548`, while the restored
+reference has `0b418f49`. Both the installer digest and kernel header
+check distinguish them. Neither PC reference is a drop-in replacement.
 
 #### Independent read-only check on 2026-12-14
 

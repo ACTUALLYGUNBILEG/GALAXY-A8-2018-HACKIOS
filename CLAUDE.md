@@ -5,10 +5,30 @@
 The SM-A530N (`jackpotlte`, Exynos 7885) mounted the full iPhone X
 20H392 HFSX copy from eMMC. **v44 panicked while executing launchd.**
 [Build #79](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50443288221)
-linked iPhoneOS-targeted XNU 8796.141.3. The local v45.1 package pairs it
+linked iPhoneOS-targeted XNU 8796.141.3. [v45.1 passed on the A8](docs/bringup-plan.md#v451-device-result)
 with the project's static PID 1 on MockFS. It cannot mount the HFSX copy.
 December 31 is a target.
 There is no device evidence of Apple services or SpringBoard running.
+
+### Current test
+
+[v46](docs/bringup-plan.md#v46-read-only-hfsx-catalog-probe) uses
+[build #80](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50499041113)
+and the exact v45.1 PID 1. MockFS stays mounted as root. The kernel
+checks four files by name in the existing 16 GiB image before it
+publishes the 4 KiB BOOT node. The diagnostic cannot launch Apple code.
+The [v46 installation](docs/bringup-plan.md#v46-installation) and
+full BOOT readback passed. The phone was rebooted. Its screen result
+is pending.
+
+- Read the screen for **320 v46 HFSX four files PASS** or **321 v46
+  HFSX probe FAILED**. Both are repeated before 265. A heartbeat at 270
+  alone cannot distinguish the two. For 321, record the first failure
+  text at 292–295 or 315–319 and preserve the full screen.
+- After 320 and 270, test read-only vnode lookup, partial reads and EOF
+  with a separate filesystem while the static PID 1 stays on md0.
+  Keep the existing upstream checks in place. A successful read cannot
+  establish successful exec, a trusted root or a working shared region.
 
 ### Read the evidence first
 
@@ -30,7 +50,7 @@ There is no device evidence of Apple services or SpringBoard running.
    Its child mapped dyld, returned EACCES, and was signaled and reaped.
    The parent kept running. That test has no panic reason or shared cache.
 
-### v45.1 diagnostic
+### v45.1 working baseline
 
 Use [#79](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50443288221),
 commit `1a3be79`. The local ZIP SHA-256 starts `5da41cae92b837bd`.
@@ -41,7 +61,9 @@ The BOOT readback for the 16,674,832-byte image should start
 Its stage 271 test used open, which MockFS rejects even for existing
 files. Use the corrected v45.1 diagnostic with access(F_OK). The
 [verification notes](docs/bringup-plan.md#v45-package-and-host-verification)
-explain the regression. Device execution remains unconfirmed.
+explain the regression. IMG_1282 continues in IMG_1281. After one ENOENT
+the second execution returned zero at 310, 311 and 312. The phone passed
+271 and 269, then showed 270. The early v44 labels are inherited.
 
 - Start with [v45 build and acceptance checks](docs/bringup-plan.md#v45-iphoneos-build).
   Use the matching kernel, build log and `jackpotlte-diag.mach` from the
@@ -67,16 +89,27 @@ explain the regression. Device execution remains unconfirmed.
 
 ### Storage and recovery
 
+- The full verified v45.1 readback is
+  `outputs/jackpotlte-v45.1-confirmed-boot-32MiB-readback.img`
+  (SHA-256 `fbe1cbe106a53176e48c0c6c2588f54d64596c814ef362d9e68043726574794c`).
+  Keep this working iPhoneOS diagnostic and the older v41 backup.
 - **The existing 16 GiB test copy has a modified launch cache.** The
   [read-only comparison](docs/bringup-plan.md#launch-configuration-comparison)
   found two omitted jobs and seven changed entries relative to OS.dmg.
-  Preserve this copy as v44 evidence. The md0 test does not read it.
+  Preserve this copy as v44 evidence. Only v46 reads its catalog during
+  the md0 test. Neither diagnostic uses this launch configuration.
 - **PC only.** `ios16-root-original-launch.img` (SHA-256
   `49ec179382565256769f6d07d017dab006fbb64eaf2309f6eeb195684effbb0b`)
   restores the original cache on a separate copy. All 537 compared
   files match the staging archive. The filesystem passed read-only
   checks. This is a reference for comparison, with no boot or trust
   result. The existing file-root installer expects the old image digest.
+- The [program check](docs/bringup-plan.md#launch-job-executables) matched
+  520 available binaries. Four paths were absent on both sides and
+  fusiond had one required import outside the cache. The [native APFS
+  reference](docs/bringup-plan.md#native-apfs-reference) has no snapshots
+  and no sealed-volume flag on the base OS volume. Leave both PC images
+  off the phone.
 - The v44 BOOT and staged image were independently rehashed in TWRP
   after the panic. Preserve the off-device 32 MiB
   `outputs/jackpotlte-v41-confirmed-boot-32MiB-readback.img`
@@ -92,8 +125,8 @@ explain the regression. Device execution remains unconfirmed.
   `--verify` checks the complete file. [Layout verification](tools/check_jackpotlte_layout.py)
   samples the map with the linked kernel on the PC. Its default mode
   models unmount in memory. `--unmounted` requires real clean metadata.
-  Only the file-root installer checks that file. The v45 control does
-  not use it.
+  Both the file-root installer and v46 catalog installer verify the file.
+  The v45 control does not use it.
 - Keep firmware, images, Apple binaries, backups, photos and device
-  identifiers outside Git. Do not reinstall v44. Each new BOOT write
-  needs the owner's approval for that build. Retain working TWRP.
+  identifiers outside Git. Do not reinstall v44. Confirm owner
+  authorization for BOOT tests and retain working TWRP.

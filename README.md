@@ -4,11 +4,13 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
+**December 19, 2026. [v46](docs/bringup-plan.md#v46-read-only-hfsx-catalog-probe) is installed on the SM-A530N.** [Build #80](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50499041113) checks four iOS files by name while keeping the project’s own PID 1 on the RAM disk. The PC simulation passed with the phone’s unmounted storage layout. TWRP verified the installation, and the full BOOT readback matched. The device result after reboot is pending.
+
 **December 18, 2026. The A8 mounted the full iOS 16 root.** The [v44 phone test](docs/bringup-plan.md#v44-full-root-exec-trace) read the 16 GiB HFSX image from eMMC, mounted devfs and mapped dyld for Apple's launchd. XNU panicked during PID 1 exec with `EXEC_EXIT_REASON_WRONG_PLATFORM`. There is no confirmed launchd syscall, service startup or SpringBoard yet.
 
-**December 19, 2026.** [Build #79](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50443288221) compiled [v45.1](docs/bringup-plan.md#v45-package-and-host-verification) for iPhoneOS 16.0. The v44 kernel targeted macOS 15.5. The verified local package tests the project's own PID 1 on a small MockFS RAM disk. Its phone test is pending.
+**December 19, 2026. The iPhoneOS kernel ran the project’s PID 1 on the A8.** [Build #79](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50443288221) targets iPhoneOS 16.0. The [v45.1 phone test](docs/bringup-plan.md#v451-device-result) passed MockFS lookup, read 4 KiB from BOOT and resumed the heartbeat at 270. The complete BOOT readback matches the package plus the previous partition tail.
 
-The [launch configuration comparison](docs/bringup-plan.md#launch-configuration-comparison) found two missing jobs and seven changed entries in the v44 launch cache. A separate PC copy now matches the original cache and all 532 job files. A full-root retry with Apple's launchd still needs a compatible filesystem, platform protection and root authentication. See the [handoff](CLAUDE.md) for the checks and next milestones.
+The [launch configuration comparison](docs/bringup-plan.md#launch-configuration-comparison) found two missing jobs and seven changed entries in the v44 launch cache. A separate PC copy now matches the original cache, 532 job files and [520 available programs](docs/bringup-plan.md#launch-job-executables). The [native APFS reference](docs/bringup-plan.md#native-apfs-reference) is also PC-only. A full-root retry with Apple's launchd still needs a compatible filesystem, platform protection and root authentication. See the [handoff](CLAUDE.md) for the checks and next milestones.
 
 **Keep v44 and the original #78 package off the test queue.** v45.1 corrects a false failure in the MockFS lookup test. TWRP readback matched the v44 BOOT and staged file after the panic. Keep the verified [v41 diagnostic backup](docs/bringup-plan.md#v41-device-result) and preserve `/data/a8ios16.img`. The RAM overlay is temporary. No wipe or raw USERDATA installation is needed.
 

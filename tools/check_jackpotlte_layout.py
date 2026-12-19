@@ -17,6 +17,7 @@ from check_jackpotlte_recovery import (DIGEST, IMAGE, PARTITION, SIZE, check_par
                                        inspect_super, require, survey)
 from check_jackpotlte_root import (SLIDE, USERDATA_START, check, parse_boot, parse_macho,
                                   read_symbols, reference_tools_path)
+from check_jackpotlte_target import CATALOG, CATALOG_ARGS
 
 SECTORS = 52576256
 
@@ -76,11 +77,14 @@ def inspect(read, kernel, boot, reg, reference, *, unmounted=False):
     segments = parse_macho(kernel)["segments"]
     gpt = bytes(gpt)
     outer = Snapshot(read)
+    probe = CATALOG in kernel
     if not unmounted:
-        check(kernel, symbols, segments, boot, reg, "mounted", outer, gpt=gpt)
+        check(kernel, symbols, segments, boot, reg, "mounted", outer, gpt=gpt, probe=probe)
         outer.model_unmount()
         print("Modeling clean unmount in PC memory only")
-    check(kernel, symbols, segments, boot, reg, "valid", outer, reference, gpt=gpt)
+    check(kernel, symbols, segments, boot, reg, "valid", outer, reference, gpt=gpt, probe=probe)
+    if probe:
+        check(kernel, symbols, segments, boot, reg, "bad-launchd", outer, gpt=gpt, probe=True)
     if unmounted:
         require(before == check_partition(read, unmounted=True)
                 and outer.cache[0][1024:2048] == before[2], "partition state changed during check")
@@ -103,7 +107,9 @@ def main():
     boot = args.boot.read_bytes()
     payload = parse_boot(boot)["ramdisk"]
     base = b"debug=0x14 cpus=1 keepsyms=1 rd=a8file"
-    require(payload[72:680].rstrip(b"\0") in (base, base + b" a8ram=1"), "unexpected BOOT mode")
+    kernel = args.kernel.read_bytes()
+    modes = (CATALOG_ARGS.encode(),) if CATALOG in kernel else (base, base + b" a8ram=1")
+    require(payload[72:680].rstrip(b"\0") in modes, "unexpected BOOT mode")
     offset, length = struct.unpack_from("<QQ", payload, 32)
     tree, _ = adt.parse(payload[offset:offset + length])
     reg = next(node for node in tree.children if node.name == "jackpotlte-emmc").prop("reg")
@@ -114,7 +120,7 @@ def main():
     require(args.root.is_file() and args.root.stat().st_size == SIZE, "unexpected local file")
     with args.root.open("rb") as reference:
         require(hashlib.file_digest(reference, "sha256").hexdigest() == DIGEST, "local hash mismatch")
-        inspect(read, args.kernel.read_bytes(), boot, reg, reference, unmounted=args.unmounted)
+        inspect(read, kernel, boot, reg, reference, unmounted=args.unmounted)
 
 
 if __name__ == "__main__":

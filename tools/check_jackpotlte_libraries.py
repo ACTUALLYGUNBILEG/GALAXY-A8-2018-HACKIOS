@@ -120,3 +120,4 @@ def check_libraries(main, runtime, read, bs, programs):
             pending.update(imports[name] - seen)
         print(f"{path} resolves {len(strong)} direct and {len(seen)} total required libraries, "
               f"{len(weak - names.keys())} weak references outside cache")
+    return set(names)

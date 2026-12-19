@@ -10,7 +10,7 @@ from pathlib import Path
 import struct
 import sys
 
-from unicorn import UC_HOOK_CODE
+from unicorn import UC_HOOK_CODE, UC_PROT_READ
 from unicorn.arm64_const import (
     UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3,
     UC_ARM64_REG_X4, UC_ARM64_REG_X5, UC_ARM64_REG_SP, UC_ARM64_REG_PC, UC_ARM64_REG_LR,
@@ -20,7 +20,7 @@ from a530n_boot import parse_boot
 from check_jackpotlte_console import ARGS, SLIDE, TOP, machine
 from check_jackpotlte_emmc import USERDATA_START, fixture
 from check_jackpotlte_recovery import DIGEST, SIZE, crc32c
-from check_jackpotlte_target import CONTROL, CONTROL_ARGS
+from check_jackpotlte_target import CATALOG, CONTROL, control_args
 from mkpayload_jackpotlte import parse_macho, reference_tools_path
 from patch_v10_bootcpu_signal import parse_macho as read_symbols
 
@@ -102,11 +102,19 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
     if gpt is None:
         gpt = bytes(fixture(case, sectors, start_lba=USERDATA_START if outer else 2048))
     else:
-        assert outer and case in ("valid", "mounted") and len(gpt) == 33 * 512
+        assert outer and case in ("valid", "mounted", "bad-launchd") and len(gpt) == 33 * 512
     overlay = fault_sectors(outer, case) if outer else {}
     args = parse_boot(boot)["ramdisk"][72:680].split(b"\0", 1)[0].split()
+    catalog = probe and CATALOG in data
+    if catalog:
+        # PC-relative code runs at the low Unicorn slide. The constant
+        # catalog table still points to strings at their linked kernel VAs.
+        text = next(seg for seg in segments if seg["name"] == "__TEXT")
+        off = text["fileoff"]
+        cpu.mem_map(text["vmaddr"], text["vmsize"], UC_PROT_READ)
+        cpu.mem_write(text["vmaddr"], data[off:off + text["filesize"]])
     if probe:
-        assert not outer and args == CONTROL_ARGS.encode().split()
+        assert (not outer or catalog) and args == control_args(data).encode().split()
         options = dict(arg.split(b"=", 1) for arg in args)
         if case == "wrong-part":
             options[b"emmcpart"] = b"USERDATA"
@@ -118,7 +126,11 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
     allocations, frees, errors, residuals = [], [], [], []
     page, request, flags = 0, 4096, 1
     headers = []
+    corrupted = []
     start = 2048 if probe else 2048 + 32768
+    if probe and outer:
+        assert gpt and struct.unpack_from("<QQ", gpt, 512 + 11 * 128 + 32) == (145408, 210943)
+        start = 145408
     stop = ARGS + 1024
     marks, reads, nodes, completions = [], [], [], []
     registers = (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
@@ -148,10 +160,18 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
             reads.append(a)
             if 1 <= a <= 33:
                 sector = gpt[(a - 1) * 512:a * 512]
+            elif probe and outer and start <= a < start + 8:
+                assert nodes == [42 << 24]
+                sector = boot[(a - start) * 512:(a - start + 1) * 512]
             elif outer:
                 assert USERDATA_START <= a < USERDATA_START + sectors
                 outer.seek((a - USERDATA_START) * 512)
                 sector = overlay.get(a, outer.read(512))
+                if case == "bad-launchd" and marks[-1][0] == 315 and not corrupted:
+                    # Perturb one returned sector only, never the cached device page.
+                    if sector.startswith(b"\xcf\xfa\xed\xfe\x0c\0\0\x01"):
+                        corrupted.append(a)
+                        sector = bytes([sector[0] ^ 1]) + sector[1:]
                 if case == "alternate" and sector.startswith(b"HX\0\5\200\0\1\0"):
                     if marks[-1][0] == 294:
                         headers.append(a)
@@ -177,7 +197,7 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
             assert case == "no-node" and a == 42
         elif name == "_PE_parse_boot_argn" and probe:
             key = string(a)
-            value = (struct.pack("<I", int(options[key])) if key == b"emmcprobe"
+            value = (struct.pack("<I", int(options[key])) if key in (b"emmcprobe", b"a8catalog")
                      else options[key] + b"\0")
             assert len(value) <= c
             mu.mem_write(b, value)
@@ -231,23 +251,45 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         cpu.reg_write(UC_ARM64_REG_X1, 2 if outer else 1)
         cpu.reg_write(UC_ARM64_REG_SP, TOP)
         cpu.reg_write(UC_ARM64_REG_LR, stop)
-        cpu.emu_start(symbols[name], stop, count=15000000 if outer else 1500000)
+        budget = 250000000 if outer and catalog and name == "_jackpotlte_emmc_probe" else 15000000 if outer else 1500000
+        cpu.emu_start(symbols[name], stop, count=budget)
         assert cpu.reg_read(UC_ARM64_REG_PC) == stop and cpu.reg_read(UC_ARM64_REG_SP) == TOP
         return cpu.reg_read(UC_ARM64_REG_X0)
 
     if probe:
         call("_jackpotlte_emmc_probe")
-        if case != "valid":
+        prefix = [261]
+        if catalog and case not in ("wrong-part", "wrong-root", "bad-reg"):
+            assert not cpu.mem_read(symbols["_a8_file_active"], 1)[0]
+            assert not any(cpu.mem_read(symbols["_a8_nruns"], 4))
+            if outer and case == "valid":
+                prefix += [314, 292, 293, 294, 295, 315, 316, 317, 318, 319, 320]
+                assert (320, b"v46 HFSX four files PASS") in marks, marks
+                print(f"v46 catalog passed, {len(reads)-33} reads before BOOT scan")
+            elif case == "bad-launchd":
+                prefix += [314, 292, 293, 294, 295, 315, 316, 321]
+                assert len(corrupted) == 1 and (316, b"launchd read failed") in marks, marks
+                assert (321, b"v46 HFSX probe FAILED") in marks, marks
+                print("v46 rejected an altered launchd sector at 316")
+            else:
+                prefix += [314] + ([292] if outer else []) + [321]
+                assert (321, b"v46 HFSX probe FAILED") in marks, marks
+                if outer:
+                    assert (292, b"unsupported or dirty ext4") in marks
+        if case not in ("valid", "mounted", "bad-launchd"):
             assert marks[-1][0] == 266 and not cpu.mem_read(symbols["_emmc_ready"], 1)[0], marks
             assert len(nodes) == int(case == "no-node") and all(1 <= n <= 33 for n in reads)
             if case in ("wrong-part", "wrong-root", "bad-reg"):
                 assert not reads
             print(f"md0 {case} rejected at 266: {marks[-1][1].decode()}")
             return
-        assert nodes == [42 << 24] and reads == list(range(1, 34))
-        assert [n for n, _ in marks] == [261, 262, 263, 264, 265], marks
+        assert nodes == [42 << 24] and reads[-33:] == list(range(1, 34))
+        # The node registration report repeats the catalog result too.
+        replay = [prefix[-1]] if catalog else []
+        assert [n for n, _ in marks] == prefix + [262, 263, 264] + replay + [265], marks
+        before = len(reads)
         call("_jackpotlte_emmc_strategy")
-        assert reads[33:] == list(range(start, start + 8))
+        assert reads[before:] == list(range(start, start + 8))
         assert cpu.mem_read(ARGS + 4096, 4096) == boot[:4096]
         assert completions == [ARGS] and not errors and residuals[-1] == 0
         assert marks[-2:] == [(267, b"eMMC BOOT strategy read entered"),
@@ -257,7 +299,7 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
             completions.clear()
             call("_jackpotlte_emmc_strategy")
             assert errors == [expected_error] and residuals[-1] == 4096 and completions == [ARGS]
-            assert len(reads) == 41 and marks[-1] == (268, b"BOOT block read failed")
+            assert len(reads) == before + 8 and marks[-1] == (268, b"BOOT block read failed")
         print("md0 BOOT 4 KiB matched, next page and write refused")
         return
     result = call("_jackpotlte_emmc_rootdev")
@@ -389,7 +431,7 @@ def main():
     segments = parse_macho(data)["segments"]
     cases = ("valid", "wrong-slot", "entries-crc", "alternate", "no-node", "bad-reg")
     if probe:
-        assert payload[72:680].rstrip(b"\0") == CONTROL_ARGS.encode()
+        assert payload[72:680].rstrip(b"\0") == control_args(data).encode()
         for case in ("valid", "bad-reg", "wrong-part", "wrong-root", "header-crc",
                      "entries-crc", "deleted", "duplicate", "size", "no-node"):
             check(data, symbols, segments, boot, bytes(16) if case == "bad-reg" else reg,
