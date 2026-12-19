@@ -4,8 +4,8 @@
 
 The SM-A530N (`jackpotlte`, Exynos 7885) mounted the full iPhone X
 20H392 HFSX copy from eMMC. **v44 panicked while executing launchd.**
-[Build #78](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50441109489)
-linked iPhoneOS-targeted XNU 8796.141.3. The local v45 package pairs it
+[Build #79](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50443288221)
+linked iPhoneOS-targeted XNU 8796.141.3. The local v45.1 package pairs it
 with the project's static PID 1 on MockFS. It cannot mount the HFSX copy.
 December 31 is a target.
 There is no device evidence of Apple services or SpringBoard running.
@@ -30,7 +30,12 @@ There is no device evidence of Apple services or SpringBoard running.
    Its child mapped dyld, returned EACCES, and was signaled and reaped.
    The parent kept running. That test has no panic reason or shared cache.
 
-### v45 diagnostic
+### v45.1 diagnostic
+
+Use [#79](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50443288221),
+commit `1a3be79`. The local ZIP SHA-256 starts `5da41cae92b837bd`.
+The BOOT readback for the 16,674,832-byte image should start
+`ccce35535e2ca05b`. The console still identifies the kernel as v45.
 
 **Do not install the original #78 package** (BOOT `dafc35d2b4cedec6…`).
 Its stage 271 test used open, which MockFS rejects even for existing
@@ -62,6 +67,16 @@ explain the regression. Device execution remains unconfirmed.
 
 ### Storage and recovery
 
+- **The existing 16 GiB test copy has a modified launch cache.** The
+  [read-only comparison](docs/bringup-plan.md#launch-configuration-comparison)
+  found two omitted jobs and seven changed entries relative to OS.dmg.
+  Preserve this copy as v44 evidence. The md0 test does not read it.
+- **PC only.** `ios16-root-original-launch.img` (SHA-256
+  `49ec179382565256769f6d07d017dab006fbb64eaf2309f6eeb195684effbb0b`)
+  restores the original cache on a separate copy. All 537 compared
+  files match the staging archive. The filesystem passed read-only
+  checks. This is a reference for comparison, with no boot or trust
+  result. The existing file-root installer expects the old image digest.
 - The v44 BOOT and staged image were independently rehashed in TWRP
   after the panic. Preserve the off-device 32 MiB
   `outputs/jackpotlte-v41-confirmed-boot-32MiB-readback.img`

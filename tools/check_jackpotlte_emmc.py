@@ -524,7 +524,11 @@ def main():
     parser.add_argument("--boot", type=Path, help="packed Android BOOT regular file")
     parser.add_argument("--root", type=Path, help="16 GiB HFSX regular file on a POSIX host")
     parser.add_argument("--outer", type=Path, help="host ext4 image containing /a8ios16.img")
+    parser.add_argument("--launch-source", type=Path,
+                        help="compare launch files with the OS staging tar and include library pages")
     args = parser.parse_args()
+    if args.launch_source and (not args.root or not args.launch_source.is_file()):
+        parser.error("--launch-source needs a regular staging tar and --root")
     if args.outer and (not args.root or not args.outer.is_file() or args.outer.stat().st_size % 512):
         parser.error("--outer needs a regular sector-aligned image and --root")
     with tempfile.TemporaryDirectory() as tmp:
@@ -562,7 +566,8 @@ def main():
             if not args.root.is_file() or args.root.stat().st_size != 16 << 30:
                 parser.error("expected a regular 16 GiB HFSX file")
             pages = set()
-            inspect(args.root, sectors=pages, ios_cache=bool(args.outer))
+            inspect(args.root, sectors=pages, ios_cache=bool(args.outer),
+                    libraries=bool(args.launch_source), launch_source=args.launch_source)
             # Include both VHBs, the bitmap, all inline catalog pages and
             # every inspected byte of launchd, dyld and SpringBoard.
             cases = ["root"]

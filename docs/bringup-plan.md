@@ -1360,6 +1360,7 @@ HFSX file. Leave that file intact for a future full-root build.
 | [#76](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50337373504) | The kern_exec.c compile line selected iPhoneOS 16.0 on Cortex-A53. The embedded syscall table and jetsam settings were inconsistent. The donor HFS driver needed AppleKeyStore and content protection interfaces and used desktop-only encodings. No linked kernel. |
 | [#77](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50341027376) | `2e35c7f` selected embedded and jetsam settings and MockFS. Both diagnostic executables passed macOS code signature checks. The link failed on five missing UBSan overflow handlers. |
 | [#78](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50441109489) | `dad26b6` linked all five handlers. The kernel declares platform 2 and minimum 16.0. The compile log confirms Cortex-A53, iPhoneOS, embedded, MockFS, jetsam and content protection. Both diagnostic executables passed strict macOS signature verification. |
+| [#79](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50443288221) | `1a3be79` built v45.1 successfully. The signed diagnostic now uses two existence probes on MockFS. The HFSX comparison executable is byte-identical to #78. |
 
 Build #78 selects XNU's `ubsan_minimal` runtime for DEVELOPMENT and
 DEBUG, following `config/MASTER.arm64.iPhoneOS`. The compiler already
@@ -1386,6 +1387,40 @@ are distinct artifacts.
 
 #### v45 package and host verification
 
+**Use v45.1 for the next device test.** [Run #79](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50443288221)
+built commit `1a3be7941ed82d5948bc101756c9f923e1785ca2`. GitHub's archive
+digest and the three internal checksums matched. The corrected executable
+also matched an independent build with Clang 21 under WSL. The installer
+was packaged locally. Its hash identifies this specific ZIP. The kernel
+still displays v45 labels. Device execution is pending.
+
+| v45.1 file | Bytes | SHA-256 |
+|---|---:|---|
+| CI archive | 14,482,121 | `a9b7fd78397ec1b46b290f11dd5ef45d13a5d6faa8cc3a43044e2cba13ca1aed` |
+| kernel.development.a5xelte | 16,334,856 | `e3de5e305a20b6f94443173b9df6d4904241a88d452d972fd9cee16c53765515` |
+| jackpotlte-diag.mach | 16,635 | `7519137d2fdb0b5328c326f7a047ddba78b4974190d5d30bd4e0eb8de9d5d612` |
+| BOOT image | 16,674,832 | `ccce35535e2ca05bafcee3694819478031f95c3a4e8ed2a7a57276a2d7e5a8fe` |
+| jackpotlte-xnu-v45.1-iphoneos-mockfs-twrp.zip | 6,191,621 | `5da41cae92b837bd6ab7e208f801350c0c6b7d6da2d20965cdd0e9f17c3076c1` |
+
+The revised [ARM64 test](../tools/check_jackpotlte_mockfs.py) checks the
+seven syscall numbers and argument counts against the linked syscall
+table. It runs MockFS mount and lookup, confirms ENOTSUP for open and
+close, and connects the diagnostic's existence probes to the linked
+lookup routine. The executable vnode reported the expected size,
+one link and owner mode 0700. All five md0 pages mapped correctly at
+both 512 and 4,096 bytes per block. The test used those block numbers
+with the linked `mdevstrategy` and a simulated zero-padded RAM disk.
+Every byte matched. Reads spanning the end were clipped, reads at EOF
+returned no data and reads past EOF returned EINVAL. Read and page-in
+propagated simulated success and I/O errors. The allocator, vnode
+wrapping, buffer cache, device registration and cluster I/O are simulated.
+Thirteen PID 1 scenarios, the BOOT read bounds,
+console checks, nine isolated installer cases and 25 unit tests passed.
+Repacking the same inputs under WSL produced a byte-identical BOOT
+image to the Windows build. ZIP timestamps can vary.
+
+##### Retired v45 package
+
 **Retired before installation.** The original #78 package passed separate
 lookup and simulated PID 1 tests, but the simulation allowed a file open
 that MockFS cannot perform. The linked vnode operation table assigns
@@ -1408,6 +1443,8 @@ can vary. These hashes identify the December 19 copies.
 | BOOT image | 16,674,832 | `dafc35d2b4cedec69391e30cf24d7dc0697d65047027d3434f586523e7dc699c` |
 | jackpotlte-xnu-v45-iphoneos-mockfs-twrp.zip | 6,191,623 | `b3e0aa082431968b0155b123d8577e1fd765f288fb114e32934ff7dcf26086c2` |
 
+##### Reproduce v45.1
+
 To reproduce the corrected checks, use an empty output directory, the
 matching archive and the existing private v34 base, loader and v28
 ADT. The ADT helpers `adt.py` and `mkadt.py` came from the local
@@ -1417,7 +1454,7 @@ Run the installer simulation on Linux or WSL. It uses a temporary file.
 
 ```sh
 set -eu
-ci="${A8_CI_DIR:?set the corrected CI archive directory}"
+ci=outputs/jackpotlte-ci79
 kernel="$ci/kernel.development.a5xelte"
 init="$ci/jackpotlte-diag.mach"
 base=outputs/jackpotlte-xnu-v34-devfs.img
@@ -1431,23 +1468,15 @@ python3 tools/a530n_boot.py pack "$base" outputs/jackpotlte-xnu-v34-devfs-loader
   "$out.img" --ramdisk "$out.payload"
 python3 tools/make_twrp_v12_zip.py --boot "$out.img" --output "$out-twrp.zip" --name "$name"
 python3 tools/check_jackpotlte_package.py "$out-twrp.zip" "$ci" "$base" "$adt" "$init" \
-  --name "$name" --mockfs --source-commit "${A8_SOURCE_SHA:?set the CI source commit}" \
-  --run-id "${A8_RUN_ID:?set the GitHub run ID}" --manifest "$out.json"
+  --name "$name" --mockfs --source-commit 1a3be7941ed82d5948bc101756c9f923e1785ca2 \
+  --run-id 50443288221 --manifest "$out.json"
 python3 tools/check_jackpotlte_diag.py "$init" "$out.img"
 python3 tools/check_jackpotlte_root.py "$kernel" "$out.img"
 python3 tools/check_jackpotlte_console.py "$kernel"
-python3 tools/check_jackpotlte_mockfs.py "$kernel" "$init"
+python3 tools/check_jackpotlte_mockfs.py "$kernel" "$init" --boot "$out.img"
 python3 tools/check_jackpotlte_installer.py "$out-twrp.zip" --name "$name"
 python3 -m unittest discover -s tools -p 'test_jackpotlte_*.py'
 ```
-
-Original #78 host verification covered all 11 payload segments including the
-20,480-byte md0 mapping, 13 diagnostic scenarios, the BOOT read limit,
-console output and nine installer cases. The [linked MockFS test](../tools/check_jackpotlte_mockfs.py)
-accepted the diagnostic header, rejected blank and Android BOOT headers,
-propagated a read error and passed seven lookup cases. It stops before
-mount allocation and simulates kernel services. All 19 unit tests passed.
-Repacking the same inputs in WSL produced the exact Windows BOOT bytes.
 
 #### How to recognize the control
 
@@ -1500,6 +1529,75 @@ There were 22 weak references outside the index across the cache.
 These counts exclude weak imports and the loader itself. The check
 does not cover symbol binding, dynamic loads, executable trust,
 entitlements, launch jobs or service availability.
+
+#### Launch configuration comparison
+
+**December 19. The existing HFSX copy fails the launch configuration
+comparison.** The archive's launch cache matches the bytes independently
+read from `System/Library/xpc/launchd.plist` in the local 20H392 OS.dmg.
+The file in `ios16-root-ro-test.img` differs. Its job dictionary omits
+two of the source jobs and changes seven other entries. No jobs were added.
+
+| Cache source | Bytes | LaunchDaemons | SHA-256 |
+|---|---:|---:|---|
+| OS.dmg and staging/os-root.tar | 1,456,980 | 532 | `810070302b5c4d7c5f00bdc8df20aaea2dd33cd8342d2402fcdf7ff6397d374c` |
+| HFSX test file | 795,217 | 530 | `7b41fa308304021a90fb8dfc4ac6224e6c1841fb73e47b7f09efbdd7167c91d1` |
+
+Run the [read-only comparison](../tools/check_jackpotlte_launch.py)
+with the extracted OS staging tar and the local HFSX copy. It checks
+the union of archive and image job paths. A nonzero exit is expected
+on this historical image.
+
+```sh
+python3 tools/inspect_jackpotlte_hfsx.py "$image" --launch-source "$staging/os-root.tar"
+```
+
+536 of 537 files compared equal. All 532 individual job plists,
+the companion `launchd.plist.sig`, launchd, dyld and SpringBoard matched
+the staging archive. This compares bytes only. It does not verify a
+signature, certify the rest of the image or explain v44's wrong-platform
+panic. Preserve the existing image for reproducibility. Any future
+full-root candidate should be built separately from unmodified sources,
+with the complete original launch configuration and platform validation.
+The v45.1 RAM disk has no dependency on these files.
+
+##### Restored launch cache on a separate PC image
+
+The PC reference image `ios16-root-original-launch.img` is 17,179,869,184
+bytes with SHA-256
+`49ec179382565256769f6d07d017dab006fbb64eaf2309f6eeb195684effbb0b`.
+It started as a verified copy of the v44 input. Only this separate
+copy received the original launch cache. The file retained inode
+321637, owner 0, group 80, mode 0644 and modification time 1777518794.
+The allocation bitmap confirmed 161 additional blocks in use.
+The Linux HFS write left the alternate volume header stale. After
+checking the four changed fields and the allocation count, the clean
+primary header was copied to the alternate location on this copy.
+
+The final checks found matching volume headers and 1,136,015 free
+4 KiB blocks. `fsck.hfsplus -f -n` reported a clean volume. A separate
+read-only guestfish mount reproduced the expected SHA-256 digests for
+the cache, launchd, dyld and SpringBoard. The case variant
+`/sbin/Launchd` did not exist. The archive comparison passed for all
+537 files with 532 jobs and zero missing, extra or changed entries.
+This image remains off-device. No change was made to the expected
+digest for the older file-root installer.
+
+Run these checks on local regular files. Set `reference` to the new
+PC image and `staging` to the directory containing the original tar.
+
+```sh
+fsck.hfsplus -f -n "$reference"
+python3 tools/inspect_jackpotlte_hfsx.py "$reference" --libraries --launch-source "$staging/os-root.tar"
+python3 tools/check_jackpotlte_emmc.py --root "$reference" --launch-source "$staging/os-root.tar"
+```
+
+The last command exercised the A8 driver's C read strategy with a
+synthetic GPT and the regular file backing it. All 46,746 distinct
+4 KiB pages touched by the inspector matched direct reads in both
+512-byte and 4 KiB block modes, for 747,936 simulated sector reads.
+This covers the inspected metadata, launch files and library headers.
+It does not exercise the phone's ext4 map or physical eMMC controller.
 
 ### iOS 20H392 root-image preparation
 
@@ -1618,7 +1716,8 @@ CFLAGS="-O2 -g -flto=auto -ffat-lto-objects -fno-strict-aliasing" make -j6
 
 The [copy tool](../tools/prepare_jackpotlte_20h392_copy.py) accepts only
 the exact original above. Use Python 3.11+ and a new output path each time.
-Both outputs are 16 GiB raw files. They are local host experiments only.
+Both outputs are 16 GiB raw files. The non-journaled test copy was
+subsequently staged as a regular file for the v44 device trial.
 
 ```sh
 python tools/prepare_jackpotlte_20h392_copy.py ios16-root.img ios16-root-counted.img
@@ -1643,7 +1742,8 @@ active or dirty volume. The file itself has no write protection.
 The reason to test this variant is XNU's `MNT_RDONLY | MNT_ROOTFS` mount.
 The volume has last-mounted tag `fsck`. Apple's [late journal path](https://github.com/apple-oss-distributions/hfs/blob/31d5ec238dfab485e78a9a30b8b92d13e8914f03/core/hfs_vfsutils.c#L2631-L2677)
 can attempt initialization on root even when read-only. The provider rejects
-writes. This is a predicted risk, with no A8 full-root mount evidence yet.
+writes. Later, v44 mounted the non-journaled file with a volatile
+overlay. That trial did not test journal initialization.
 
 Both copies returned identical SHA-256 values for launchd, dyld and
 SpringBoard through read-only guestfish. The [host provider test](../tools/check_jackpotlte_emmc.py)
@@ -1672,9 +1772,12 @@ volumes, with signed-system-volume protection on iOS 15 and later. However, the
 Galaxy S8 reference port reports running the same iPhone X 20H392 userland from
 a case-sensitive HFS+ root through the lock screen. That is evidence that the
 extracted HFS+ route can work without an APFS VFS driver; it does not prove this
-A8 image or its launch policy. The [corrected copies](#full-root-checks-on-2026-12-15) address the host warnings. The A8 still needs hardware evidence of the full root mount, Apple launchd
-execution, shared cache mapping with 4 KiB pages and writable runtime paths. APFS support remains a separate
-option, not a prerequisite for the current route. See Apple's [APFS volume
+A8 image or its launch policy. The [corrected copies](#full-root-checks-on-2026-12-15)
+address the host warnings. [v44](#v44-full-root-exec-trace) confirmed the
+full-root mount on this A8. Apple launchd execution, shared cache mapping
+with 4 KiB pages and writable runtime paths still need device evidence.
+The [launch configuration](#launch-configuration-comparison) also differs
+from the source. See Apple's [APFS volume
 roles](https://support.apple.com/guide/security/role-of-apple-file-system-seca6147599e/web)
 and [signed-system-volume security](https://support.apple.com/guide/security/signed-system-volume-security-secd698747c9/web),
 the [Galaxy S8 root builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),

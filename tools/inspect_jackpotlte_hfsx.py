@@ -15,6 +15,7 @@ from pathlib import Path
 
 from check_jackpotlte_target import build_version
 from check_jackpotlte_libraries import check_libraries
+from check_jackpotlte_launch import compare as compare_launch
 
 
 # Unmodified arm64 executables from the local iPhone10,6 20H392 OS image.
@@ -157,7 +158,7 @@ def check_ios_cache(selected, read, fork, bs, total, *, libraries=False):
 
 
 def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None, ios_cache=False,
-            libraries=False):
+            libraries=False, launch_source=None):
     """Return proposed field edits only for an uninitialized root folder count."""
     ios_cache = ios_cache or libraries
     with path.open("rb") as stream:
@@ -254,7 +255,8 @@ def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None, ios_c
                                 "directory hard links unsupported")
                     nf += typ == 2
                     nd += typ == 1
-                    if typ == 2 and (name in names or (ios_cache and
+                    if typ == 2 and (name in names or
+                            (launch_source and name.endswith((".plist", ".plist.sig"))) or (ios_cache and
                             (name == "OS" or name.startswith(("iNode", "dyld_shared_cache_arm64"))))):
                         targets[cnid] = bytes(body)
                 else:
@@ -297,7 +299,17 @@ def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None, ios_c
                 _, cnid, name = objects[cnid]
                 parts.append(name)
             require(cnid == 2, "bad parent chain")
-            selected["/" + "/".join(reversed(parts))] = body
+            pathname = "/" + "/".join(reversed(parts))
+            require(pathname not in selected, "duplicate catalog path")
+            selected[pathname] = body
+        if launch_source:
+            def local_file(name):
+                body = selected.get(name)
+                require(body and struct.unpack_from(">H", body, 42)[0] & 0o170000 == 0o100000,
+                        f"missing regular file at {name}")
+                return fork(body[88:168], 4 << 20)
+
+            compare_launch(launch_source, local_file)
         if ios_cache:
             check_ios_cache(selected, read, fork, bs, total, libraries=libraries)
         paths = ["/sbin/launchd"]
@@ -347,7 +359,13 @@ if __name__ == "__main__":
     parser.add_argument("--diagnostic", type=Path, help="check a fixture against this PID 1 Mach-O")
     parser.add_argument("--ios-cache", action="store_true", help="check the full 20H392 cache set")
     parser.add_argument("--libraries", action="store_true", help="also resolve 20H392 load commands")
+    parser.add_argument("--launch-source", type=Path,
+                        help="compare launch files with an uncompressed OS staging tar, fail on any difference")
     args = parser.parse_args()
-    if args.diagnostic and args.libraries:
-        parser.error("--libraries requires the full 20H392 root")
-    inspect(args.image, args.diagnostic, ios_cache=args.ios_cache, libraries=args.libraries)
+    if args.diagnostic and (args.libraries or args.launch_source):
+        parser.error("--libraries and --launch-source require the full 20H392 root")
+    try:
+        inspect(args.image, args.diagnostic, ios_cache=args.ios_cache, libraries=args.libraries,
+                launch_source=args.launch_source)
+    except ValueError as error:
+        parser.error(str(error))

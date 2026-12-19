@@ -20,7 +20,7 @@ STACK = 0x200000000
 TICK = b"A530N PID 1: heartbeat\n"
 
 
-def check(image, page, case, expected):
+def check(image, page, case, expected, *, access=None):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     cpu.mem_map(BASE, 0x8000)
     cpu.mem_write(BASE, image)
@@ -44,7 +44,10 @@ def check(image, page, case, expected):
             assert mock and buf == 0 and writes[-1] == TICK
             path = bytes(mu.mem_read(fd, 16)).split(b"\0")[0]
             paths.append(path)
-            if path == b"/sbin/launchd":
+            if access is not None:
+                errno = access(path)
+                failed = errno != 0
+            elif path == b"/sbin/launchd":
                 failed, errno = case == "exact", 2
             else:
                 assert path == b"/sbin/Launchd"
