@@ -15,13 +15,13 @@ INSTALLER = ROOT / "tools" / "twrp_installer_v12" / "update-binary"
 sys.path.insert(0, str(ROOT))
 from tools.a530n_boot import arm64_header, parse_boot, parse_dtbh
 from tools.check_jackpotlte_recovery import DIGEST, SIZE
-from tools.check_jackpotlte_target import CONTROL, CONTROL_ARGS
+from tools.check_jackpotlte_target import CATALOG, CONTROL, control_args
 
 
 def file_root(data):
     payload = parse_boot(data)["ramdisk"]
     args = payload[72:680].split(b"\0", 1)[0].split()
-    return b"rd=a8file" in args
+    return b"rd=a8file" in args or b"a8catalog=1" in args
 
 
 def render_installer(data, name):
@@ -30,8 +30,8 @@ def render_installer(data, name):
     script = INSTALLER.read_text(encoding="utf-8")
     if CONTROL in data:
         args = parse_boot(data)["ramdisk"][72:680].rstrip(b"\0")
-        if args != CONTROL_ARGS.encode():
-            raise SystemExit("wrong v45 control command")
+        if args != control_args(data).encode():
+            raise SystemExit("wrong MockFS diagnostic command")
         anchor = 'ui_print "Writing only BOOT: $TARGET"'
         guard = ('[ "$(getprop ro.twrp.boot)" = 1 ] && [ "$(getprop ro.twrp.fastbootd)" != 1 ] && '
                  '[ "$(getprop ro.boot.em.model)" = SM-A530N ] && [ "$DEVICE" = jackpotlte ] '
@@ -83,7 +83,11 @@ def main() -> None:
     if "__IMAGE_" in installer or "__CANDIDATE_NAME__" in installer:
         raise SystemExit("installer template has an unresolved value")
 
-    if file_root(boot_data):
+    if CATALOG in boot_data:
+        note = ("Uses the verified /data/a8ios16.img for four read-only file checks.\n"
+                "Keep /data intact and use a clean TWRP reboot. MockFS remains root.\n"
+                "Only the A8 diagnostic runs. No Apple services are launched.\n")
+    elif file_root(boot_data):
         note = ("Requires the verified 16 GiB 20H392 regular file at /data/a8ios16.img.\n"
                 "Check the ext4 map first. The image is separate and must remain intact.\n"
                 "Use a clean TWRP reboot. RAM writes are lost at reset. No fallback root.\n")

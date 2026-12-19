@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from make_twrp_v12_zip import CONTROL, DIGEST, INSTALLER, SIZE, file_root, render_installer, validate_image
+from make_twrp_v12_zip import CATALOG, CONTROL, DIGEST, INSTALLER, SIZE, file_root, render_installer, validate_image
 
 
 def require(ok, reason):
@@ -39,8 +39,10 @@ def main():
              ("digest", "image SHA-256 mismatch"), ("corrupt", "readback verification failed"),
              ("valid", "BOOT image verified")]
     if CONTROL in image:
-        require(not guarded and "/data/" not in script, "unexpected file-root dependency")
-        cases.extend([("model", "requires SM-A530N"), ("fastboot", "requires SM-A530N"),
+        require(guarded == (CATALOG in image) == ("/data/" in script), "wrong image dependency")
+        if not guarded:
+            cases.append(("model", "requires SM-A530N"))
+        cases.extend([("fastboot", "requires SM-A530N"),
                       ("recovery", "requires SM-A530N"), ("partial", "requires SM-A530N")])
     if guarded:
         require(script.index(DIGEST) < script.index('dd if="$IMG" of="$TARGET"'), "guard too late")

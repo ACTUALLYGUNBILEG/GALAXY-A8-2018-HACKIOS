@@ -7,6 +7,12 @@ import struct
 
 CONTROL = b"v45 iPhoneOS md0 control\0"
 CONTROL_ARGS = "debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT"
+CATALOG = b"v46 checking 20H392 via ext4\0"
+CATALOG_ARGS = CONTROL_ARGS + " a8catalog=1"
+
+
+def control_args(kernel):
+    return CATALOG_ARGS if CATALOG in kernel else CONTROL_ARGS
 
 
 def check_lookup(data):
@@ -103,7 +109,13 @@ def check(data, lines):
     for line in lines:
         if "/bsd/kern/kern_exec.c" not in line or "clang -c " not in line:
             continue
-        args = set(line.split())
+        words = line.split()
+        args = set(words)
+        overrides = args | {a + b for a, b in zip(words, words[1:]) if a in ("-D", "-U")}
+        for flag in ("CONFIG_PROTECT", "CONFIG_UBSAN_MINIMAL"):
+            if ("-D" + flag not in args or "-U" + flag in overrides
+                    or any(a.startswith("-D" + flag + "=") for a in overrides)):
+                raise ValueError(f"missing or overridden {flag} on kern_exec.c")
         if not {"-DXNU_TARGET_OS_IOS", "-DXNU_PLATFORM_iPhoneOS",
                 "-miphoneos-version-min=16.0", "-DARM64_BOARD_CONFIG_A5XELTE",
                 "-DMOCKFS", "-DCONFIG_EMBEDDED", "-DCONFIG_JETSAM"} <= args:

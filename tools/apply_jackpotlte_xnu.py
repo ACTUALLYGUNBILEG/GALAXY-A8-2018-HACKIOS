@@ -474,8 +474,9 @@ jackpotlte_dwmmc_probe(void)
     emmc_source_path = Path(__file__).resolve().with_name("jackpotlte_emmc.c")
     if not emmc_source_path.is_file():
         raise SystemExit(f"missing A8 eMMC source: {emmc_source_path}")
-    emmc_source = emmc_source_path.read_text().replace(
-        '#include "jackpotlte_ext4.h"', emmc_source_path.with_name("jackpotlte_ext4.h").read_text())
+    emmc_source = emmc_source_path.read_text()
+    for header in ("jackpotlte_ext4.h", "jackpotlte_hfsx.h"):
+        emmc_source = emmc_source.replace(f'#include "{header}"', emmc_source_path.with_name(header).read_text())
     if emmc_path.exists():
         if emmc_path.read_text() != emmc_source:
             raise SystemExit(f"{emmc_path}: refusing to replace different source")

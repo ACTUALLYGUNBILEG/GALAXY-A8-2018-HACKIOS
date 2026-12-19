@@ -505,8 +505,8 @@ int main(int argc, char **argv) {
 def driver_source():
     """Build a host translation unit using the same storage code as XNU."""
     src = Path(__file__).with_name("jackpotlte_emmc.c").read_text(encoding="utf-8")
-    src = src.replace('#include "jackpotlte_ext4.h"',
-                      Path(__file__).with_name("jackpotlte_ext4.h").read_text(encoding="utf-8"))
+    for header in ("jackpotlte_ext4.h", "jackpotlte_hfsx.h"):
+        src = src.replace(f'#include "{header}"', Path(__file__).with_name(header).read_text(encoding="utf-8"))
     report = src[src.index("static const char *emmc_probe_detail;"):src.index("static LCK_GRP_DECLARE")]
     gpt = src[src.index("static uint32_t\nemmc_le32"):src.index("static int\nemmc_scan_gpt")]
     open_device = src[src.index("static int\njackpotlte_emmc_open"):src.index("static int\njackpotlte_emmc_close")]

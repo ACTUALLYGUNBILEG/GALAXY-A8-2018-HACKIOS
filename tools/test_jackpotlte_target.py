@@ -9,7 +9,7 @@ from check_jackpotlte_target import build_version, check, check_control, check_l
 
 
 FLAGS = ("clang -c -DXNU_TARGET_OS_IOS -DXNU_PLATFORM_iPhoneOS "
-         "-DMOCKFS -DCONFIG_EMBEDDED -DCONFIG_JETSAM "
+         "-DMOCKFS -DCONFIG_EMBEDDED -DCONFIG_JETSAM -DCONFIG_PROTECT -DCONFIG_UBSAN_MINIMAL "
          "-miphoneos-version-min=16.0 -DARM64_BOARD_CONFIG_A5XELTE "
          "/xnu/bsd/kern/kern_exec.c\n")
 
@@ -62,6 +62,11 @@ class Target(unittest.TestCase):
                       [FLAGS.replace("-DCONFIG_JETSAM", "")],
                       [FLAGS.replace("-DCONFIG_EMBEDDED", "")],
                       [FLAGS.replace("-DMOCKFS", "")],
+                      [FLAGS.replace("-DCONFIG_PROTECT", "")],
+                      [FLAGS + " -UCONFIG_PROTECT"],
+                      [FLAGS + " -U CONFIG_PROTECT"],
+                      [FLAGS + " -DCONFIG_PROTECT=0"],
+                      [FLAGS.replace("-DCONFIG_UBSAN_MINIMAL", "")],
                       ["-DSWEET_HFS " + FLAGS],
                       [FLAGS.replace("16.0", "18.5")]):
             with self.subTest(lines=lines), self.assertRaises(ValueError):

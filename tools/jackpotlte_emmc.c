@@ -4,6 +4,7 @@
  * The Samsung bootloader has already selected the eMMC user area and set up
  * its clocks and pads. Do not reset that state or send any write command.
  * Probe mode 3 exports only the first 4 KiB of BOOT to diagnostic md0.
+ * a8catalog=1 adds a one-shot HFSX file check before publishing BOOT.
  * A8HFSX selects only a fixed, validated 8 MiB filesystem in BOOT.
  * A8FILE maps a single existing 16 GiB image in ext4 on USERDATA.
  * Only rd=a8file a8ram=1 accepts writes, held in RAM until reboot.
@@ -77,11 +78,16 @@ static bool emmc_first_read;
  * when the framebuffer wraps or a later strategy read fails. */
 static const char *emmc_probe_detail;
 static unsigned int emmc_probe_stage;
+static unsigned int emmc_catalog_stage;
 void jackpotlte_emmc_report_probe(void);
 
 void
 jackpotlte_emmc_report_probe(void)
 {
+	if (emmc_catalog_stage) {
+		sweet_early_mark(emmc_catalog_stage, emmc_catalog_stage == 320 ?
+		    "v46 HFSX four files PASS" : "v46 HFSX probe FAILED");
+	}
 	if (emmc_probe_stage && emmc_probe_detail) {
 		sweet_early_mark(emmc_probe_stage, emmc_probe_detail);
 	}
@@ -242,6 +248,7 @@ emmc_crc32(uint32_t crc, const uint8_t *data, size_t len)
 }
 
 #include "jackpotlte_ext4.h"
+#include "jackpotlte_hfsx.h"
 
 /*
  * Optional volatile sector store for the file-backed iOS root. The underlying
@@ -365,14 +372,14 @@ emmc_check_fixture(uint64_t first)
 }
 
 static int
-emmc_find_partition(const char *want)
+emmc_find_partition_mode(const char *want, bool catalog)
 {
 	uint8_t hdr[512], entry[512];
 	uint64_t match_lba = 0, match_count = 0;
 	bool fixture = want && !emmc_diag && !strcmp(want, "A8HFSX");
 	bool file = want && !emmc_diag && !strcmp(want, "A8FILE");
 	const char *label = fixture ? "BOOT" : file ? "USERDATA" : want;
-	if (emmc_ready || !want || (!fixture && !file && (emmc_diag ? strcmp(want, "BOOT") :
+	if (emmc_ready || !want || (catalog && !file) || (!fixture && !file && (emmc_diag ? strcmp(want, "BOOT") :
 	    (strcmp(want, "SYSTEM") && strcmp(want, "USERDATA"))))) {
 		return EINVAL;
 	}
@@ -469,9 +476,16 @@ emmc_find_partition(const char *want)
 		sweet_early_mark(274, "HFSX primary and alternate headers OK");
 	}
 	if (file) {
+		if (catalog && (match_lba != 8480768u || match_count != 52576256u)) {
+			return EINVAL;
+		}
 		error = a8_file_prepare(match_lba, match_count);
 		if (error) {
 			return error;
+		}
+		if (catalog) {
+			/* No registration or device state publication for USERDATA. */
+			return a8_hx_probe();
 		}
 		match_count = A8_FILE_SECTORS;
 	}
@@ -484,6 +498,12 @@ emmc_find_partition(const char *want)
 	printf("A8 eMMC: GPT %s first=%llu sectors=%llu read-only\n",
 	    emmc_partition_name, emmc_first_lba, emmc_nsectors);
 	return 0;
+}
+
+static int
+emmc_find_partition(const char *want)
+{
+	return emmc_find_partition_mode(want, false);
 }
 
 static int
@@ -532,7 +552,7 @@ jackpotlte_emmc_probe(void)
 	    (requested != 2 && requested != 3)) {
 		return;
 	}
-	if (emmc_ready || emmc_diag) {
+	if (emmc_ready || emmc_diag || a8_file_active) {
 		return;
 	}
 	if (requested == 3) {
@@ -550,6 +570,16 @@ jackpotlte_emmc_probe(void)
 	int error = emmc_map_host();
 	if (!error) {
 		if (emmc_diag) {
+			uint32_t catalog = 0;
+			if (PE_parse_boot_argn("a8catalog", &catalog, sizeof(catalog)) && catalog == 1) {
+				sweet_early_mark(314, "v46 checking 20H392 via ext4");
+				emmc_diag = false;
+				int result = emmc_find_partition_mode("A8FILE", true);
+				a8_nruns = 0;
+				emmc_diag = true;
+				emmc_catalog_stage = result ? 321 : 320;
+				jackpotlte_emmc_report_probe();
+			}
 			sweet_early_mark(262, "eMMC reading GPT header");
 		}
 		error = emmc_scan_gpt();

@@ -14,7 +14,7 @@ import struct
 import sys
 from pathlib import Path
 
-from check_jackpotlte_target import CONTROL, CONTROL_ARGS, check_control
+from check_jackpotlte_target import CONTROL, control_args, check_control
 from mkadt_jackpotlte import reference_tools_path
 
 
@@ -142,8 +142,8 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
           ) -> tuple[bytes, dict[str, object]]:
     data = bytearray(kernel_path.read_bytes())
     control = CONTROL in data
-    if control and (cmdline != CONTROL_ARGS or ramdisk_path is None):
-        raise SystemExit("v45 requires the md0 MockFS diagnostic and BOOT probe only")
+    if control and (cmdline != control_args(data) or ramdisk_path is None):
+        raise SystemExit("expected the matching md0 MockFS diagnostic command and RAM disk")
     macho = parse_macho(data)
     segments = [segment for segment in macho["segments"] if segment["vmsize"]]
     text = macho["text"]
