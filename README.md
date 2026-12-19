@@ -6,7 +6,7 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 **December 18, 2026. The A8 mounted the full iOS 16 root.** The [v44 phone test](docs/bringup-plan.md#v44-full-root-exec-trace) read the 16 GiB HFSX image from eMMC, mounted devfs and mapped dyld for Apple's launchd. XNU panicked during PID 1 exec with `EXEC_EXIT_REASON_WRONG_PLATFORM`. There is no confirmed launchd syscall, service startup or SpringBoard yet.
 
-**December 19, 2026.** [v45](docs/bringup-plan.md#v45-iphoneos-build) targets iPhoneOS 16.0 and tests the project's own PID 1 on a small MockFS RAM disk. The v44 kernel targeted macOS 15.5. The iPhoneOS build still needs a compatible HFSX driver and its platform services before the A8 can retry Apple's launchd. See the [handoff](CLAUDE.md) for the checks and next milestones.
+**December 19, 2026.** [Build #78](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50441109489) linked [v45](docs/bringup-plan.md#v45-iphoneos-build) for iPhoneOS 16.0. The v44 kernel targeted macOS 15.5. The locally verified v45 package tests the project's own PID 1 on a small MockFS RAM disk. A full-root retry with Apple's launchd still needs a compatible filesystem and platform services. See the [handoff](CLAUDE.md) for the checks and next milestones.
 
 **Keep v44 off the test queue.** TWRP readback matched the v44 BOOT and staged file after the panic. Keep the verified [v41 diagnostic backup](docs/bringup-plan.md#v41-device-result) and preserve `/data/a8ios16.img`. The RAM overlay is temporary. No wipe or raw USERDATA installation is needed.
 

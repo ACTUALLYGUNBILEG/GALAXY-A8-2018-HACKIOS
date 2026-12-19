@@ -13,7 +13,7 @@ import zipfile
 from a530n_boot import align, parse_boot
 from check_jackpotlte_target import CONTROL, CONTROL_ARGS, check as check_target, check_control
 from inspect_jackpotlte_hfsx import IOS16_FILES, inspect
-from make_twrp_v12_zip import INSTALLER, validate_image
+from make_twrp_v12_zip import render_installer, validate_image
 from mkpayload_jackpotlte import FIXTURE_COMMAND, build, build_fixture_payload, reference_tools_path
 
 
@@ -165,10 +165,11 @@ def main():
         image = z.read("boot.img")
         validate_image(image, args.package)
         boot_sha = hashlib.sha256(image).hexdigest()
-        expected = (INSTALLER.read_text(encoding="utf-8")
-                    .replace("__IMAGE_SHA256__", boot_sha)
-                    .replace("__IMAGE_SIZE__", str(len(image)))
-                    .replace("__CANDIDATE_NAME__", args.name))
+        expected = render_installer(image, args.name)
+        if args.mockfs:
+            require("requires SM-A530N TWRP" in expected and "/data/" not in expected and
+                    expected.index("requires SM-A530N TWRP") < expected.index('dd if="$IMG" of="$TARGET"'),
+                    "unexpected MockFS preflight")
         require(z.read(installer) == expected.encode(), "installer, label or BOOT digest mismatch")
         require(z.read("META-INF/com/google/android/updater-script") ==
                 b"# updater logic is in update-binary\n", "unexpected updater-script")

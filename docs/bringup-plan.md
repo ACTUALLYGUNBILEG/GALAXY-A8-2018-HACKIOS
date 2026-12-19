@@ -1359,8 +1359,9 @@ HFSX file. Leave that file intact for a future full-root build.
 | [#75](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50304792988) | XNU external headers resolved that include. TargetConditionals.h was still missing. |
 | [#76](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50337373504) | The kern_exec.c compile line selected iPhoneOS 16.0 on Cortex-A53. The embedded syscall table and jetsam settings were inconsistent. The donor HFS driver needed AppleKeyStore and content protection interfaces and used desktop-only encodings. No linked kernel. |
 | [#77](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50341027376) | `2e35c7f` selected embedded and jetsam settings and MockFS. Both diagnostic executables passed macOS code signature checks. The link failed on five missing UBSan overflow handlers. |
+| [#78](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50441109489) | `dad26b6` linked all five handlers. The kernel declares platform 2 and minimum 16.0. The compile log confirms Cortex-A53, iPhoneOS, embedded, MockFS, jetsam and content protection. Both diagnostic executables passed strict macOS signature verification. |
 
-The next build selects XNU's `ubsan_minimal` runtime for DEVELOPMENT and
+Build #78 selects XNU's `ubsan_minimal` runtime for DEVELOPMENT and
 DEBUG, following `config/MASTER.arm64.iPhoneOS`. The compiler already
 instruments signed integer overflow for these iPhoneOS configurations.
 
@@ -1374,6 +1375,71 @@ compares those two files and the non-RAM root authentication block
 against the clean XNU tree. It runs after source preparation and again
 at kernel collection. A full-root retest requires a compatible filesystem
 and the relevant platform protection and authentication services.
+
+The [pinned HFS source](https://github.com/apple-oss-distributions/hfs/blob/31d5ec238dfab485e78a9a30b8b92d13e8914f03/core/hfs_iokit.h)
+requires AppleKeyStore filesystem services. Run #76 specifically lacked
+`AppleKeyStore/AppleKeyStoreFSServices.h`, `cp_handle_vnop` declarations
+and the desktop HFS converter types. A working file reader alone cannot
+satisfy [XNU's root authentication contract](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/kern/bsd_init.c#L908-L929).
+The development kernel targeting iOS 16.0 and the iOS 16.7.16 files
+are distinct artifacts.
+
+#### v45 package and host verification
+
+The archive digest matched GitHub for commit
+`dad26b6f67b02b4b10a2d511130214cf09b396bf`. All three entries in the
+archive's checksum file passed. The BOOT image and ZIP were built
+locally using the branch's stricter SM-A530N TWRP checks. ZIP timestamps
+can vary. These hashes identify the December 19 copies.
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| CI archive | 14,662,161 | `aecb5072e3f5be15ceb065a2ace1d831a26351dfcd8d2b7d9668f1fa69a44017` |
+| kernel.development.a5xelte | 16,334,856 | `10ce0deb001f6fd7c2f37eed05b3604cc8b9fd94fb0b3218af7a6c7ab113faf0` |
+| jackpotlte-diag.mach | 16,635 | `7a4b71d0d3a3d04cd341259f79c4cea9d745d2454cbced5fa8e248b0e6290929` |
+| BOOT image | 16,674,832 | `dafc35d2b4cedec69391e30cf24d7dc0697d65047027d3434f586523e7dc699c` |
+| jackpotlte-xnu-v45-iphoneos-mockfs-twrp.zip | 6,191,623 | `b3e0aa082431968b0155b123d8577e1fd765f288fb114e32934ff7dcf26086c2` |
+
+To reproduce the local checks, use an empty output directory, the
+extracted #78 archive and the existing private v34 base, loader and v28
+ADT. The ADT helpers `adt.py` and `mkadt.py` came from the local
+`work/references/s8/ios-galaxy-s8-04b41729e89f702261e5599dbe3677e8ee5f5ee3/tools`
+directory. The ARM64 tests require Unicorn and enabled Python assertions.
+Run the installer simulation on Linux or WSL. It uses a temporary file.
+
+```sh
+set -eu
+ci=outputs/jackpotlte-ci78
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+base=outputs/jackpotlte-xnu-v34-devfs.img
+adt=outputs/jackpotlte-v28-emmc.adt
+out="$(mktemp -d)/v45"
+name='v45 A530N iPhoneOS 16 MockFS control'
+python3 tools/check_jackpotlte_target.py "$kernel" "$ci/build.log"
+python3 tools/mkpayload_jackpotlte.py "$kernel" "$adt" "$out.payload" \
+  --cmdline 'debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT' --ramdisk "$init"
+python3 tools/a530n_boot.py pack "$base" outputs/jackpotlte-xnu-v34-devfs-loader.img \
+  "$out.img" --ramdisk "$out.payload"
+python3 tools/make_twrp_v12_zip.py --boot "$out.img" --output "$out-twrp.zip" --name "$name"
+python3 tools/check_jackpotlte_package.py "$out-twrp.zip" "$ci" "$base" "$adt" "$init" \
+  --name "$name" --mockfs --source-commit dad26b6f67b02b4b10a2d511130214cf09b396bf \
+  --run-id 50441109489 --manifest "$out.json"
+python3 tools/check_jackpotlte_diag.py "$init" "$out.img"
+python3 tools/check_jackpotlte_root.py "$kernel" "$out.img"
+python3 tools/check_jackpotlte_console.py "$kernel"
+python3 tools/check_jackpotlte_mockfs.py "$kernel" "$init"
+python3 tools/check_jackpotlte_installer.py "$out-twrp.zip" --name "$name"
+python3 -m unittest discover -s tools -p 'test_jackpotlte_*.py'
+```
+
+Host verification covered all 11 payload segments including the
+20,480-byte md0 mapping, 13 diagnostic scenarios, the BOOT read limit,
+console output and nine installer cases. The [linked MockFS test](../tools/check_jackpotlte_mockfs.py)
+accepted the diagnostic header, rejected blank and Android BOOT headers,
+propagated a read error and passed seven lookup cases. It stops before
+mount allocation and simulates kernel services. All 19 unit tests passed.
+Repacking the same inputs in WSL produced the exact Windows BOOT bytes.
 
 #### How to recognize the control
 
@@ -1408,6 +1474,24 @@ files plus the symbols file, 51 file mappings and one dynamic configuration
 region. The span was `0xaade8000` with a maximum slide of `0x55214000`
 inside the 4 GiB range. These are static layout checks. The phone has
 yet to demonstrate mapping the cache.
+
+Run `python3 tools/inspect_jackpotlte_hfsx.py "$image" --libraries` on
+the 20H392 test copy to repeat the read-only dependency check. It uses
+the [dyld image index](https://github.com/apple-oss-distributions/dyld/blob/main/include/mach-o/dyld_cache_format.h)
+to locate each header within an executable mapping, then reads the
+[Mach-O load commands](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/EXTERNAL_HEADERS/mach-o/loader.h#L679-L698)
+across the catalog extents. This copy has 2,709 dylibs with matching
+install names and one dyld entry. All required library names resolved.
+There were 22 weak references outside the index across the cache.
+
+| Program | Direct required libraries | Required libraries including indirect imports |
+|---|---:|---:|
+| `/sbin/launchd` | 2 | 36 |
+| `SpringBoard.app/SpringBoard` | 4 | 1,003 |
+
+These counts exclude weak imports and the loader itself. The check
+does not cover symbol binding, dynamic loads, executable trust,
+entitlements, launch jobs or service availability.
 
 ### iOS 20H392 root-image preparation
 

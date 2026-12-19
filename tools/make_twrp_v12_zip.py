@@ -15,6 +15,7 @@ INSTALLER = ROOT / "tools" / "twrp_installer_v12" / "update-binary"
 sys.path.insert(0, str(ROOT))
 from tools.a530n_boot import arm64_header, parse_boot, parse_dtbh
 from tools.check_jackpotlte_recovery import DIGEST, SIZE
+from tools.check_jackpotlte_target import CONTROL, CONTROL_ARGS
 
 
 def file_root(data):
@@ -27,6 +28,17 @@ def render_installer(data, name):
     if not name or not all(c.isalnum() or c in " .+-_" for c in name):
         raise SystemExit("invalid candidate label")
     script = INSTALLER.read_text(encoding="utf-8")
+    if CONTROL in data:
+        args = parse_boot(data)["ramdisk"][72:680].rstrip(b"\0")
+        if args != CONTROL_ARGS.encode():
+            raise SystemExit("wrong v45 control command")
+        anchor = 'ui_print "Writing only BOOT: $TARGET"'
+        guard = ('[ "$(getprop ro.twrp.boot)" = 1 ] && [ "$(getprop ro.twrp.fastbootd)" != 1 ] && '
+                 '[ "$(getprop ro.boot.em.model)" = SM-A530N ] && [ "$DEVICE" = jackpotlte ] '
+                 '|| abort "requires SM-A530N TWRP"')
+        if script.count(anchor) != 1:
+            raise SystemExit("missing v45 device check anchor")
+        script = script.replace(anchor, guard + "\n" + anchor)
     if file_root(data):
         guard = (INSTALLER.with_name("file-root-check.sh").read_text(encoding="utf-8")
                  .replace("__ROOT_DIGEST__", DIGEST).replace("__ROOT_BYTES__", str(SIZE))
@@ -75,7 +87,7 @@ def main() -> None:
         note = ("Requires the verified 16 GiB 20H392 regular file at /data/a8ios16.img.\n"
                 "Check the ext4 map first. The image is separate and must remain intact.\n"
                 "Use a clean TWRP reboot. RAM writes are lost at reset. No fallback root.\n")
-    elif b"v45 iPhoneOS md0 control\0" in boot_data:
+    elif CONTROL in boot_data:
         note = ("MockFS RAM disk with the A8 diagnostic PID 1 only.\n"
                 "This tests XNU and reads the BOOT header. No Apple userspace or HFSX root.\n")
     elif b"/sbin/a8launchd\0" in boot_data:

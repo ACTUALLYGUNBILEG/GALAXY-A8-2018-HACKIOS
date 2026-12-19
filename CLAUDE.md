@@ -4,8 +4,9 @@
 
 The SM-A530N (`jackpotlte`, Exynos 7885) mounted the full iPhone X
 20H392 HFSX copy from eMMC. **v44 panicked while executing launchd.**
-The next test isolates iPhoneOS-targeted XNU 8796.141.3 with the
-project's static PID 1 on MockFS. It cannot mount the HFSX copy.
+[Build #78](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50441109489)
+linked iPhoneOS-targeted XNU 8796.141.3. The local v45 package pairs it
+with the project's static PID 1 on MockFS. It cannot mount the HFSX copy.
 December 31 is a target.
 There is no device evidence of Apple services or SpringBoard running.
 
@@ -29,7 +30,11 @@ There is no device evidence of Apple services or SpringBoard running.
    Its child mapped dyld, returned EACCES, and was signaled and reaped.
    The parent kept running. That test has no panic reason or shared cache.
 
-### Next test
+### v45 diagnostic
+
+The [local package](docs/bringup-plan.md#v45-package-and-host-verification)
+passed host checks. The BOOT image SHA-256 starts with `dafc35d2b4cedec6`.
+Device execution remains unconfirmed.
 
 - Start with [v45 build and acceptance checks](docs/bringup-plan.md#v45-iphoneos-build).
   Use the matching kernel, build log and `jackpotlte-diag.mach` from the

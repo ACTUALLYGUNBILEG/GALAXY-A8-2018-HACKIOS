@@ -14,6 +14,7 @@ import struct
 from pathlib import Path
 
 from check_jackpotlte_target import build_version
+from check_jackpotlte_libraries import check_libraries
 
 
 # Unmodified arm64 executables from the local iPhone10,6 20H392 OS image.
@@ -79,7 +80,7 @@ def check_cache_layout(members):
     return len(ranges), span, max_slide
 
 
-def check_ios_cache(selected, read, fork, bs, total):
+def check_ios_cache(selected, read, fork, bs, total, *, libraries=False):
     """Verify the 20H392 cache set and both aliases of each HFSX hard link.
 
     Uses the dyld_cache_header and dyld_subcache_entry layouts in
@@ -95,6 +96,7 @@ def check_ios_cache(selected, read, fork, bs, total):
     inodes = set()
     sizes = []
     runtime = []
+    files = []
 
     def member(suffix, uuid, vm_offset):
         path = base + suffix
@@ -123,6 +125,7 @@ def check_ios_cache(selected, read, fork, bs, total):
                         f"cache UUID or architecture mismatch at {path}")
                 if vm_offset is not None:
                     runtime.append((vm_offset, header, length))
+                    files.append((header, extents))
         return desc
 
     main = fork(member("", bytes.fromhex("8f970452c9e33e88b114feb1864bc9e0"), 0), 1 << 20)
@@ -145,10 +148,18 @@ def check_ios_cache(selected, read, fork, bs, total):
     for library in (b"/usr/lib/libSystem.B.dylib", b"/usr/lib/libobjc.A.dylib"):
         require(library + b"\0" in main, f"missing cache path {library!r}")
     print(f"20H392 cache headers and hard links OK, {len(sizes)} files, {sum(sizes)} bytes")
+    if libraries:
+        programs = {}
+        for path in ("/sbin/launchd", "/System/Library/CoreServices/SpringBoard.app/SpringBoard"):
+            require(path in selected, f"missing {path}")
+            programs[path] = fork(selected[path][88:168], 64 << 20)
+        check_libraries(main, files, read, bs, programs)
 
 
-def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None, ios_cache=False):
+def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None, ios_cache=False,
+            libraries=False):
     """Return proposed field edits only for an uninitialized root folder count."""
+    ios_cache = ios_cache or libraries
     with path.open("rb") as stream:
         size = stream.seek(0, 2)
 
@@ -288,7 +299,7 @@ def inspect(path, diagnostic=None, *, plan_root_count=False, sectors=None, ios_c
             require(cnid == 2, "bad parent chain")
             selected["/" + "/".join(reversed(parts))] = body
         if ios_cache:
-            check_ios_cache(selected, read, fork, bs, total)
+            check_ios_cache(selected, read, fork, bs, total, libraries=libraries)
         paths = ["/sbin/launchd"]
         if diagnostic is None:
             paths.append("/usr/lib/dyld")
@@ -335,5 +346,8 @@ if __name__ == "__main__":
     parser.add_argument("image", type=Path)
     parser.add_argument("--diagnostic", type=Path, help="check a fixture against this PID 1 Mach-O")
     parser.add_argument("--ios-cache", action="store_true", help="check the full 20H392 cache set")
+    parser.add_argument("--libraries", action="store_true", help="also resolve 20H392 load commands")
     args = parser.parse_args()
-    inspect(args.image, args.diagnostic, ios_cache=args.ios_cache)
+    if args.diagnostic and args.libraries:
+        parser.error("--libraries requires the full 20H392 root")
+    inspect(args.image, args.diagnostic, ios_cache=args.ios_cache, libraries=args.libraries)

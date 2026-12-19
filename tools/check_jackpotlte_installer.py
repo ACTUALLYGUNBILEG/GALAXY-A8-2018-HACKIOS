@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from make_twrp_v12_zip import DIGEST, INSTALLER, SIZE, file_root, render_installer, validate_image
+from make_twrp_v12_zip import CONTROL, DIGEST, INSTALLER, SIZE, file_root, render_installer, validate_image
 
 
 def require(ok, reason):
@@ -38,6 +38,10 @@ def main():
     cases = [("device", "wrong device"), ("size", "BOOT partition size"),
              ("digest", "image SHA-256 mismatch"), ("corrupt", "readback verification failed"),
              ("valid", "BOOT image verified")]
+    if CONTROL in image:
+        require(not guarded and "/data/" not in script, "unexpected file-root dependency")
+        cases.extend([("model", "requires SM-A530N"), ("fastboot", "requires SM-A530N"),
+                      ("recovery", "requires SM-A530N"), ("partial", "requires SM-A530N")])
     if guarded:
         require(script.index(DIGEST) < script.index('dd if="$IMG" of="$TARGET"'), "guard too late")
         sample = b"A" * 8192
@@ -67,7 +71,8 @@ def main():
             "unexpected recovery path")
     script = """getprop() {
   case "$1" in
-    ro.twrp.boot) echo 1 ;;
+    ro.twrp.boot) if [ "$MODE" = recovery ]; then echo 0; else echo 1; fi ;;
+    ro.twrp.fastbootd) if [ "$MODE" = fastboot ]; then echo 1; else echo 0; fi ;;
     ro.boot.em.model) if [ "$MODE" = model ]; then echo OTHER; else echo SM-A530N; fi ;;
     *) printf '%s' "$DEVICE_NAME" ;;
   esac
@@ -109,7 +114,7 @@ blockdev() { wc -c < "$2"; }
                 ["/bin/sh", "-c", script, "installer", "3", "1",
                  "bad.zip" if mode == "digest" else str(package)], cwd=root,
                 env={"PATH": "/usr/bin:/bin", "MODE": mode,
-                     "DEVICE_NAME": "other" if mode == "device" else "jackpotlte"},
+                     "DEVICE_NAME": {"device": "other", "partial": "jackpotlte2"}.get(mode, "jackpotlte")},
                 capture_output=True, text=True, timeout=30)
             require((trial.returncode == 0) == (mode == "valid") and expected in trial.stdout,
                     f"{mode} unexpected result {trial.stdout} {trial.stderr}")
