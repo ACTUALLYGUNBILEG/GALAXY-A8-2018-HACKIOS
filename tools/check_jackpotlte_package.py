@@ -11,6 +11,7 @@ import struct
 import zipfile
 
 from a530n_boot import align, parse_boot
+from check_jackpotlte_target import CONTROL, CONTROL_ARGS, check as check_target, check_control
 from inspect_jackpotlte_hfsx import IOS16_FILES, inspect
 from make_twrp_v12_zip import INSTALLER, validate_image
 from mkpayload_jackpotlte import FIXTURE_COMMAND, build, build_fixture_payload, reference_tools_path
@@ -19,6 +20,28 @@ from mkpayload_jackpotlte import FIXTURE_COMMAND, build, build_fixture_payload, 
 def require(condition, message):
     if not condition:
         raise SystemExit(message)
+
+
+def verify_control(payload, diag, tools):
+    """Independently check the embedded executable and its physical memory map."""
+    import sys
+    sys.path.insert(0, str(tools))
+    import adt
+    magic, version, count, va, _, offset, size, end, pa, memory = struct.unpack_from("<8sII7Q", payload)
+    require((magic, version) == (b"SWEETXNU", 1) and 1 < count <= 32, "bad control header")
+    require(payload[72:680].rstrip(b"\0") == CONTROL_ARGS.encode(), "unexpected control arguments")
+    address, length, start, used = struct.unpack_from("<4Q", payload, 680 + 32 * (count - 1))
+    require(address >= va and address % 4096 == 0 and length == align(len(diag), 4096)
+            and address + length == end <= va + memory, "bad md0 extent")
+    require(start >= 680 + 32 * count and used == len(diag) and align(start + used, 16) == offset
+            and payload[start:start + used] == diag and payload.count(diag) == 1
+            and not any(payload[start + used:offset]), "bad md0 executable or padding")
+    tree, _ = adt.parse(payload[offset:offset + size])
+    chosen, = (node for node in tree.children if node.name == "chosen")
+    mapping, = (node for node in chosen.children if node.name == "memory-map")
+    entries = [value for key, _, value in mapping.props if key == "RAMDisk"]
+    require(entries == [struct.pack("<QQ", pa + address - va, length)], "bad ADT RAMDisk mapping")
+    return length
 
 
 def verify_slice(image, payload, root, adt):
@@ -78,7 +101,9 @@ def main():
     parser.add_argument("diag", type=Path)
     parser.add_argument("--name", required=True, help="candidate label printed by the installer")
     parser.add_argument("--reference-tools", type=Path)
-    parser.add_argument("--hfsx", type=Path, help="expected local HFSX disk instead of CI HFS+")
+    roots = parser.add_mutually_exclusive_group()
+    roots.add_argument("--hfsx", type=Path, help="expected local HFSX disk instead of CI HFS+")
+    roots.add_argument("--mockfs", action="store_true", help="use the CI diagnostic itself as md0")
     parser.add_argument("--emmc-root", action="store_true", help="check fixed BOOT slice")
     parser.add_argument("--manifest", type=Path, help="new JSON file recording validated inputs")
     parser.add_argument("--source-commit", help="CI source commit for the manifest")
@@ -91,12 +116,21 @@ def main():
                           not args.run_id or args.run_id < 1):
         parser.error("provide --source-commit and --run-id with --manifest")
     kernel = args.ci / "kernel.development.a5xelte"
-    disk = args.hfsx or args.ci / "jackpotlte-root.cdr"
+    disk = args.ci / "jackpotlte-diag.mach" if args.mockfs else args.hfsx or args.ci / "jackpotlte-root.cdr"
     digest = hashlib.sha256(kernel.read_bytes()).hexdigest()
     sums = (args.ci / "SHA256SUMS").read_text().splitlines()
     require(any(line.split() == [digest, kernel.name] for line in sums), "kernel digest mismatch")
     root = disk.read_bytes()
-    require(len(root) == 8 << 20 and root[1024:1026] in (b"H+", b"HX"), "bad root image")
+    require((CONTROL in kernel.read_bytes()) == args.mockfs, "kernel and root mode disagree")
+    if args.mockfs:
+        check_control(root)
+        require(any(line.split() == [hashlib.sha256(root).hexdigest(), disk.name] for line in sums),
+                "CI diagnostic digest mismatch")
+        require(args.diag.read_bytes() == root, "expected the exact CI MockFS diagnostic")
+        with (args.ci / "build.log").open(encoding="utf-8", errors="replace") as log:
+            check_target(kernel.read_bytes(), log)
+    else:
+        require(len(root) == 8 << 20 and root[1024:1026] in (b"H+", b"HX"), "bad root image")
     require(root.count(args.diag.read_bytes()) == 1, "PID 1 missing, changed or duplicated")
     if args.hfsx:
         binary = "jackpotlte-emmc-init.mach" if args.emmc_root else "jackpotlte-diag.mach"
@@ -118,7 +152,7 @@ def main():
                 inspect(args.hfsx, args.diag)
             except ValueError as exc:
                 raise SystemExit(f"invalid diagnostic root: {exc}") from exc
-        command = "debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT"
+        command = CONTROL_ARGS
         payload, info = build(kernel, args.adt, tools, command, disk)
 
     installer = "META-INF/com/google/android/update-binary"
@@ -142,6 +176,8 @@ def main():
     boot = verify_boot(image, payload, args.base)
     if args.emmc_root:
         verify_slice(image, boot["ramdisk"], root, args.adt.read_bytes())
+    if args.mockfs:
+        mapped = verify_control(boot["ramdisk"], root, tools)
     source = "BOOT slice" if args.emmc_root else "md0"
     print(f"Verified {len(info['segments'])} segments, {source}, PID 1, BOOT, installer and ZIP CRC")
     print(f"BOOT {len(image)} bytes SHA-256 {boot_sha}")
@@ -153,7 +189,7 @@ def main():
         manifest = {
             "device": "SM-A530N", "label": args.name, "boot_args": command,
             "ci_source_commit": args.source_commit, "ci_run_id": args.run_id,
-            "filesystem": "HFSX" if root[1024:1026] == b"HX" else "HFS+",
+            "filesystem": "MockFS" if args.mockfs else "HFSX" if root[1024:1026] == b"HX" else "HFS+",
             "kernel": record(kernel.read_bytes()), "adt": record(args.adt.read_bytes()),
             "shim": record(boot["kernel"]), "dtbh": record(boot["dt"]),
             "diagnostic": record(args.diag.read_bytes()),
@@ -170,6 +206,9 @@ def main():
                 }
         else:
             manifest["md0"] = record(root)
+            if args.mockfs:
+                manifest.update(md0_mapped_bytes=mapped, root_mode="MockFS diagnostic only",
+                                platform="iPhoneOS", minimum="16.0")
         with args.manifest.open("x", encoding="utf-8") as out:
             json.dump(manifest, out, indent=2)
             out.write("\n")

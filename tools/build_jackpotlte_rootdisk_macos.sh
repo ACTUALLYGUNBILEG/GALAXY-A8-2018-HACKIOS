@@ -37,8 +37,7 @@ echo "diagnostic_launchd_bytes=$(stat -f %z "$source_dir/sbin/launchd") sha256=$
 # as the payload of the iPhoneOS MockFS diagnostic.
 cp "$source_dir/sbin/launchd" "$out_dir/jackpotlte-diag.mach"
 
-# Keep the BOOT-header diagnostic in the HFS+ control. The direct root
-# trial must use the VFS readback program on its own HFSX volume.
+# Retain the VFS comparison program as a separate artifact.
 xcrun clang -target arm64-apple-ios16.0 -DA8_EMMC_ROOT=1 -c \
   "$work_dir/diagnostic-init.S" -o "$work_dir/emmc-init.o"
 python3 "$(dirname "$0")/mkinit_jackpotlte.py" "$mkinit_py" \
@@ -54,7 +53,7 @@ test -d "$mount_dir/dev"
 cmp "$source_dir/sbin/launchd" "$mount_dir/sbin/launchd"
 hdiutil detach "$mount_dir"
 
-# UDTO exports the flat sector image used by XNU's md0 RAM disk driver.
+# UDTO exports a flat HFS+ comparison image. v45 uses the executable above.
 hdiutil convert "$image" -format UDTO -o "$out_dir/jackpotlte-root"
 if [[ ! -f "$raw_image" && -f "$out_dir/jackpotlte-root" ]]; then
   mv "$out_dir/jackpotlte-root" "$raw_image"

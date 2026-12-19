@@ -1,12 +1,15 @@
 """Platform regression cases. Uses synthetic Mach-O headers only."""
 import io
+from pathlib import Path
 import struct
+import tempfile
 import unittest
 
-from check_jackpotlte_target import build_version, check
+from check_jackpotlte_target import build_version, check, check_control, check_source
 
 
 FLAGS = ("clang -c -DXNU_TARGET_OS_IOS -DXNU_PLATFORM_iPhoneOS "
+         "-DMOCKFS -DCONFIG_EMBEDDED -DCONFIG_JETSAM "
          "-miphoneos-version-min=16.0 -DARM64_BOARD_CONFIG_A5XELTE "
          "/xnu/bsd/kern/kern_exec.c\n")
 
@@ -15,7 +18,7 @@ def kernel(platform=2, minimum=16 << 16, *, count=1, marker=True, kind=2):
     version = struct.pack("<6I", 0x32, 24, platform, minimum, 0x120500, 0)
     header = struct.pack("<8I", 0xfeedfacf, 0x100000c, 0, kind,
                          count, count * len(version), 0, 0)
-    labels = b"v45 iPhoneOS exec target\0v45 iPhoneOS md0 control\0"
+    labels = b"v45 iPhoneOS exec target\0v45 iPhoneOS md0 control\0v45 MockFS lookup PASS\0"
     return header + version * count + (labels if marker else b"")
 
 
@@ -48,9 +51,36 @@ class Target(unittest.TestCase):
         for lines in ([], [FLAGS.replace("kern_exec.c", "other.c")],
                       [FLAGS.replace("TARGET_OS_IOS", "TARGET_OS_OSX")],
                       [FLAGS, "-DXNU_PLATFORM_MacOSX " + FLAGS],
+                      [FLAGS.replace("-DCONFIG_JETSAM", "")],
+                      [FLAGS.replace("-DCONFIG_EMBEDDED", "")],
+                      [FLAGS.replace("-DMOCKFS", "")],
+                      ["-DSWEET_HFS " + FLAGS],
                       [FLAGS.replace("16.0", "18.5")]):
             with self.subTest(lines=lines), self.assertRaises(ValueError):
                 check(kernel(), lines)
+
+    def test_control_rejects_other_executables(self):
+        for bad in (kernel(), kernel(1), bytes(8192)):
+            with self.assertRaises(ValueError):
+                check_control(bad)
+
+    def test_source_guards(self):
+        paths = ("bsd/kern/ubc_subr.c", "osfmk/vm/vm_shared_region.c", "bsd/kern/bsd_init.c")
+        with tempfile.TemporaryDirectory() as tmp:
+            original, prepared = (Path(tmp) / name for name in ("clean", "prepared"))
+            for tree in (original, prepared):
+                for name in paths:
+                    path = tree / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("if (!bsd_rooted_ramdisk()) {\n\t\tFSIOC_KERNEL_ROOTAUTH\n\t}\n"
+                                    if name == paths[-1] else "original\n")
+            check_source(original, prepared)
+            for name in paths:
+                path = prepared / name
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    path.write_text(path.read_text().replace("\n", " changed\n"))
+                    check_source(original, prepared)
+                path.write_bytes((original / name).read_bytes())
 
 
 if __name__ == "__main__":

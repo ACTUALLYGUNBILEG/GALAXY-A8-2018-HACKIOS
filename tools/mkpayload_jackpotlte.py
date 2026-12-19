@@ -14,6 +14,7 @@ import struct
 import sys
 from pathlib import Path
 
+from check_jackpotlte_target import CONTROL, CONTROL_ARGS, check_control
 from mkadt_jackpotlte import reference_tools_path
 
 
@@ -140,6 +141,9 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
           cmdline: str, ramdisk_path: Path | None = None
           ) -> tuple[bytes, dict[str, object]]:
     data = bytearray(kernel_path.read_bytes())
+    control = CONTROL in data
+    if control and (cmdline != CONTROL_ARGS or ramdisk_path is None):
+        raise SystemExit("v45 requires the md0 MockFS diagnostic and BOOT probe only")
     macho = parse_macho(data)
     segments = [segment for segment in macho["segments"] if segment["vmsize"]]
     text = macho["text"]
@@ -186,6 +190,8 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
         ramdisk = ramdisk_path.read_bytes()
         if not ramdisk:
             raise SystemExit("root RAM disk image is empty")
+        if control:
+            check_control(ramdisk)
         ramdisk_va = kernel_end
         ramdisk_size = align(len(ramdisk), PAGE_SIZE)
         ramdisk_pa = phys_base + (ramdisk_va - virt_base)
@@ -289,7 +295,7 @@ def main() -> int:
     parser.add_argument("--base-boot", type=Path, help="BOOT with the exact loader to package")
     parser.add_argument("--emmc-init", type=Path, help="CI jackpotlte-emmc-init.mach")
     parser.add_argument("--ramdisk", type=Path,
-                        help="raw HFS+ root image; adds RAMDisk to the ADT and selects rd=md0")
+                        help="raw root image (v45 uses jackpotlte-diag.mach), selects rd=md0")
     args = parser.parse_args()
     if args.output.exists():
         raise SystemExit("output already exists; choose a new payload path")

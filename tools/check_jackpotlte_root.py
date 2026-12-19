@@ -20,6 +20,7 @@ from a530n_boot import parse_boot
 from check_jackpotlte_console import ARGS, SLIDE, TOP, machine
 from check_jackpotlte_emmc import USERDATA_START, fixture
 from check_jackpotlte_recovery import DIGEST, SIZE, crc32c
+from check_jackpotlte_target import CONTROL, CONTROL_ARGS
 from mkpayload_jackpotlte import parse_macho, reference_tools_path
 from patch_v10_bootcpu_signal import parse_macho as read_symbols
 
@@ -93,7 +94,7 @@ def fault_sectors(outer, case):
 
 
 def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, full_hash=False,
-          *, gpt=None):
+          *, gpt=None, probe=False):
     cpu = machine(data, segments)
     cpu.mem_map(ARGS + 4096, 12288)
     cpu.mem_write(ARGS + 32, reg)
@@ -104,13 +105,20 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         assert outer and case in ("valid", "mounted") and len(gpt) == 33 * 512
     overlay = fault_sectors(outer, case) if outer else {}
     args = parse_boot(boot)["ramdisk"][72:680].split(b"\0", 1)[0].split()
+    if probe:
+        assert not outer and args == CONTROL_ARGS.encode().split()
+        options = dict(arg.split(b"=", 1) for arg in args)
+        if case == "wrong-part":
+            options[b"emmcpart"] = b"USERDATA"
+        elif case == "wrong-root":
+            options[b"rd"] = b"a8file"
     ram = bool(outer and b"a8ram=1" in args and case != "readonly")
     ram_addr = 0x50000000
     ram_bytes = (16 << 20) + (8 * 32768) + 4
     allocations, frees, errors, residuals = [], [], [], []
     page, request, flags = 0, 4096, 1
     headers = []
-    start = 2048 + 32768
+    start = 2048 if probe else 2048 + 32768
     stop = ARGS + 1024
     marks, reads, nodes, completions = [], [], [], []
     registers = (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
@@ -150,7 +158,7 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
                         if len(headers) == 2:
                             sector = bytes(512)
             else:
-                assert start <= a < start + 16384
+                assert start <= a < start + (8 if probe else 16384)
                 offset = (a - 2048) * 512
                 sector = boot[offset:offset + 512]
                 if a == start + 16382 and case == "alternate":
@@ -167,6 +175,13 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
             result = 0 if case == "no-node" else ARGS + 64
         elif name == "_bdevsw_remove":
             assert case == "no-node" and a == 42
+        elif name == "_PE_parse_boot_argn" and probe:
+            key = string(a)
+            value = (struct.pack("<I", int(options[key])) if key == b"emmcprobe"
+                     else options[key] + b"\0")
+            assert len(value) <= c
+            mu.mem_write(b, value)
+            result = 1
         elif name == "_PE_parse_boot_argn":
             assert outer and string(a) == b"a8ram" and c == 4
             if ram:
@@ -220,6 +235,31 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         assert cpu.reg_read(UC_ARM64_REG_PC) == stop and cpu.reg_read(UC_ARM64_REG_SP) == TOP
         return cpu.reg_read(UC_ARM64_REG_X0)
 
+    if probe:
+        call("_jackpotlte_emmc_probe")
+        if case != "valid":
+            assert marks[-1][0] == 266 and not cpu.mem_read(symbols["_emmc_ready"], 1)[0], marks
+            assert len(nodes) == int(case == "no-node") and all(1 <= n <= 33 for n in reads)
+            if case in ("wrong-part", "wrong-root", "bad-reg"):
+                assert not reads
+            print(f"md0 {case} rejected at 266: {marks[-1][1].decode()}")
+            return
+        assert nodes == [42 << 24] and reads == list(range(1, 34))
+        assert [n for n, _ in marks] == [261, 262, 263, 264, 265], marks
+        call("_jackpotlte_emmc_strategy")
+        assert reads[33:] == list(range(start, start + 8))
+        assert cpu.mem_read(ARGS + 4096, 4096) == boot[:4096]
+        assert completions == [ARGS] and not errors and residuals[-1] == 0
+        assert marks[-2:] == [(267, b"eMMC BOOT strategy read entered"),
+                             (268, b"BOOT block read returned")]
+        for page, flags, expected_error in ((1, 1, 22), (0, 0, 30)):
+            errors.clear()
+            completions.clear()
+            call("_jackpotlte_emmc_strategy")
+            assert errors == [expected_error] and residuals[-1] == 4096 and completions == [ARGS]
+            assert len(reads) == 41 and marks[-1] == (268, b"BOOT block read failed")
+        print("md0 BOOT 4 KiB matched, next page and write refused")
+        return
     result = call("_jackpotlte_emmc_rootdev")
     assert len(frees) == int(ram and case == "no-node")
     if case == "mounted":
@@ -333,7 +373,11 @@ def main():
         if (not args.outer or not args.root or not args.outer.is_file() or not args.root.is_file()
                 or args.root.stat().st_size != 16 << 30 or args.outer.stat().st_size % 512):
             parser.error("need --outer and --root regular files (16 GiB reference)")
-    minimum = 4096 if args.outer else 24 << 20
+    data = args.kernel.read_bytes()
+    probe = CONTROL in data
+    if probe and args.outer:
+        parser.error("v45 MockFS does not use the USERDATA image")
+    minimum = 4096 if args.outer or probe else 24 << 20
     if not args.boot.is_file() or not minimum <= args.boot.stat().st_size <= (32 << 20):
         parser.error("expected a regular Android BOOT image")
     boot = args.boot.read_bytes()
@@ -341,11 +385,16 @@ def main():
     offset, length = struct.unpack_from("<QQ", payload, 32)
     root, _ = adt.parse(payload[offset:offset + length])
     reg = next(node for node in root.children if node.name == "jackpotlte-emmc").prop("reg")
-    data = args.kernel.read_bytes()
     symbols = {k: v - SLIDE for k, v in read_symbols(data)[1].items()}
     segments = parse_macho(data)["segments"]
     cases = ("valid", "wrong-slot", "entries-crc", "alternate", "no-node", "bad-reg")
-    if args.outer:
+    if probe:
+        assert payload[72:680].rstrip(b"\0") == CONTROL_ARGS.encode()
+        for case in ("valid", "bad-reg", "wrong-part", "wrong-root", "header-crc",
+                     "entries-crc", "deleted", "duplicate", "size", "no-node"):
+            check(data, symbols, segments, boot, bytes(16) if case == "bad-reg" else reg,
+                  case, probe=True)
+    elif args.outer:
         command = payload[72:680].rstrip(b"\0")
         base = b"debug=0x14 cpus=1 keepsyms=1 rd=a8file"
         assert command in (base, base + b" a8ram=1")

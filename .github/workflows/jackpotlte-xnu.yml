@@ -66,7 +66,7 @@ jobs:
           xcodebuild -version
           xcrun --find iig
 
-      - name: Build diagnostic PID 1 and HFS+ root disk
+      - name: Build MockFS PID 1 and HFS+ comparison disk
         run: |
           bash tools/build_jackpotlte_rootdisk_macos.sh \
             "$GITHUB_WORKSPACE/out" \
@@ -201,10 +201,11 @@ jobs:
           # The embedded target installs mach.* at DSTROOT. Keep the
           # existing artifact filename expected by the A8 packager.
           kernel=out/kernel.development.a5xelte
+          find dxb/fakeroot -type f \( -name 'mach.*' -o -name 'kernel.*' \) -print
           cp dxb/fakeroot/mach.development.a5xelte "$kernel"
           python3 tools/check_jackpotlte_target.py --source work/xnu-prep/xnu-orig dxb/xnu
           python3 tools/check_jackpotlte_target.py "$kernel" out/build.log
-          (cd out && shasum -a 256 kernel.* > SHA256SUMS)
+          (cd out && shasum -a 256 kernel.* jackpotlte-*.mach > SHA256SUMS)
 
       - name: Summarize XNU build diagnostics
         if: always()

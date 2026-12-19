@@ -8,7 +8,7 @@ import struct
 import zipfile
 
 from check_jackpotlte_package import require, verify_boot
-from check_jackpotlte_target import check as check_target
+from check_jackpotlte_target import CONTROL
 from check_jackpotlte_recovery import DIGEST, IMAGE, SIZE
 from make_twrp_v12_zip import render_installer, validate_image
 from mkpayload_jackpotlte import build, reference_tools_path
@@ -29,7 +29,6 @@ def main():
     parser.add_argument("--reference-tools", type=Path)
     parser.add_argument("--ram", action="store_true", help="expect the volatile v43 RAM layer")
     parser.add_argument("--exec-trace", action="store_true", help="require the v44 exec diagnostics")
-    parser.add_argument("--ios-target", action="store_true", help="require v45 iPhoneOS target and build log")
     parser.add_argument("--package", type=Path, help="also verify the guarded local TWRP ZIP")
     parser.add_argument("--name", help="expected package label")
     parser.add_argument("--manifest", type=Path, help="create a new host verification record")
@@ -47,9 +46,7 @@ def main():
     sums = (args.ci / "SHA256SUMS").read_text().splitlines()
     require(any(s.split() == [digest["sha256"], kernel.name] for s in sums),
             "kernel digest mismatch")
-    if args.ios_target:
-        with (args.ci / "build.log").open(encoding="utf-8", errors="replace") as log:
-            check_target(raw, log)
+    require(CONTROL not in raw, "v45 only supports the md0 control, not a file-backed HFSX root")
     for marker in (b"v42 locating USERDATA image", b"v42 read-only iOS image selected",
                    b"iOS PID 1 dyld mapped", b"iOS PID 1 exec returned success",
                    b"iOS PID 1 first syscall mprotect", b"iOS PID 1 cache map returned OK"):

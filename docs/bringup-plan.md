@@ -1347,32 +1347,67 @@ unmounted p25. Neither mode changes mount state.
 
 ### v45 iPhoneOS build
 
-[Run #74](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50303514994)
-at `17669d7` stopped compiling libfirehose_kernel because the public SDK
-header search did not supply Availability.h. [Run #75](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50304792988)
-at `6cc21ff` adds XNU's EXTERNAL_HEADERS for the library. The [workflow](../.github/workflows/jackpotlte-xnu.yml)
-keeps the macOS release manifest for XNU 8796.141.3 and the host tools.
-It requests the public iPhoneOS SDK for XNU, its ARM64 headers and
-libfirehose_kernel. XNU's SDKVERSION setting supplies the iOS 16.0
-deployment minimum. The A5XELTE machine, A53 code generation, RAM
-window, eMMC driver, root image and RAM overlay remain the same.
-The change makes no edits to signature, entitlement or platform policy.
+**Scope change on December 19.** Test whether the iPhoneOS kernel can
+start the project's own standalone arm64 PID 1. XNU MockFS exposes
+one executable as `/sbin/launchd` and provides the devfs mount point.
+This test uses no Apple userspace files. It cannot mount the 16 GiB
+HFSX file. Leave that file intact for a future full-root build.
 
-Use [the target check](../tools/check_jackpotlte_target.py) with the
-linked kernel and its own build.log. It checks the thin arm64 executable,
-LC_BUILD_VERSION, the compiler's iPhoneOS flags for kern_exec.c and the
-stage 313 string. `tools/test_jackpotlte_target.py` exercises invalid,
-mixed, stale and malformed inputs. The v44 kernel fails this check as
-expected. The [BOOT verifier](../tools/check_jackpotlte_file_boot.py)
-accepts `--ios-target` in addition to `--ram --exec-trace`.
+| Run | What the build established |
+|---|---|
+| [#74](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50303514994) | The public iPhoneOS SDK search path lacked Availability.h for libfirehose_kernel. |
+| [#75](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50304792988) | XNU external headers resolved that include. TargetConditionals.h was still missing. |
+| [#76](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50337373504) | The kern_exec.c compile line selected iPhoneOS 16.0 on Cortex-A53. The embedded syscall table and jetsam settings were inconsistent. The donor HFS driver needed AppleKeyStore and content protection interfaces and used desktop-only encodings. No linked kernel. |
+| [#77](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50341027376) | `2e35c7f` selected embedded and jetsam settings and MockFS. Both diagnostic executables passed macOS code signature checks. The link failed on five missing UBSan overflow handlers. |
 
-The first new marker is 313, `v45 iPhoneOS exec target`, just before
-activation. The inherited v44 label on 310 remains. Follow the attempt
-that reaches 297–298. Look for 310, 311 and 312 returning zero, then
-299 success and 300 from userspace. Preserve the entire panic and surrounding lines if
-it stops sooner. The first syscall can come from dyld. Cache mapping,
-launchd jobs, remount, framebuffer ownership and input each need their
-own evidence.
+The next build selects XNU's `ubsan_minimal` runtime for DEVELOPMENT and
+DEBUG, following `config/MASTER.arm64.iPhoneOS`. The compiler already
+instruments signed integer overflow for these iPhoneOS configurations.
+
+The [workflow](../.github/workflows/jackpotlte-xnu.yml) keeps the
+macOS release manifest and host tools. XNU 8796.141.3, ARM64 headers
+and libfirehose_kernel target iPhoneOS. The A8 keeps its A5XELTE
+machine overrides, one CPU, 4 KiB pages and 512 MiB RAM window.
+The build restores upstream UBC, VM shared-region and root authentication
+checks. [Source verification](../tools/check_jackpotlte_target.py)
+compares those two files and the non-RAM root authentication block
+against the clean XNU tree. It runs after source preparation and again
+at kernel collection. A full-root retest requires a compatible filesystem
+and the relevant platform protection and authentication services.
+
+#### How to recognize the control
+
+Only use a matching successful build, kernel and build log. The
+[target check](../tools/check_jackpotlte_target.py) requires platform 2,
+minimum iOS 16.0, the iPhoneOS flags on kern_exec.c and the new markers.
+Use `jackpotlte-diag.mach` itself as the RAM disk. The loader zero-fills
+the last page. [Package verification](../tools/check_jackpotlte_package.py)
+with `--mockfs` checks the executable against CI, its placement, the
+ADT memory map, reconstructed BOOT, installer and ZIP. The arguments
+are `debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT`.
+The probe reads GPT and exposes only the first 4 KiB of BOOT to PID 1.
+
+| Stage | Meaning on this build |
+|---|---|
+| 313 | `v45 iPhoneOS md0 control` before activation. The v44 label on 310 is inherited. |
+| 310, 311, 312 | Check the actual return values from activation, process_signature and proc_transstart. An earlier ENOENT may precede the real attempt. |
+| 245, 247, 251 | Console open, first write and heartbeat succeeded if the messages say so. |
+| 271 | Expect `v45 MockFS lookup PASS` for an exact open and ENOENT on the case variant. |
+| 269, 270 | Expect `PID 1 BOOT 4K PASS` followed by a resumed heartbeat. Record failure labels as well. |
+
+The full-root exec, dyld and cache markers do not apply to this control.
+Even a successful test would leave Apple launchd, services, display
+ownership and input unconfirmed.
+
+#### Separate host storage evidence
+
+The Linux host reader matched 41,660 pages twice via a temporary
+133-extent ext4 file, including the 20H392 cache metadata. The
+[cache inspector](../tools/inspect_jackpotlte_hfsx.py) found 43 runtime
+files plus the symbols file, 51 file mappings and one dynamic configuration
+region. The span was `0xaade8000` with a maximum slide of `0x55214000`
+inside the 4 GiB range. These are static layout checks. The phone has
+yet to demonstrate mapping the cache.
 
 ### iOS 20H392 root-image preparation
 
@@ -1553,8 +1588,9 @@ and [signed-system-volume security](https://support.apple.com/guide/security/sig
 the [Galaxy S8 root builder](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/tools/mkiosroot.sh),
 and its [A5XELTE bring-up record](https://github.com/Floppikrob/ios-galaxy-s8/blob/main/A5XELTE_PROGRESS.md).
 
-v38 and v39 use md0. v40 and v41 select a BOOT slice. v42 through v45
-read a regular file inside the existing ext4 filesystem. Only the
+v38 and v39 use md0. v40 and v41 select a BOOT slice. v42 through v44
+read a regular file inside the existing ext4 filesystem. v45 uses md0
+with the standalone MockFS diagnostic. Only the
 non-journaled 20H392 test copy was staged. No raw partition replacement
 is required. See the [transfer checks](#v44-full-root-exec-trace).
 See the [official ranged extraction

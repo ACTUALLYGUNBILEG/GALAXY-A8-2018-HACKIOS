@@ -114,6 +114,12 @@ def main():
              "medium msgb_large config_embedded config_requires_u32_munging", 1),
             ("vm_pressure_events memorystatus", "vm_pressure_events jetsam memorystatus", 1),
             ("fifo mockfs sweet_hfs fs_compression", "fifo mockfs fs_compression", 1),
+            # iPhoneOS DEVELOPMENT and DEBUG instrument integer arithmetic.
+            # Select XNU's san/memory/ubsan_minimal.c just as MASTER.arm64.iPhoneOS does.
+            ("VM_BASE dynamic_codesigning pgzalloc",
+             "VM_BASE dynamic_codesigning ubsan_minimal pgzalloc", 2),
+            ("options   CONFIG_VNODES=1024", "options   CONFIG_UBSAN_MINIMAL\t\t# <ubsan_minimal>\n"
+             "options   CONFIG_VNODES=1024", 1),
         ],
         "pexpert/pexpert/arm64/A5XELTE.h": [(
             "#define A5XELTE_VTIMER_INTID         27\n",

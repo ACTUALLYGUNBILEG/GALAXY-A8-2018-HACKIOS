@@ -75,6 +75,9 @@ def main() -> None:
         note = ("Requires the verified 16 GiB 20H392 regular file at /data/a8ios16.img.\n"
                 "Check the ext4 map first. The image is separate and must remain intact.\n"
                 "Use a clean TWRP reboot. RAM writes are lost at reset. No fallback root.\n")
+    elif b"v45 iPhoneOS md0 control\0" in boot_data:
+        note = ("MockFS RAM disk with the A8 diagnostic PID 1 only.\n"
+                "This tests XNU and reads the BOOT header. No Apple userspace or HFSX root.\n")
     elif b"/sbin/a8launchd\0" in boot_data:
         note = ("Private local test with iOS 16.7.16 (20H392) launchd and dyld.\n"
                 "Keep this ZIP private. No shared cache or full iOS installation.\n")

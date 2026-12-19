@@ -5,6 +5,37 @@ from pathlib import Path
 import struct
 
 
+CONTROL = b"v45 iPhoneOS md0 control\0"
+CONTROL_ARGS = "debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT"
+
+
+def check_control(data):
+    """Verify our static PID 1 before treating it as a whole MockFS disk."""
+    if build_version(data)[:2] != (2, 16 << 16):
+        raise ValueError("expected iPhoneOS 16.0 PID 1")
+    strings = (b"/dev/console\0", b"/dev/emmcroot0\0", b"/sbin/launchd\0",
+               b"/sbin/Launchd\0", b"A8 MD0 CASE PASS\n", b"A8 MD0 CASE FAIL\n",
+               b"A8 eMMC BOOT 4K PASS\n", b"A530N PID 1: heartbeat\n")
+    if any(s not in data for s in strings) or b"/sbin/a8launchd\0" in data:
+        raise ValueError("expected the MockFS BOOT read diagnostic only")
+    # No external loader or libraries are available on this mount.
+    offset = 32
+    commands = []
+    for _ in range(struct.unpack_from("<I", data, 16)[0]):
+        cmd, size = struct.unpack_from("<II", data, offset)
+        commands.append(cmd)
+        if cmd == 0x1d:  # LC_CODE_SIGNATURE ends the CI executable
+            if size != 16:
+                raise ValueError("bad signature command")
+            start, length = struct.unpack_from("<II", data, offset + 8)
+            if not length or start + length != len(data):
+                raise ValueError("truncated or padded executable")
+        offset += size
+    if (set(commands) != {0x19, 0x32, 0x5, 0x1d} or
+            commands.count(0x5) != 1 or commands.count(0x1d) != 1):
+        raise ValueError("expected the static diagnostic command list")
+
+
 def check_source(original, prepared):
     """Compare with the pinned clean tree, including after DXB's patch pass."""
     for name in ("bsd/kern/ubc_subr.c", "osfmk/vm/vm_shared_region.c"):
@@ -56,7 +87,7 @@ def check(data, lines):
     platform, minimum, sdk = build_version(data)
     if (platform, minimum) != (2, 16 << 16):
         raise ValueError(f"expected iOS 16.0, got platform {platform}, min {minimum:#x}")
-    if any(s not in data for s in (b"v45 iPhoneOS exec target\0", b"v45 iPhoneOS md0 control\0")):
+    if any(s not in data for s in (b"v45 iPhoneOS exec target\0", CONTROL, b"v45 MockFS lookup PASS\0")):
         raise ValueError("missing v45 iPhoneOS control or exec marker")
     seen = False
     for line in lines:
@@ -64,11 +95,12 @@ def check(data, lines):
             continue
         args = set(line.split())
         if not {"-DXNU_TARGET_OS_IOS", "-DXNU_PLATFORM_iPhoneOS",
-                "-miphoneos-version-min=16.0", "-DARM64_BOARD_CONFIG_A5XELTE"} <= args:
+                "-miphoneos-version-min=16.0", "-DARM64_BOARD_CONFIG_A5XELTE",
+                "-DMOCKFS", "-DCONFIG_EMBEDDED", "-DCONFIG_JETSAM"} <= args:
             raise ValueError("missing iPhoneOS target flags on kern_exec.c")
         if any(a.startswith(("-DXNU_TARGET_OS_OSX", "-DXNU_PLATFORM_MacOSX",
-                             "-mmacosx-version-min=")) for a in args):
-            raise ValueError("mixed desktop and iOS targets")
+                             "-mmacosx-version-min=", "-DSWEET_HFS")) for a in args):
+            raise ValueError("unexpected desktop target or HFS flag")
         seen = True
     if not seen:
         raise ValueError("missing kern_exec.c compile command")

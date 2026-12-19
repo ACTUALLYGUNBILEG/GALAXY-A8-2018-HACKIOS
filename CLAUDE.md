@@ -1,11 +1,12 @@
 # Galaxy A8 iOS 16 handoff
 
-## December 18, 2026
+## December 19, 2026
 
 The SM-A530N (`jackpotlte`, Exynos 7885) mounted the full iPhone X
 20H392 HFSX copy from eMMC. **v44 panicked while executing launchd.**
-The current task is to build XNU 8796.141.3 for iPhoneOS and check
-whether PID 1 reaches its first BSD syscall. December 31 is a target.
+The next test isolates iPhoneOS-targeted XNU 8796.141.3 with the
+project's static PID 1 on MockFS. It cannot mount the HFSX copy.
+December 31 is a target.
 There is no device evidence of Apple services or SpringBoard running.
 
 ### Read the evidence first
@@ -30,22 +31,24 @@ There is no device evidence of Apple services or SpringBoard running.
 
 ### Next test
 
-- [v45 build and acceptance checks](docs/bringup-plan.md#v45-iphoneos-build)
-  use Xcode 16.4 on the macOS runner, A5XELTE machine config, plain arm64
-  Cortex-A53 and the iPhoneOS deployment target. Retain one CPU, 4 KiB
-  pages, the 512 MiB window and v44 root inputs for comparison.
-- Validate the kernel and build.log with
-  [check_jackpotlte_target.py](tools/check_jackpotlte_target.py) and the
-  BOOT with [check_jackpotlte_file_boot.py](tools/check_jackpotlte_file_boot.py)
-  using `--ram --exec-trace --ios-target`. The instruction offsets in
-  [check_jackpotlte_ci71.py](tools/check_jackpotlte_ci71.py) are specific
-  to the exact listed kernels. A clean build or simulated result cannot
-  confirm a phone boot.
-- Record stage 313, then the 297/298 attempt and 310, 311, 312 and
-  299 results. Capture 300 (first observed PID 1 BSD syscall), 301–303
-  (cache), 304 (abort), 306–307 (RAM writes) and 308–309 (remount) if
-  present. Photograph the wrapped display including the entire panic.
-  A dyld syscall alone cannot establish launchd service startup.
+- Start with [v45 build and acceptance checks](docs/bringup-plan.md#v45-iphoneos-build).
+  Use the matching kernel, build log and `jackpotlte-diag.mach` from the
+  same successful run. Keep one CPU, 4 KiB pages and the 512 MiB window.
+  MockFS exposes the raw diagnostic as `/sbin/launchd`. The HFS+ archive
+  and eMMC diagnostic in CI are comparison files only.
+- Use [the target check](tools/check_jackpotlte_target.py) and
+  [package verification](tools/check_jackpotlte_package.py) with `--mockfs`.
+  Old file-root commands and fixed offsets from CI #71 do not apply.
+  Keep the upstream UBC, shared-region and root authentication checks.
+- Look for 313 with **md0 control**, a zero activation at 310, 311 and
+  312 returning zero, 251 heartbeat, 271 MockFS lookup PASS, 269 BOOT 4K
+  PASS and 270 heartbeat resuming. Record the exact last messages and any
+  panic. A successful control establishes XNU plus our own test process.
+- A separate full-root build needs an iPhoneOS-compatible filesystem with
+  the required protection and authentication services. Only then look for
+  297–298, 299 success, 300 first Apple PID 1 syscall, 301–303 cache,
+  304 abort, 306–307 RAM writes and 308–309 remount. A dyld syscall alone
+  cannot establish launchd service startup.
 - [The Qualcomm reference](https://github.com/oosexgang/hakios-xnu-kernel)
   reports different SoCs and XNU 12377. Its status is separate from A8
   hardware evidence. See the [port map](docs/xnu-8796-port-map.md).
@@ -67,7 +70,8 @@ There is no device evidence of Apple services or SpringBoard running.
   `--verify` checks the complete file. [Layout verification](tools/check_jackpotlte_layout.py)
   samples the map with the linked kernel on the PC. Its default mode
   models unmount in memory. `--unmounted` requires real clean metadata.
-  The installer verifies the file again before writing only BOOT.
+  Only the file-root installer checks that file. The v45 control does
+  not use it.
 - Keep firmware, images, Apple binaries, backups, photos and device
   identifiers outside Git. Do not reinstall v44. Each new BOOT write
   needs the owner's approval for that build. Retain working TWRP.

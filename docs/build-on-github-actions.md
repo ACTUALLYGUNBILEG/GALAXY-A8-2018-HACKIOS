@@ -1,4 +1,23 @@
-# Build the first A8 XNU kernel
+# Build XNU for the Galaxy A8
+
+## Current iPhoneOS diagnostic
+
+The [v45 build notes](bringup-plan.md#v45-iphoneos-build) track the
+iPhoneOS cross-build, results and remaining filesystem work. The
+[workflow](../.github/workflows/jackpotlte-xnu.yml) runs on macOS
+15 Intel with Xcode 16.4. It uses the public iPhoneOS SDK for arm64,
+including libfirehose_kernel, and keeps macOS for the build tools.
+The target is iOS 16.0 on a Cortex-A53 with the A8 board overrides.
+
+Check the run conclusion and the contents of `jackpotlte-xnu-kernel`.
+A failed job can still upload logs and executables. For the MockFS test,
+require a successful run, `kernel.development.a5xelte`, `SHA256SUMS`,
+`build.log` and `jackpotlte-diag.mach` from the same archive. The
+kernel file keeps its historical artifact name. The HFS+ comparison
+disk and alternate eMMC executable do not belong in a v45 BOOT image.
+The workflow never creates a Samsung installer or accesses the phone.
+
+## Historical build notes
 
 The Windows workspace has no Xcode. WSL has produced v11 by applying a guarded
 one-instruction patch to the v10 Mach-O; the full HakiOS build still exits with
@@ -17,7 +36,7 @@ helper, stages the known A5XELTE donor patch subset, then applies the local A8
 overrides. The donor's GIC patch is trimmed only to omit its conflicting board
 match; the A8 override script writes that match afterward.
 
-The current workflow builds XNU and a separate minimal HFS+ diagnostic root
+The earlier workflow built XNU and a separate minimal HFS+ diagnostic root
 disk containing the diagnostic PID 1. It uploads build outputs for inspection.
 It does not package Samsung BOOT or flash the phone. Its machine config is
 still the A5XELTE donor config with A8 values overlaid, so a successful compile
@@ -76,11 +95,9 @@ do not add those device images to a public source repository. Download the
 artifact while signed in to GitHub and inspect its format and SHA-256 before
 using it to package a Samsung BOOT candidate.
 
-This CI artifact is kernel-only. It has not been downloaded locally, wrapped
-in the Samsung BOOT image, or tested on the A530N. Preserve the validated
-header, DTBH, and ramdisk when preparing a candidate; inspect the full package
-and keep the TWRP BOOT backup available before a BOOT-only test. Do not treat
-the successful build as proof of a working boot or an iOS install image.
+Preserve the validated header and DTBH when preparing a candidate.
+Inspect the full package and keep the TWRP BOOT backup available
+before any BOOT-only test.
 
 The runner choice follows GitHub's current runner images: macOS 14 was retired
 on 2026-11-02, while the macOS 15 image includes Xcode 16.4. The S8 donor adds
