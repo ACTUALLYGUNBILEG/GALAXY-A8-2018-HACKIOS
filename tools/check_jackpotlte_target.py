@@ -9,6 +9,15 @@ CONTROL = b"v45 iPhoneOS md0 control\0"
 CONTROL_ARGS = "debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT"
 
 
+def check_lookup(data):
+    # The A8 static test issues access(path, F_OK) twice. An open on
+    # /sbin/launchd always fails in MockFS, even after a successful lookup.
+    # mov x1, #0 / mov x16, #33 / svc #0x80
+    access = struct.pack("<III", 0xd2800001, 0xd2800430, 0xd4001001)
+    if data.count(access) != 2:
+        raise ValueError("expected two MockFS access(F_OK) probes")
+
+
 def check_control(data):
     """Verify our static PID 1 before treating it as a whole MockFS disk."""
     if build_version(data)[:2] != (2, 16 << 16):
@@ -18,6 +27,7 @@ def check_control(data):
                b"A8 eMMC BOOT 4K PASS\n", b"A530N PID 1: heartbeat\n")
     if any(s not in data for s in strings) or b"/sbin/a8launchd\0" in data:
         raise ValueError("expected the MockFS BOOT read diagnostic only")
+    check_lookup(data)
     # No external loader or libraries are available on this mount.
     offset = 32
     commands = []

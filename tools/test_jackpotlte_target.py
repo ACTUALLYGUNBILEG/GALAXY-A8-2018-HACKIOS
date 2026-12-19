@@ -5,7 +5,7 @@ import struct
 import tempfile
 import unittest
 
-from check_jackpotlte_target import build_version, check, check_control, check_source
+from check_jackpotlte_target import build_version, check, check_control, check_lookup, check_source
 
 
 FLAGS = ("clang -c -DXNU_TARGET_OS_IOS -DXNU_PLATFORM_iPhoneOS "
@@ -23,6 +23,14 @@ def kernel(platform=2, minimum=16 << 16, *, count=1, marker=True, kind=2):
 
 
 class Target(unittest.TestCase):
+    def test_mockfs_requires_two_existence_checks(self):
+        access = bytes.fromhex("010080d2 300480d2 011000d4")
+        old_open = bytes.fromhex("010080d2 020080d2 b00080d2 011000d4")
+        check_lookup(access + b"test" + access)
+        for probes in (old_open * 2, old_open + access, access * 3):
+            with self.subTest(probes=probes), self.assertRaises(ValueError):
+                check_lookup(probes)
+
     def test_matching_build(self):
         check(kernel(), io.StringIO(FLAGS))
         dyld = kernel(minimum=0x100700, kind=7, marker=False)

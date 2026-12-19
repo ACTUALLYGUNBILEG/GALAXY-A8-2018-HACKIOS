@@ -32,9 +32,11 @@ There is no device evidence of Apple services or SpringBoard running.
 
 ### v45 diagnostic
 
-The [local package](docs/bringup-plan.md#v45-package-and-host-verification)
-passed host checks. The BOOT image SHA-256 starts with `dafc35d2b4cedec6`.
-Device execution remains unconfirmed.
+**Do not install the original #78 package** (BOOT `dafc35d2b4cedec6…`).
+Its stage 271 test used open, which MockFS rejects even for existing
+files. Use the corrected v45.1 diagnostic with access(F_OK). The
+[verification notes](docs/bringup-plan.md#v45-package-and-host-verification)
+explain the regression. Device execution remains unconfirmed.
 
 - Start with [v45 build and acceptance checks](docs/bringup-plan.md#v45-iphoneos-build).
   Use the matching kernel, build log and `jackpotlte-diag.mach` from the

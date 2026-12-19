@@ -40,13 +40,24 @@ def check(image, page, case, expected):
         fd, buf, count = map(mu.reg_read, (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
         calls.append(nr)
         result, failed, errno = 0, False, 5
-        if nr == 5:
+        if nr == 33:  # access(path, F_OK) never allocates a descriptor
+            assert mock and buf == 0 and writes[-1] == TICK
+            path = bytes(mu.mem_read(fd, 16)).split(b"\0")[0]
+            paths.append(path)
+            if path == b"/sbin/launchd":
+                failed, errno = case == "exact", 2
+            else:
+                assert path == b"/sbin/Launchd"
+                failed = case != "folded"
+                errno = {"denied": 13, "io": 5}.get(case, 2)
+        elif nr == 5:
             path = bytes(mu.mem_read(fd, 16)).split(b"\0")[0]
             paths.append(path)
             if len(calls) == 1:
                 assert path == b"/dev/console" and buf == 2
                 result = 3
             elif lookup and writes[-1] == TICK and path in (b"/sbin/launchd", b"/sbin/Launchd"):
+                assert not mock, "MockFS open returns ENOTSUP, use access(F_OK)"
                 assert buf == count == 0
                 if path == b"/sbin/launchd":
                     result, failed = 5, case == "exact"
@@ -112,14 +123,16 @@ def check(image, page, case, expected):
         probes = [b"/sbin/launchd"]
         if case not in ("exact", "close"):
             probes.append(b"/sbin/Launchd")
-        if case != "exact":
+        if not mock and case != "exact":
             fds.append(5)
-        if case == "folded":
+        if not mock and case == "folded":
             fds.append(6)
         label = {"exact": b"EXACT FAIL", "folded": b"CASE FOLDED",
                  "denied": b"LOOKUP ERROR", "close": b"LOOKUP ERROR"}.get(case, b"CASE PASS")
         if mock:
-            reports.append(b"A8 MD0 CASE PASS\n" if label == b"CASE PASS" else b"A8 MD0 CASE FAIL\n")
+            assert calls.count(33) == len(probes)
+            failed = case in ("exact", "folded", "denied", "io")
+            reports.append(b"A8 MD0 CASE FAIL\n" if failed else b"A8 MD0 CASE PASS\n")
         else:
             reports.append(b"A8 HFSX " + label + b"\n")
     assert paths == [b"/dev/console", *probes, target]
@@ -178,7 +191,7 @@ def main():
         for case in ("fork", "exec", "wait", "running", "signal", "interrupt"):
             check(image, page, case, success)
     if b"/sbin/Launchd\0" in image:
-        for case in ("exact", "folded", "denied", "close"):
+        for case in ("exact", "folded", "denied", "io" if b"A8 MD0 CASE PASS\n" in image else "close"):
             check(image, page, case, success)
     check(image, page, "missing", b"OPEN FAIL")
     for case in ("short", "error"):

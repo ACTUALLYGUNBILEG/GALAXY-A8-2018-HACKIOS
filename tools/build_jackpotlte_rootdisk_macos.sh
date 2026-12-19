@@ -30,6 +30,12 @@ xcrun clang -target arm64-apple-ios16.0 -DA8_MOCKFS=1 -c \
 python3 "$(dirname "$0")/mkinit_jackpotlte.py" "$mkinit_py" \
   "$work_dir/diagnostic-init.o" "$source_dir/sbin/launchd"
 codesign --verify --strict "$source_dir/sbin/launchd"
+PYTHONPATH="$(dirname "$0")" python3 - "$source_dir/sbin/launchd" <<'PY'
+from pathlib import Path
+import sys
+from check_jackpotlte_target import check_control
+check_control(Path(sys.argv[1]).read_bytes())
+PY
 chmod 755 "$source_dir/sbin/launchd"
 launchd_sha="$(shasum -a 256 "$source_dir/sbin/launchd" | awk '{print $1}')"
 echo "diagnostic_launchd_bytes=$(stat -f %z "$source_dir/sbin/launchd") sha256=$launchd_sha"

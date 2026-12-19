@@ -1386,6 +1386,14 @@ are distinct artifacts.
 
 #### v45 package and host verification
 
+**Retired before installation.** The original #78 package passed separate
+lookup and simulated PID 1 tests, but the simulation allowed a file open
+that MockFS cannot perform. The linked vnode operation table assigns
+`err_open` and `err_close` (ENOTSUP, 45). This would give a false failure
+at 271. v45.1 uses `access(path, F_OK)` for MockFS and requires ENOENT
+on the case variant. The HFSX comparison program is unchanged. The
+current package checker rejects the original #78 diagnostic.
+
 The archive digest matched GitHub for commit
 `dad26b6f67b02b4b10a2d511130214cf09b396bf`. All three entries in the
 archive's checksum file passed. The BOOT image and ZIP were built
@@ -1400,8 +1408,8 @@ can vary. These hashes identify the December 19 copies.
 | BOOT image | 16,674,832 | `dafc35d2b4cedec69391e30cf24d7dc0697d65047027d3434f586523e7dc699c` |
 | jackpotlte-xnu-v45-iphoneos-mockfs-twrp.zip | 6,191,623 | `b3e0aa082431968b0155b123d8577e1fd765f288fb114e32934ff7dcf26086c2` |
 
-To reproduce the local checks, use an empty output directory, the
-extracted #78 archive and the existing private v34 base, loader and v28
+To reproduce the corrected checks, use an empty output directory, the
+matching archive and the existing private v34 base, loader and v28
 ADT. The ADT helpers `adt.py` and `mkadt.py` came from the local
 `work/references/s8/ios-galaxy-s8-04b41729e89f702261e5599dbe3677e8ee5f5ee3/tools`
 directory. The ARM64 tests require Unicorn and enabled Python assertions.
@@ -1409,13 +1417,13 @@ Run the installer simulation on Linux or WSL. It uses a temporary file.
 
 ```sh
 set -eu
-ci=outputs/jackpotlte-ci78
+ci="${A8_CI_DIR:?set the corrected CI archive directory}"
 kernel="$ci/kernel.development.a5xelte"
 init="$ci/jackpotlte-diag.mach"
 base=outputs/jackpotlte-xnu-v34-devfs.img
 adt=outputs/jackpotlte-v28-emmc.adt
 out="$(mktemp -d)/v45"
-name='v45 A530N iPhoneOS 16 MockFS control'
+name='v45.1 A530N iPhoneOS 16 MockFS control'
 python3 tools/check_jackpotlte_target.py "$kernel" "$ci/build.log"
 python3 tools/mkpayload_jackpotlte.py "$kernel" "$adt" "$out.payload" \
   --cmdline 'debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT' --ramdisk "$init"
@@ -1423,8 +1431,8 @@ python3 tools/a530n_boot.py pack "$base" outputs/jackpotlte-xnu-v34-devfs-loader
   "$out.img" --ramdisk "$out.payload"
 python3 tools/make_twrp_v12_zip.py --boot "$out.img" --output "$out-twrp.zip" --name "$name"
 python3 tools/check_jackpotlte_package.py "$out-twrp.zip" "$ci" "$base" "$adt" "$init" \
-  --name "$name" --mockfs --source-commit dad26b6f67b02b4b10a2d511130214cf09b396bf \
-  --run-id 50441109489 --manifest "$out.json"
+  --name "$name" --mockfs --source-commit "${A8_SOURCE_SHA:?set the CI source commit}" \
+  --run-id "${A8_RUN_ID:?set the GitHub run ID}" --manifest "$out.json"
 python3 tools/check_jackpotlte_diag.py "$init" "$out.img"
 python3 tools/check_jackpotlte_root.py "$kernel" "$out.img"
 python3 tools/check_jackpotlte_console.py "$kernel"
@@ -1433,7 +1441,7 @@ python3 tools/check_jackpotlte_installer.py "$out-twrp.zip" --name "$name"
 python3 -m unittest discover -s tools -p 'test_jackpotlte_*.py'
 ```
 
-Host verification covered all 11 payload segments including the
+Original #78 host verification covered all 11 payload segments including the
 20,480-byte md0 mapping, 13 diagnostic scenarios, the BOOT read limit,
 console output and nine installer cases. The [linked MockFS test](../tools/check_jackpotlte_mockfs.py)
 accepted the diagnostic header, rejected blank and Android BOOT headers,
@@ -1458,7 +1466,7 @@ The probe reads GPT and exposes only the first 4 KiB of BOOT to PID 1.
 | 313 | `v45 iPhoneOS md0 control` before activation. The v44 label on 310 is inherited. |
 | 310, 311, 312 | Check the actual return values from activation, process_signature and proc_transstart. An earlier ENOENT may precede the real attempt. |
 | 245, 247, 251 | Console open, first write and heartbeat succeeded if the messages say so. |
-| 271 | Expect `v45 MockFS lookup PASS` for an exact open and ENOENT on the case variant. |
+| 271 | Expect `v45 MockFS lookup PASS` for an exact existence check and ENOENT on the case variant. |
 | 269, 270 | Expect `PID 1 BOOT 4K PASS` followed by a resumed heartbeat. Record failure labels as well. |
 
 The full-root exec, dyld and cache markers do not apply to this control.

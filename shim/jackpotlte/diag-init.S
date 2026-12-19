@@ -17,6 +17,8 @@
 #define SYS_open	5
 #define SYS_close	6
 #define SYS_getpid	20
+#define SYS_access	33
+#define F_OK		0
 #define SYS_select	93
 #define O_RDONLY	0
 #define O_RDWR		2
@@ -153,10 +155,21 @@ report_child:
 #endif
 	b	tick
 
-/* Check the running fixture's catalog through VFS. Only an exact open
- * followed by ENOENT for the case variant counts as a pass. */
+/* MockFS supports name lookup but registers err_open and err_close.
+ * Check existence there. Keep the HFSX open/close test unchanged.
+ * Only ENOENT for the case variant counts as a pass. */
 case_test:
 	adr	x0, init_path
+#ifdef A8_MOCKFS
+	mov	x1, #F_OK
+	mov	x16, #SYS_access
+	svc	#0x80
+	b.cs	case_exact_fail
+	adr	x0, variant_path
+	mov	x1, #F_OK
+	mov	x16, #SYS_access
+	svc	#0x80
+#else
 	mov	x1, #O_RDONLY
 	mov	x2, #0
 	mov	x16, #SYS_open
@@ -170,6 +183,7 @@ case_test:
 	mov	x2, #0
 	mov	x16, #SYS_open
 	svc	#0x80
+#endif
 	b.cc	case_folded
 	cmp	x0, #2			/* ENOENT */
 	b.ne	case_io_fail
@@ -180,8 +194,10 @@ case_test:
 	adr	x2, case_alias
 	b	case_report
 case_folded:
+#ifndef A8_MOCKFS
 	mov	x16, #SYS_close
 	svc	#0x80
+#endif
 	adr	x1, case_alias
 	adr	x2, case_missing
 	b	case_report

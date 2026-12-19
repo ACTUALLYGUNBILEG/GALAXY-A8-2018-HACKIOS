@@ -8,7 +8,7 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 **December 19, 2026.** [Build #78](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50441109489) linked [v45](docs/bringup-plan.md#v45-iphoneos-build) for iPhoneOS 16.0. The v44 kernel targeted macOS 15.5. The locally verified v45 package tests the project's own PID 1 on a small MockFS RAM disk. A full-root retry with Apple's launchd still needs a compatible filesystem and platform services. See the [handoff](CLAUDE.md) for the checks and next milestones.
 
-**Keep v44 off the test queue.** TWRP readback matched the v44 BOOT and staged file after the panic. Keep the verified [v41 diagnostic backup](docs/bringup-plan.md#v41-device-result) and preserve `/data/a8ios16.img`. The RAM overlay is temporary. No wipe or raw USERDATA installation is needed.
+**Keep v44 and the original #78 package off the test queue.** v45.1 corrects a false failure in the MockFS lookup test. TWRP readback matched the v44 BOOT and staged file after the panic. Keep the verified [v41 diagnostic backup](docs/bringup-plan.md#v41-device-result) and preserve `/data/a8ios16.img`. The RAM overlay is temporary. No wipe or raw USERDATA installation is needed.
 
 ## Earlier hardware tests
 
