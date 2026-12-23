@@ -106,6 +106,19 @@ def main():
 
     plans = {
         "bsd/vfs/vfs_conf.c": [
+            ("extern  struct vfsops mockfs_vfsops;\n",
+             "extern const struct vfsops a8_hx_vfsops;\n"
+             "extern  struct vfsops mockfs_vfsops;\n", 1),
+            ("#if MOCKFS\n\t/* If we are configured",
+             "#if MOCKFS\n"
+             "\t{\n"
+             "\t\t.vfc_vfsops = &a8_hx_vfsops,\n"
+             "\t\t.vfc_name = \"a8hx\",\n"
+             "\t\t.vfc_typenum = 0x61386878,\n"
+             "\t\t.vfc_flags = MNT_LOCAL,\n"
+             "\t\t.vfc_vfsflags = VFC_VFSGENERICARGS | VFC_VFS64BITREADY,\n"
+             "\t},\n"
+             "\t/* If we are configured", 1),
             ("extern const struct vnodeopv_desc mockfs_vnodeop_opv_desc;\n",
              "extern const struct vnodeopv_desc mockfs_vnodeop_opv_desc;\n"
              "extern const struct vnodeopv_desc a8_hx_opv_desc;\n", 1),

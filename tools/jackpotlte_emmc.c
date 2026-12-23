@@ -5,7 +5,8 @@
  * its clocks and pads. Do not reset that state or send any write command.
  * Probe mode 3 exports only the first 4 KiB of BOOT to diagnostic md0.
  * a8catalog=1 adds HFSX checks before publishing BOOT and private
- * vnode reads after devfs. The md0 diagnostic remains the only init.
+ * vnode reads followed by a temporary non-executable mount after devfs.
+ * The md0 diagnostic remains the only init.
  * A8HFSX selects only a fixed, validated 8 MiB filesystem in BOOT.
  * A8FILE maps a single existing 16 GiB image in ext4 on USERDATA.
  * Only rd=a8file a8ram=1 accepts writes, held in RAM until reboot.
@@ -81,6 +82,9 @@ static const char *emmc_probe_detail;
 static unsigned int emmc_probe_stage;
 static unsigned int emmc_catalog_stage;
 static unsigned int emmc_vnode_stage;
+static unsigned int emmc_mount_stage;
+static const char *emmc_mount_detail;
+static bool emmc_mount_dir;
 void jackpotlte_emmc_report_probe(void);
 
 void
@@ -93,6 +97,9 @@ jackpotlte_emmc_report_probe(void)
 	if (emmc_vnode_stage) {
 		sweet_early_mark(emmc_vnode_stage, emmc_vnode_stage == 328 ?
 		    "v47 vnode reads PASS" : "v47 vnode probe FAILED");
+	}
+	if (emmc_mount_stage && emmc_mount_detail) {
+		sweet_early_mark(emmc_mount_stage, emmc_mount_detail);
 	}
 	if (emmc_probe_stage && emmc_probe_detail) {
 		sweet_early_mark(emmc_probe_stage, emmc_probe_detail);
@@ -885,6 +892,11 @@ jackpotlte_emmc_register(void)
 	if (block_node == NULL) {
 		bdevsw_remove(bmajor, &jackpotlte_emmc_bdevsw);
 		return ENOMEM;
+	}
+	if (emmc_diag && emmc_catalog_stage == 320) {
+		/* Give devfs its own mountpoint. The only leaf is a hard link
+		 * to the same 0400, one-page BOOT diagnostic device. */
+		emmc_mount_dir = devfs_make_link(block_node, "a8hx/boot") == 0;
 	}
 	if (emmc_diag || emmc_fixture || a8_file_active) {
 		emmc_ready = true;
