@@ -85,6 +85,8 @@ def inspect(read, kernel, boot, reg, reference, *, unmounted=False):
     check(kernel, symbols, segments, boot, reg, "valid", outer, reference, gpt=gpt, probe=probe)
     if probe:
         check(kernel, symbols, segments, boot, reg, "bad-launchd", outer, gpt=gpt, probe=True)
+        if b"v47 private vnode test\0" in kernel:
+            check(kernel, symbols, segments, boot, reg, "bad-range", outer, gpt=gpt, probe=True)
     if unmounted:
         require(before == check_partition(read, unmounted=True)
                 and outer.cache[0][1024:2048] == before[2], "partition state changed during check")

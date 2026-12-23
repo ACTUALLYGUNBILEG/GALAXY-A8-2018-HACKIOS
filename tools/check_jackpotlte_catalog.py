@@ -10,6 +10,51 @@ from check_jackpotlte_emmc import driver_source
 
 
 TEST = r"""
+static void ranges(void) {
+    const uint8_t *dir, *file;
+    assert(!a8_hx_lookup(a8_hx.root, 2, "sbin", 4, 1, &dir));
+    uint32_t parent = a8_be32(dir + 8);
+    assert(a8_hx_lookup(a8_hx.root, parent, "Launchd", 7, 2, &file) == ENOENT);
+    assert(a8_hx_lookup(a8_hx.root, parent, "launch", 6, 2, &file) == ENOENT);
+    assert(!a8_hx_lookup(a8_hx.root, parent, "launchd", 7, 2, &file));
+    uint8_t fork[80], buf[8194], expected[8192];
+    memcpy(fork, file + 88, sizeof(fork));
+    const uint32_t start = 159446u * 4096, size = 541600;
+    /* Independent linear reference for this fixture, with guards at both ends. */
+    const int64_t positions[] = {0, 1, 509, 511, 512, 513, 4091, 4095, 4096,
+                                 8191, size-4097, size-19, size-1, size, size+1, INT64_MAX};
+    const size_t lengths[] = {0, 1, 17, 64, 67, 512, 513, 4096, sizeof(expected)};
+    size_t done, cases = 0;
+    for (size_t i=0; i<sizeof(positions)/sizeof(positions[0]); i++) {
+        int64_t off = positions[i];
+        for (size_t j=0; j<sizeof(lengths)/sizeof(lengths[0]); j++) {
+            size_t n = off >= size ? 0 : MIN(lengths[j], (size_t)(size-off));
+            memset(buf, 0xa5, sizeof(buf));
+            unsigned before = reads;
+            assert(!a8_hx_read(fork, off, buf+1, lengths[j], &done) && done == n);
+            assert(buf[0]==0xa5 && buf[n+1]==0xa5);
+            if (n) {
+                assert(!fseeko(image, start + off, SEEK_SET));
+                assert(fread(expected, 1, n, image)==n && !memcmp(expected, buf+1, n));
+            } else {
+                assert(reads == before);
+            }
+            cases++;
+        }
+    }
+    assert(!a8_hx_read(fork, size-1, buf, SIZE_MAX, &done) && done == 1);
+    assert(a8_hx_read(fork, -1, buf, 1, &done)==EINVAL && !done);
+    fail = 2048 + start / 512 + 1;
+    assert(a8_hx_read(fork, 509, buf, 17, &done)==ETIMEDOUT && done==3);
+    fail = 0;
+    fork[0] = 1;
+    assert(a8_hx_read(fork, 1, buf, 1, &done)==EINVAL && !done);
+    fork[0] = 0;
+    memset(fork+16, 0, 4);
+    assert(a8_hx_read(fork, 1, buf, 1, &done)==EINVAL && !done);
+    printf("%zu range checks, case, prefix, offset, timeout and malformed fork OK\n", cases);
+}
+
 static int trial(const char *path) {
     /* Identity ext4 mapping of a regular file. Do not mount anything. */
     image = fopen(path, "rb");
@@ -23,6 +68,10 @@ static int trial(const char *path) {
     assert(!a8_file_read(2, a8_fs.buf));
     int result = a8_hx_probe();
     assert(!emmc_ready && !a8_file_active && !emmc_nsectors);
+    if (!result && !flip && !fail) {
+        printf("four files OK, %u sector reads\n", reads);
+        ranges();
+    }
     fclose(image);
     return result;
 }
@@ -30,7 +79,6 @@ static int trial(const char *path) {
 int main(int argc, char **argv) {
     assert(argc == 2);
     assert(!trial(argv[1]) && stage == 319 && reports == 5);
-    printf("four files OK, %u sector reads\n", reads);
     /* Each offset affects only one host read. The disk remains unchanged. */
     const uint32_t sectors[] = {183682*8, 159446*8, 127542*8, 212871*8, 3049878*8};
     for (unsigned i=0; i<5; i++) {

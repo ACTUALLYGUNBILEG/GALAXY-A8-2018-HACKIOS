@@ -102,10 +102,12 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
     if gpt is None:
         gpt = bytes(fixture(case, sectors, start_lba=USERDATA_START if outer else 2048))
     else:
-        assert outer and case in ("valid", "mounted", "bad-launchd") and len(gpt) == 33 * 512
+        assert outer and case in ("valid", "mounted", "bad-launchd", "bad-range") and len(gpt) == 33 * 512
     overlay = fault_sectors(outer, case) if outer else {}
     args = parse_boot(boot)["ramdisk"][72:680].split(b"\0", 1)[0].split()
     catalog = probe and CATALOG in data
+    vnode = catalog and b"v47 private vnode test\0" in data
+    retained = vnode and outer is not None and case in ("valid", "bad-range")
     if catalog:
         # PC-relative code runs at the low Unicorn slide. The constant
         # catalog table still points to strings at their linked kernel VAs.
@@ -167,6 +169,13 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
                 assert USERDATA_START <= a < USERDATA_START + sectors
                 outer.seek((a - USERDATA_START) * 512)
                 sector = overlay.get(a, outer.read(512))
+                if case == "bad-range" and marks[-1][0] == 324 and not corrupted:
+                    assert sector.startswith(b"\xcf\xfa\xed\xfe\x0c\0\0\x01")
+                    # First 64-byte sample and the second sample share this sector.
+                    # Alter only the second sample, after the complete CRC passed.
+                    if len(reads) > 1 and reads[-2] == a:
+                        corrupted.append(a)
+                        sector = sector[:509] + bytes([sector[509] ^ 1]) + sector[510:]
                 if case == "bad-launchd" and marks[-1][0] == 315 and not corrupted:
                     # Perturb one returned sector only, never the cached device page.
                     if sector.startswith(b"\xcf\xfa\xed\xfe\x0c\0\0\x01"):
@@ -261,8 +270,8 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         prefix = [261]
         if catalog and case not in ("wrong-part", "wrong-root", "bad-reg"):
             assert not cpu.mem_read(symbols["_a8_file_active"], 1)[0]
-            assert not any(cpu.mem_read(symbols["_a8_nruns"], 4))
-            if outer and case == "valid":
+            assert any(cpu.mem_read(symbols["_a8_nruns"], 4)) == retained
+            if outer and case in ("valid", "bad-range"):
                 prefix += [314, 292, 293, 294, 295, 315, 316, 317, 318, 319, 320]
                 assert (320, b"v46 HFSX four files PASS") in marks, marks
                 print(f"v46 catalog passed, {len(reads)-33} reads before BOOT scan")
@@ -276,7 +285,7 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
                 assert (321, b"v46 HFSX probe FAILED") in marks, marks
                 if outer:
                     assert (292, b"unsupported or dirty ext4") in marks
-        if case not in ("valid", "mounted", "bad-launchd"):
+        if case not in ("valid", "mounted", "bad-launchd", "bad-range"):
             assert marks[-1][0] == 266 and not cpu.mem_read(symbols["_emmc_ready"], 1)[0], marks
             assert len(nodes) == int(case == "no-node") and all(1 <= n <= 33 for n in reads)
             if case in ("wrong-part", "wrong-root", "bad-reg"):
@@ -287,6 +296,11 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         # The node registration report repeats the catalog result too.
         replay = [prefix[-1]] if catalog else []
         assert [n for n, _ in marks] == prefix + [262, 263, 264] + replay + [265], marks
+        if vnode:
+            from check_jackpotlte_vnode import check_vnodes
+            check_vnodes(cpu, symbols, call, marks, case if retained else "skip")
+            if case == "bad-range":
+                assert len(corrupted) == 1
         before = len(reads)
         call("_jackpotlte_emmc_strategy")
         assert reads[before:] == list(range(start, start + 8))

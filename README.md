@@ -4,7 +4,9 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
-**December 19, 2026. [v46](docs/bringup-plan.md#v46-read-only-hfsx-catalog-probe) is installed on the SM-A530N.** [Build #80](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50499041113) checks four iOS files by name while keeping the project’s own PID 1 on the RAM disk. The PC simulation passed with the phone’s unmounted storage layout. TWRP verified the installation, and the full BOOT readback matched. The device result after reboot is pending.
+**[v47](docs/bringup-plan.md#v47-private-vnode-test) is installed on the SM-A530N.** [Build #81](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51345330890) tests XNU vnode lookup and short reads against the restored image. TWRP verified BOOT, and the full partition readback matched. The PC test reached 328. The device screen result is pending. The phone still boots a diagnostic RAM disk.
+
+**December 23, 2026. The A8 passed the [v46 catalog test](docs/bringup-plan.md#v46-device-result-and-restore).** The owner reported 320 and 270 before the wipe. XNU read launchd, dyld, SpringBoard and the main shared cache file by name. The project's own PID 1 continued running on the RAM disk. The 16 GiB image has since been restored and verified on the phone.
 
 **December 18, 2026. The A8 mounted the full iOS 16 root.** The [v44 phone test](docs/bringup-plan.md#v44-full-root-exec-trace) read the 16 GiB HFSX image from eMMC, mounted devfs and mapped dyld for Apple's launchd. XNU panicked during PID 1 exec with `EXEC_EXIT_REASON_WRONG_PLATFORM`. There is no confirmed launchd syscall, service startup or SpringBoard yet.
 

@@ -1,6 +1,6 @@
 # Galaxy A8 iOS 16 handoff
 
-## December 19, 2026
+## December 23, 2026
 
 The SM-A530N (`jackpotlte`, Exynos 7885) mounted the full iPhone X
 20H392 HFSX copy from eMMC. **v44 panicked while executing launchd.**
@@ -12,23 +12,19 @@ There is no device evidence of Apple services or SpringBoard running.
 
 ### Current test
 
-[v46](docs/bringup-plan.md#v46-read-only-hfsx-catalog-probe) uses
-[build #80](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50499041113)
-and the exact v45.1 PID 1. MockFS stays mounted as root. The kernel
-checks four files by name in the existing 16 GiB image before it
-publishes the 4 KiB BOOT node. The diagnostic cannot launch Apple code.
-The [v46 installation](docs/bringup-plan.md#v46-installation) and
-full BOOT readback passed. The phone was rebooted. Its screen result
-is pending.
+The owner reported **320 HFSX four files PASS and 270 heartbeat** on
+[v46](docs/bringup-plan.md#v46-device-result-and-restore) before the wipe.
+That establishes that the iPhoneOS kernel read the four expected files
+and the static diagnostic continued. The 16 GiB test image was restored
+and hashed again on December 23. Use the new layout and BOOT readback.
 
-- Read the screen for **320 v46 HFSX four files PASS** or **321 v46
-  HFSX probe FAILED**. Both are repeated before 265. A heartbeat at 270
-  alone cannot distinguish the two. For 321, record the first failure
-  text at 292–295 or 315–319 and preserve the full screen.
-- After 320 and 270, test read-only vnode lookup, partial reads and EOF
-  with a separate filesystem while the static PID 1 stays on md0.
-  Keep the existing upstream checks in place. A successful read cannot
-  establish successful exec, a trusted root or a working shared region.
+[v47](docs/bringup-plan.md#v47-private-vnode-test) is installed and the A8
+was rebooted. Screen result pending. MockFS stays mounted as root.
+Look for **320 → 328 → 270**. If 329 appears, record the last stage
+between 322 and 327. A 321 means the earlier catalog test failed, so
+there is no vnode test. A 270 on its own only confirms the diagnostic.
+There is no user-visible mount or Apple PID 1 in v47. The next step
+after a pass is a separate read-only mount and a normal path lookup.
 
 ### Read the evidence first
 
@@ -89,6 +85,13 @@ the second execution returned zero at 310, 311 and 312. The phone passed
 
 ### Storage and recovery
 
+- [Build #81 and installation](docs/bringup-plan.md#v47-build-and-installation)
+  used kernel source `6550666` and the same static PID 1 as #80. The
+  v47 BOOT image SHA-256 starts with `b55e4627ac74015f`. The restored v46
+  and v47 partition backups are `outputs/jackpotlte-v46-restored-boot-32MiB-readback.img`
+  and `outputs/jackpotlte-v47-boot-32MiB-readback.img`. Use the December 23
+  full hashes when comparing them. The pre-restore backup has a different tail.
+
 - The full verified v45.1 readback is
   `outputs/jackpotlte-v45.1-confirmed-boot-32MiB-readback.img`
   (SHA-256 `fbe1cbe106a53176e48c0c6c2588f54d64596c814ef362d9e68043726574794c`).
@@ -96,8 +99,8 @@ the second execution returned zero at 310, 311 and 312. The phone passed
 - **The existing 16 GiB test copy has a modified launch cache.** The
   [read-only comparison](docs/bringup-plan.md#launch-configuration-comparison)
   found two omitted jobs and seven changed entries relative to OS.dmg.
-  Preserve this copy as v44 evidence. Only v46 reads its catalog during
-  the md0 test. Neither diagnostic uses this launch configuration.
+  v46 and v47 both inspect its catalog during the md0 test. Neither
+  diagnostic uses this launch configuration.
 - **PC only.** `ios16-root-original-launch.img` (SHA-256
   `49ec179382565256769f6d07d017dab006fbb64eaf2309f6eeb195684effbb0b`)
   restores the original cache on a separate copy. All 537 compared
@@ -125,7 +128,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
   `--verify` checks the complete file. [Layout verification](tools/check_jackpotlte_layout.py)
   samples the map with the linked kernel on the PC. Its default mode
   models unmount in memory. `--unmounted` requires real clean metadata.
-  Both the file-root installer and v46 catalog installer verify the file.
+  The file-root, v46 and v47 installers all verify the file.
   The v45 control does not use it.
 - Keep firmware, images, Apple binaries, backups, photos and device
   identifiers outside Git. Do not reinstall v44. Confirm owner

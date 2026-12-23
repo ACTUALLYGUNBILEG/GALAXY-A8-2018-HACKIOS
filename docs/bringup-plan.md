@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v47 private vnode test](#v47-private-vnode-test), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -1779,9 +1779,121 @@ unchanged physical metadata and reproduced the four-file pass and
 the deliberate read failure. The latter was confined to one sector
 returned to the emulator. No changes were made to the file.
 
-The reboot request went through. The phone's v46 screen result is
-pending. An installer readback or a PC test does not establish 320 on
-the A8.
+#### v46 device result and restore
+
+On December 23 the owner reported **320 HFSX four files PASS** and
+**270 heartbeat** for v46 before the wipe. No additional stage numbers
+are inferred. This was the diagnostic on md0. The four file comparisons
+and the return to the heartbeat are separate results.
+
+After the wipe the original file was absent and BOOT had changed.
+The complete pre-restore p12 backup was saved off-device. The same
+20H392 test image was copied to a new regular file under /data and
+renamed to `/data/a8ios16.img` after matching the full PC SHA-256.
+It is root-owned, mode 0400, one link and 17,179,869,184 bytes. TWRP
+verified the image a second time during the BOOT-only v46 install.
+The phone stayed in recovery during the layout checks.
+
+| December 23 item | SHA-256 |
+| --- | --- |
+| 16 GiB file, PC and A8 | `8d6c7cc54a795e6b730bd58a1b056948a0edd6869cf73522332ba29153deec32` |
+| Pre-restore BOOT, 32 MiB | `8975136252ac16b47db4216d9b0aa659d06105ed90bc9eb4ef35f763f510d353` |
+| Reinstalled v46 BOOT, 32 MiB | `e977560a095dba3e7d73e82936000cc3b8bc6b7e99f84c39e3ea11cabd276622` |
+
+An independent readback matched all bytes of v46 plus the unchanged
+post-wipe tail, which differs from December 19. The linked ARM64 kernel
+test sampled 527 p25 blocks on the new layout, both with shutdown
+modeled on the PC and with the actual unmounted partition. It passed
+the file checks and rejected an altered launchd sector in the emulator.
+These tests do not establish another v46 screen result after the wipe.
+
+### v47 private vnode test
+
+The [probe](../tools/jackpotlte_vnode.h) runs once after devfs mounts.
+It uses the same arguments and static init as v46. After 320, the
+diagnostic keeps the ext4 map for this check and borrows the md0 mount
+for three private, uncached vnodes. They have their own operation
+vector. No entry is added to MockFS. The kernel calls `VNOP_LOOKUP`
+directly, without a normal pathname walk, then uses `vn_rdwr` with
+kernel buffers and checks both CRC32 and the returned byte count.
+The test releases each vnode and drops the map before PID 1 runs.
+Only the independent 4 KiB BOOT window is published to the diagnostic.
+
+| Stage | What succeeded or started |
+| --- | --- |
+| 322 | Private vnode test started after 320 |
+| 323 | Looked up the sbin directory from catalog ID 2 |
+| 324 | Launchd with an uppercase L returned ENOENT and launchd matched |
+| 325 | Read 64 header bytes and 17 bytes at offset 509 |
+| 326 | Read 67 bytes at offset 4091 across an allocation block |
+| 327 | Got 19 of 64 bytes at 541581, then zero at 541600 and 541601 |
+| 328 or 329 | Overall pass or failure, repeated at the first console write |
+| 270 | Independent heartbeat resumed |
+
+A successful test still leaves normal pathname resolution, a secondary
+mount, paging, content protection and root authentication to verify.
+No file from the image runs. The diagnostic supports only this fixed
+path, reads of up to 128 bytes and the specific 20H392 fixture.
+
+The host C test compares 144 ranges with direct reads at the known
+launchd extent. It checks wrong case, a prefix, invalid offsets,
+truncated reads, a second-sector timeout and malformed forks. The
+December 23 run passed under Clang ASan and UBSan.
+
+#### v47 build and installation
+
+[Build #81](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51345330890)
+used `6550666b7050a78ed86dd4230a798b04237e2a4f`. The archive digest,
+the three checksums inside the archive and the iPhoneOS 16.0 target
+were verified. Both Mach-O diagnostic executables are unchanged from
+build #80. The main executable on md0 is still the project's diagnostic.
+
+| Local input or output | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI artifact 17668637242 | 14,652,090 | `05bdf20b958299e65aed1414b45a3814458f391cfcf4fcc40ae8a3a45bec109c` |
+| Kernel | 16,352,240 | `0837ceffe7086bf62e05130392fc61887bebe614da8f311efc5e1b113db2f924` |
+| BOOT image | 16,676,880 | `b55e4627ac74015fd08fddb06c09dbb40e03f0db771474f8d8a58b46d58a960b` |
+| TWRP ZIP | 6,198,104 | `f656c990172f53c93e55a61711d52bed475e1d30a637f17b18fd9b132e554d8a` |
+| Installed p12 | 33,554,432 | `36333ebe94237b6bdad92e57bd9410dde4ec13e1a993e60b4728c5bcfbf7b0ec` |
+
+Repeat the [v46 commands](#build-and-verification) with the current
+test tools, the following build-specific inputs, the same base,
+ADT and boot arguments, and the commit and run ID above for the
+manifest. ZIP timestamps can change the final archive digest.
+
+```sh
+ci=outputs/jackpotlte-ci81
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+out=outputs/jackpotlte-xnu-v47-iphoneos-vnode
+name='v47 A530N iPhoneOS 16 HFSX vnode probe'
+```
+
+The host tests checked 11 packaged segments, 13 diagnostic outcomes,
+10 BOOT probe cases, the console and MockFS, 33 Python tests and 17
+isolated installer cases. With the unmounted SM-A530N, run the layout
+check with `--unmounted` after verifying the image. The [vnode simulator](../tools/check_jackpotlte_vnode.py)
+checks the compiled operation table and runs the linked ARM64 probe,
+lookup and read functions. It simulates vnode allocation, operation
+dispatch, credentials, uio, release and eMMC transfers. It cannot
+confirm how the real kernel manages vnode lifetime.
+
+On December 23 the linked PC test sampled 529 blocks from the
+unmounted partition. Valid reads reached 320 and 328. Changing a byte
+during the initial scan produced a failure at 316 followed by 321
+and skipped vnode creation. Changing byte 509 on the second vnode read
+gave 320 and 329. Both vnode runs released all three simulated objects
+and cleared the map. Each case retained the bounded BOOT read and
+refused writes. Changes were confined to emulator buffers.
+
+TWRP 3.7.1_12 verified the staged 16 GiB file and wrote only BOOT.
+The installer verified the image digest and returned success. A
+separate USB read of p12 matched the complete v47 image followed
+by the untouched v46 partition tail. A second readback was saved on
+the PC after a clean unmount. The unmounted layout test again produced
+328 on the intact sample and 329 on the deliberately altered read.
+The reboot command succeeded and recovery USB disconnected. The
+v47 phone screen result is pending.
 
 ### iOS 20H392 root-image preparation
 
