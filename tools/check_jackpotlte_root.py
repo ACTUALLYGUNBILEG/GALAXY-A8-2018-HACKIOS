@@ -24,6 +24,8 @@ from check_jackpotlte_target import CATALOG, CONTROL, control_args
 from mkpayload_jackpotlte import parse_macho, reference_tools_path
 from patch_v10_bootcpu_signal import parse_macho as read_symbols
 
+MOUNT_CASES = ("mount-refused", "open-failed", "bad-stream", "unmount-busy")
+
 
 def verify_map(outer, runs):
     """Stream every byte in order through the compiled reader's physical map."""
@@ -102,12 +104,16 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
     if gpt is None:
         gpt = bytes(fixture(case, sectors, start_lba=USERDATA_START if outer else 2048))
     else:
-        assert outer and case in ("valid", "mounted", "bad-launchd", "bad-range") and len(gpt) == 33 * 512
+        assert outer and case in ("valid", "mounted", "bad-launchd", "bad-range", *MOUNT_CASES)
+        assert len(gpt) == 33 * 512
     overlay = fault_sectors(outer, case) if outer else {}
     args = parse_boot(boot)["ramdisk"][72:680].split(b"\0", 1)[0].split()
     catalog = probe and CATALOG in data
     vnode = catalog and b"v47 private vnode test\0" in data
-    retained = vnode and outer is not None and case in ("valid", "bad-range")
+    mount = vnode and b"v48 mounted file read PASS\0" in data
+    if case in MOUNT_CASES:
+        assert mount and outer is not None
+    retained = vnode and outer is not None and case in ("valid", "bad-range", *MOUNT_CASES)
     if catalog:
         # PC-relative code runs at the low Unicorn slide. The constant
         # catalog table still points to strings at their linked kernel VAs.
@@ -169,6 +175,11 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
                 assert USERDATA_START <= a < USERDATA_START + sectors
                 outer.seek((a - USERDATA_START) * 512)
                 sector = overlay.get(a, outer.read(512))
+                if case == "bad-stream" and marks[-1][0] == 334 and not corrupted:
+                    # Corrupt the mounted stream only, after the private samples passed.
+                    assert sector.startswith(b"\xcf\xfa\xed\xfe\x0c\0\0\x01")
+                    corrupted.append(a)
+                    sector = bytes([sector[0] ^ 1]) + sector[1:]
                 if case == "bad-range" and marks[-1][0] == 324 and not corrupted:
                     assert sector.startswith(b"\xcf\xfa\xed\xfe\x0c\0\0\x01")
                     # First 64-byte sample and the second sample share this sector.
@@ -202,6 +213,8 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
             assert (a, b, c, e, string(f)) == (42 << 24, 1, 0, mode, b"emmcroot0")
             nodes.append(a)
             result = 0 if case == "no-node" else ARGS + 64
+        elif name == "_devfs_make_link":
+            assert retained and nodes == [42 << 24] and a == ARGS + 64 and string(b) == b"a8hx/boot"
         elif name == "_bdevsw_remove":
             assert case == "no-node" and a == 42
         elif name == "_PE_parse_boot_argn" and probe:
@@ -247,6 +260,9 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         mu.reg_write(UC_ARM64_REG_X0, result)
         mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
 
+    if mount:
+        addr = symbols["_devfs_make_link"]
+        cpu.hook_add(UC_HOOK_CODE, hook, "_devfs_make_link", begin=addr, end=addr)
     for name in ("_SecureDTLookupEntry", "_SecureDTGetProperty", "_ml_io_map",
                  "_sweet_early_mark", "_emmc_read_sector", "_printf", "_bdevsw_add",
                  "_devfs_make_node", "_bdevsw_remove", "_cdevsw_add_with_bdev",
@@ -260,7 +276,7 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         cpu.reg_write(UC_ARM64_REG_X1, 2 if outer else 1)
         cpu.reg_write(UC_ARM64_REG_SP, TOP)
         cpu.reg_write(UC_ARM64_REG_LR, stop)
-        budget = 250000000 if outer and catalog and name == "_jackpotlte_emmc_probe" else 15000000 if outer else 1500000
+        budget = 250000000 if outer and catalog else 15000000 if outer else 1500000
         cpu.emu_start(symbols[name], stop, count=budget)
         assert cpu.reg_read(UC_ARM64_REG_PC) == stop and cpu.reg_read(UC_ARM64_REG_SP) == TOP
         return cpu.reg_read(UC_ARM64_REG_X0)
@@ -271,7 +287,7 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         if catalog and case not in ("wrong-part", "wrong-root", "bad-reg"):
             assert not cpu.mem_read(symbols["_a8_file_active"], 1)[0]
             assert any(cpu.mem_read(symbols["_a8_nruns"], 4)) == retained
-            if outer and case in ("valid", "bad-range"):
+            if outer and case in ("valid", "bad-range", *MOUNT_CASES):
                 prefix += [314, 292, 293, 294, 295, 315, 316, 317, 318, 319, 320]
                 assert (320, b"v46 HFSX four files PASS") in marks, marks
                 print(f"v46 catalog passed, {len(reads)-33} reads before BOOT scan")
@@ -285,7 +301,7 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
                 assert (321, b"v46 HFSX probe FAILED") in marks, marks
                 if outer:
                     assert (292, b"unsupported or dirty ext4") in marks
-        if case not in ("valid", "mounted", "bad-launchd", "bad-range"):
+        if case not in ("valid", "mounted", "bad-launchd", "bad-range", *MOUNT_CASES):
             assert marks[-1][0] == 266 and not cpu.mem_read(symbols["_emmc_ready"], 1)[0], marks
             assert len(nodes) == int(case == "no-node") and all(1 <= n <= 33 for n in reads)
             if case in ("wrong-part", "wrong-root", "bad-reg"):
@@ -298,8 +314,8 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         assert [n for n, _ in marks] == prefix + [262, 263, 264] + replay + [265], marks
         if vnode:
             from check_jackpotlte_vnode import check_vnodes
-            check_vnodes(cpu, symbols, call, marks, case if retained else "skip")
-            if case == "bad-range":
+            check_vnodes(cpu, symbols, call, marks, case if retained else "skip", mount=mount)
+            if case in ("bad-range", "bad-stream"):
                 assert len(corrupted) == 1
         before = len(reads)
         call("_jackpotlte_emmc_strategy")

@@ -4,7 +4,9 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
-**[v47](docs/bringup-plan.md#v47-private-vnode-test) is installed on the SM-A530N.** [Build #81](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51345330890) tests XNU vnode lookup and short reads against the restored image. TWRP verified BOOT, and the full partition readback matched. The PC test reached 328. The device screen result is pending. The phone still boots a diagnostic RAM disk.
+**[v48 is installed](docs/bringup-plan.md#v48-installation) on the SM-A530N.** [Build #82](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51371645986) tests a temporary read-only mount and a full-file read of `/dev/a8hx/sbin/launchd`. The PC simulation reached 338. TWRP verified BOOT, and a separate readback matched all 32 MiB. The phone was rebooted. The screen result is pending. Look for **338 and 270** or the failure text at **339**.
+
+**[v47 passed on the SM-A530N](docs/bringup-plan.md#v47-device-result).** The phone confirmed the four catalog checks (320), private vnode reads (328), the bounded BOOT read (269) and the diagnostic heartbeat (270). XNU read bytes from Apple's launchd. The project's own PID 1 still runs from the RAM disk.
 
 **December 23, 2026. The A8 passed the [v46 catalog test](docs/bringup-plan.md#v46-device-result-and-restore).** The owner reported 320 and 270 before the wipe. XNU read launchd, dyld, SpringBoard and the main shared cache file by name. The project's own PID 1 continued running on the RAM disk. The 16 GiB image has since been restored and verified on the phone.
 

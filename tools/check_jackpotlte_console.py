@@ -233,7 +233,7 @@ def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,
 
 
 def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, short_lookup=False,
-                 fixture=False, child=None, catalog=0, vnode=0):
+                 fixture=False, child=None, catalog=0, vnode=0, mount=0):
     """Check the actual on-screen labels, including a wrapped probe result."""
     cpu = machine(data, segments)
     failed = outcome == "OPEN FAIL"
@@ -247,6 +247,12 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
         cpu.mem_write(symbols["_emmc_catalog_stage"], struct.pack("<I", catalog))
     if vnode:
         cpu.mem_write(symbols["_emmc_vnode_stage"], struct.pack("<I", vnode))
+    if mount:
+        label = b"v48 mounted file read PASS" if mount == 338 else b"v48 unmount failed"
+        assert label + b"\0" in data
+        cpu.mem_write(symbols["_emmc_mount_stage"], struct.pack("<I", mount))
+        cpu.mem_write(symbols["_emmc_mount_detail"], struct.pack("<Q", ARGS + 384))
+        cpu.mem_write(ARGS + 384, label + b"\0")
     cpu.mem_write(symbols["_emmc_probe_detail"], struct.pack("<Q", ARGS + 256))
     cpu.mem_write(ARGS + 256, probe + b"\0")
     marks = []
@@ -325,6 +331,9 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
         detail = b"v47 vnode reads PASS" if vnode == 328 else b"v47 vnode probe FAILED"
         assert marks.pop(0) == (vnode, detail), marks
         print(f"{vnode} {detail.decode()} repeated at first console write")
+    if mount:
+        assert marks.pop(0) == (mount, label), marks
+        print(f"{mount} {label.decode()} repeated at first console write")
     if lookup and lookup != b"CASE PASS EXTRA":
         version = fixture_version(data) if fixture else b"v39"
         label = version + (b" lookup report write failed" if short_lookup else b" HFSX " + lookup)
@@ -395,6 +404,10 @@ def main():
                     for vnode in (328, 329):
                         check_writes(*inputs, "BOOT 4K PASS", lookup=b"MD0 CASE PASS",
                                      catalog=320, vnode=vnode)
+                    if b"v48 mounted file read PASS\0" in data:
+                        for mount in (338, 339):
+                            check_writes(*inputs, "BOOT 4K PASS", lookup=b"MD0 CASE PASS",
+                                         catalog=320, vnode=328, mount=mount)
             for lookup in (b"MD0 CASE PASS", b"MD0 CASE FAIL"):
                 check_writes(*inputs, "BOOT 4K PASS", lookup=lookup)
         for lookup in (b"CASE PASS", b"CASE FOLDED", b"EXACT FAIL", b"LOOKUP ERROR", b"CASE PASS EXTRA"):

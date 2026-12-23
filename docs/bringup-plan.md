@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v47 private vnode test](#v47-private-vnode-test), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v48 mount test](#v48-read-only-secondary-mount), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -1892,8 +1892,119 @@ separate USB read of p12 matched the complete v47 image followed
 by the untouched v46 partition tail. A second readback was saved on
 the PC after a clean unmount. The unmounted layout test again produced
 328 on the intact sample and 329 on the deliberately altered read.
-The reboot command succeeded and recovery USB disconnected. The
-v47 phone screen result is pending.
+The reboot command succeeded and recovery USB disconnected.
+
+#### v47 device result
+
+**Passed on the SM-A530N after the restore.** IMG_1446 shows devfs
+success at 254 followed by 322–327, then 320, 328 and 265. IMG_1445
+shows 313 (md0), an initial ENOENT, then zero at 310–312 on the
+second attempt. The first console write repeats 320 and 328. The
+diagnostic reports 271, 267–268, 269 and **270 heartbeat resumed**.
+The earlier version labels are inherited. The four catalog checks
+and the private vnode reads passed on hardware. PID 1 was the static
+test program. The photographs do not show Apple launchd running.
+
+### v48 read-only secondary mount
+
+Keep the v47 test as a prerequisite. In this build the [driver](../tools/jackpotlte_emmc.c)
+retains the image extent map until the end of the [mount test](../tools/jackpotlte_vnode.h).
+The temporary `a8hx` filesystem has no root-mount callback. The
+kernel mounts it on `/dev/a8hx` with read-only, no-exec, no-suid,
+no-device and don't-browse flags. Devfs creates the mountpoint with
+a hard link to the same 0400 BOOT node. Both names refer to the
+same 4 KiB diagnostic window. The image and p25 have no device node.
+
+XNU now uses normal pathname resolution. The view knows only a root
+directory, `sbin` and the specific 20H392 `launchd` file. Only the
+kernel test can open it. The probe closes the file and requests a
+non-forced unmount by filesystem ID before releasing the map. On
+failure, the probe disables further reads and still lets the separate
+MockFS control proceed. The diagnostic checks neither user mappings
+nor execution, root authentication, other file types or service startup.
+
+| Stage | Meaning |
+| --- | --- |
+| 321 or 329 | Catalog or private vnode prerequisite failed. No mount attempt. |
+| 330–331 | Started the mount and received success from `kernel_mount` |
+| 332 | Wrong case `/dev/a8hx/sbin/Launchd` returned ENOENT |
+| 333–334 | Opened the lowercase path for reading and checked the vnode's mount and file identity |
+| 335 | Read 541,600 bytes in 133 requests of 4 KiB, verified the final 928-byte short read, CRC32 `0dfa29ee` and a separate EOF read |
+| 336–337 | Closed the file and unmounted. Cleanup may succeed after an earlier failure. |
+| 338 | Mounted read and cleanup passed, repeated at the first console write |
+| 339 | Read the accompanying failure label. Record the preceding 330–337 sequence. |
+| 270 | The independent diagnostic heartbeat resumed |
+
+If **338 and 270** appear, the next step is to test read-only paging
+through the unified buffer cache (UBC) on the same secondary mount.
+Compare page bytes against the file and check zero fill after EOF before
+considering executable mappings. Keep MockFS as root during this test.
+A general-purpose filesystem, compatible platform services and the
+normal root checks are still needed for a full iPhoneOS root trial.
+
+#### v48 build and verification
+
+[Build #82](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51371645986)
+compiled commit `74ae7a1c03b73b45ed27ae45f219c64bebe95f8c` for iPhoneOS
+16.0. The archive digest and all three entries in SHA256SUMS matched.
+The static md0 program matches #81. Reuse the [v46 verification commands](#build-and-verification)
+with the following substitutions, source commit above and run ID
+`51371645986`. Archive timestamps can change the ZIP digest.
+
+```sh
+ci=outputs/jackpotlte-ci82
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+out=outputs/jackpotlte-xnu-v48-iphoneos-mount
+name='v48 A530N iPhoneOS 16 HFSX mount probe'
+```
+
+| Local input or output | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI artifact 17679362680 | 14,760,781 | `5cf8842253a20b59f829780a72b22468a1e8d459f558c271897feadf61d3da16` |
+| Kernel | 16,369,224 | `89df1e0c29d4bf66f2ad30a9b183038dfd75f07c6acff359ed8d076c1551ec0f` |
+| Diagnostic PID 1 | 16,635 | `7519137d2fdb0b5328c326f7a047ddba78b4974190d5d30bd4e0eb8de9d5d612` |
+| BOOT image | 16,693,264 | `93c28e3573f97e24de247e61fa8c213a76cdbba95ed9774a0cd1f48045d308c7` |
+| TWRP ZIP | 6,202,717 | `b9c1edbbd1bf00ea2b7cbf5b5db65eced1f5a0c345ead5d30687a3e87b5d2234` |
+
+The package passed the 11-segment comparison, 13 diagnostic cases,
+10 BOOT tests, console replay of both 338 and 339, MockFS checks,
+33 Python tests and 17 installer trials on temporary files. The C
+reader passed 144 ranges under ASan and UBSan.
+
+The [linked ARM64 test](../tools/check_jackpotlte_vnode.py) checks
+the registered filesystem table, invokes the compiled filesystem and
+vnode callbacks, and compares the entire stream against the independent
+launchd SHA-256 `12370e5ee35bf28ae479b6c4b4455f4f4693ab803e37c5eb3032537c18cac61c`.
+It simulates namei, mount management, vnode allocation, credentials,
+uio, reference counts and sector transfer. It cannot verify real device
+timing, VFS policy or teardown. No image bytes are included here.
+
+With clean shutdown modeled on the PC, the test sampled 529 p25
+blocks. The valid case reached 338. A missing no-exec flag and a
+write-mode open were rejected by the linked callbacks. Simulated
+mount refusal, open failure, single-byte stream corruption after
+334 and an unmount returning EBUSY each produced 339. The older
+corruption cases still yielded 321 and 329. All paths preserved
+the independent read-only BOOT window.
+
+#### v48 installation
+
+On December 23, 2026, the original v47 rollback copy matched a new
+read of the 32 MiB BOOT partition. The regular file on p25 still
+matched the [restored 16 GiB digest](#v46-device-result-and-restore).
+TWRP checked the file again, wrote only BOOT and returned RC 0.
+The installer read back the 16,693,264-byte BOOT image with SHA-256
+`93c28e3573f97e24de247e61fa8c213a76cdbba95ed9774a0cd1f48045d308c7`.
+A separate read matched the image plus the untouched tail of v47.
+The full partition SHA-256 was
+`b76aa7ccf6ad6541379f47d9f3ebda18105ec6c0ce0574c798de3f5eec2c11d9`.
+The PC holds both complete backups.
+
+After a clean unmount, `check_jackpotlte_layout.py --unmounted` sampled
+529 blocks again on the PC. The intact stream reached 338 and the four
+mount failure cases reached 339. The reboot command succeeded and the
+phone left recovery USB. **The v48 screen result remains pending.**
 
 ### iOS 20H392 root-image preparation
 

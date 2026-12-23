@@ -18,13 +18,18 @@ That establishes that the iPhoneOS kernel read the four expected files
 and the static diagnostic continued. The 16 GiB test image was restored
 and hashed again on December 23. Use the new layout and BOOT readback.
 
-[v47](docs/bringup-plan.md#v47-private-vnode-test) is installed and the A8
-was rebooted. Screen result pending. MockFS stays mounted as root.
-Look for **320 → 328 → 270**. If 329 appears, record the last stage
-between 322 and 327. A 321 means the earlier catalog test failed, so
-there is no vnode test. A 270 on its own only confirms the diagnostic.
-There is no user-visible mount or Apple PID 1 in v47. The next step
-after a pass is a separate read-only mount and a normal path lookup.
+[v47 passed on the phone](docs/bringup-plan.md#v47-device-result).
+IMG_1446 shows 254, 322–327 and 328. IMG_1445 repeats 320 and 328,
+then shows 271, 269 and 270. XNU exercised private vnodes for
+`sbin/launchd` with sector, page, short-read and EOF checks.
+
+[v48](docs/bringup-plan.md#v48-read-only-secondary-mount) keeps MockFS as
+root and temporarily mounts a non-executable, kernel-only view at
+`/dev/a8hx`. Look for **320 → 328 → 338** followed by the separate
+**270 heartbeat**. A 339 includes a failure label. Capture it and
+the last stages in 330–337. A 321 or 329 skips the mount test.
+After a device pass, target read-only UBC paging and EOF zero fill.
+The mounted file is data only. Apple services remain unverified.
 
 ### Read the evidence first
 
@@ -85,6 +90,14 @@ the second execution returned zero at 310, 311 and 312. The phone passed
 
 ### Storage and recovery
 
+- [v48 installation](docs/bringup-plan.md#v48-installation) used #82
+  at `74ae7a1`. Installed and rebooted, screen result pending.
+  The BOOT image SHA-256 starts `93c28e3573f97e24`. The full
+  partition backup `outputs/jackpotlte-v48-boot-32MiB-readback.img`
+  starts `b76aa7ccf6ad6541`. Retain v47 as the last confirmed phone pass.
+  The [build and test record](docs/bringup-plan.md#v48-build-and-verification)
+  separates simulator results from device observations.
+
 - [Build #81 and installation](docs/bringup-plan.md#v47-build-and-installation)
   used kernel source `6550666` and the same static PID 1 as #80. The
   v47 BOOT image SHA-256 starts with `b55e4627ac74015f`. The restored v46
@@ -99,8 +112,8 @@ the second execution returned zero at 310, 311 and 312. The phone passed
 - **The existing 16 GiB test copy has a modified launch cache.** The
   [read-only comparison](docs/bringup-plan.md#launch-configuration-comparison)
   found two omitted jobs and seven changed entries relative to OS.dmg.
-  v46 and v47 both inspect its catalog during the md0 test. Neither
-  diagnostic uses this launch configuration.
+  v46 through v48 inspect its catalog during the md0 test. These
+  diagnostics do not use the launch configuration.
 - **PC only.** `ios16-root-original-launch.img` (SHA-256
   `49ec179382565256769f6d07d017dab006fbb64eaf2309f6eeb195684effbb0b`)
   restores the original cache on a separate copy. All 537 compared
@@ -128,7 +141,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
   `--verify` checks the complete file. [Layout verification](tools/check_jackpotlte_layout.py)
   samples the map with the linked kernel on the PC. Its default mode
   models unmount in memory. `--unmounted` requires real clean metadata.
-  The file-root, v46 and v47 installers all verify the file.
+  The file-root and v46 through v48 installers verify the file.
   The v45 control does not use it.
 - Keep firmware, images, Apple binaries, backups, photos and device
   identifiers outside Git. Do not reinstall v44. Confirm owner
