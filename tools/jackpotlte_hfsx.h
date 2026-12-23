@@ -9,6 +9,7 @@
 
 static struct {
 	uint8_t catalog[80], node[A8_NODE_BYTES];
+	uint32_t root;
 } a8_hx;
 
 static uint16_t
@@ -57,6 +58,35 @@ a8_hx_sector(const uint8_t *fork, uint32_t sector, uint8_t *out)
 		return EINVAL;
 	}
 	return a8_file_read(target * 8 + (sector & 7), out);
+}
+
+/* Clip before arithmetic on the caller's offset. On an I/O failure the
+ * prefix already copied is reported separately. Never return fork slack. */
+static int
+a8_hx_read(const uint8_t *fork, int64_t offset, uint8_t *out, size_t count, size_t *done)
+{
+	uint32_t size = a8_be32(fork + 4);
+	*done = 0;
+	if (offset < 0 || a8_be32(fork)) {
+		return EINVAL;
+	}
+	if (offset >= size || count == 0) {
+		return 0;
+	}
+	uint32_t pos = (uint32_t)offset;
+	count = MIN(count, (size_t)(size - pos));
+	while (*done < count) {
+		uint32_t skip = pos % 512;
+		size_t n = MIN(count - *done, (size_t)(512 - skip));
+		int err = a8_hx_sector(fork, pos / 512, a8_fs.buf);
+		if (err) {
+			return err;
+		}
+		memcpy(out + *done, a8_fs.buf + skip, n);
+		*done += n;
+		pos += (uint32_t)n;
+	}
+	return 0;
 }
 
 static int
@@ -236,6 +266,7 @@ a8_hx_probe(void)
 		return EINVAL;
 	}
 	sweet_early_mark(315, "v46 binary HFSX catalog ready");
+	a8_hx.root = root;
 	static const struct {
 		const char *path, *pass, *failed;
 		uint32_t size, crc;

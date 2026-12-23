@@ -4,7 +4,8 @@
  * The Samsung bootloader has already selected the eMMC user area and set up
  * its clocks and pads. Do not reset that state or send any write command.
  * Probe mode 3 exports only the first 4 KiB of BOOT to diagnostic md0.
- * a8catalog=1 adds a one-shot HFSX file check before publishing BOOT.
+ * a8catalog=1 adds HFSX checks before publishing BOOT and private
+ * vnode reads after devfs. The md0 diagnostic remains the only init.
  * A8HFSX selects only a fixed, validated 8 MiB filesystem in BOOT.
  * A8FILE maps a single existing 16 GiB image in ext4 on USERDATA.
  * Only rd=a8file a8ram=1 accepts writes, held in RAM until reboot.
@@ -79,6 +80,7 @@ static bool emmc_first_read;
 static const char *emmc_probe_detail;
 static unsigned int emmc_probe_stage;
 static unsigned int emmc_catalog_stage;
+static unsigned int emmc_vnode_stage;
 void jackpotlte_emmc_report_probe(void);
 
 void
@@ -87,6 +89,10 @@ jackpotlte_emmc_report_probe(void)
 	if (emmc_catalog_stage) {
 		sweet_early_mark(emmc_catalog_stage, emmc_catalog_stage == 320 ?
 		    "v46 HFSX four files PASS" : "v46 HFSX probe FAILED");
+	}
+	if (emmc_vnode_stage) {
+		sweet_early_mark(emmc_vnode_stage, emmc_vnode_stage == 328 ?
+		    "v47 vnode reads PASS" : "v47 vnode probe FAILED");
 	}
 	if (emmc_probe_stage && emmc_probe_detail) {
 		sweet_early_mark(emmc_probe_stage, emmc_probe_detail);
@@ -575,7 +581,9 @@ jackpotlte_emmc_probe(void)
 				sweet_early_mark(314, "v46 checking 20H392 via ext4");
 				emmc_diag = false;
 				int result = emmc_find_partition_mode("A8FILE", true);
-				a8_nruns = 0;
+				if (result) {
+					a8_nruns = 0;
+				}
 				emmc_diag = true;
 				emmc_catalog_stage = result ? 321 : 320;
 				jackpotlte_emmc_report_probe();
@@ -599,6 +607,9 @@ jackpotlte_emmc_probe(void)
 		emmc_probe_detail = error ?
 		    "eMMC devfs registration failed" : "BOOT 4K read-only node ready";
 		emmc_probe_stage = error ? 266 : 265;
+	}
+	if (error && emmc_diag) {
+		a8_nruns = 0;
 	}
 	jackpotlte_emmc_report_probe();
 }
@@ -966,4 +977,5 @@ jackpotlte_emmc_rootdev(dev_t *dev, int mode)
 	return 0;
 }
 
+#include "jackpotlte_vnode.h"
 #endif /* ARM64_BOARD_CONFIG_A5XELTE */

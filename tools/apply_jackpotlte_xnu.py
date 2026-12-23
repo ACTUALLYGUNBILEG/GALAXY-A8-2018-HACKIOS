@@ -105,6 +105,13 @@ def main():
         raise SystemExit(f"{tree}: not an XNU source tree")
 
     plans = {
+        "bsd/vfs/vfs_conf.c": [
+            ("extern const struct vnodeopv_desc mockfs_vnodeop_opv_desc;\n",
+             "extern const struct vnodeopv_desc mockfs_vnodeop_opv_desc;\n"
+             "extern const struct vnodeopv_desc a8_hx_opv_desc;\n", 1),
+            ("\t&mockfs_vnodeop_opv_desc,\n",
+             "\t&mockfs_vnodeop_opv_desc,\n\t&a8_hx_opv_desc,\n", 1),
+        ],
         # Match the embedded syscall table (including pid_hibernate) and
         # VM compressor interfaces for the iPhoneOS development target.
         # The control disk is a single MockFS executable. No HFS provider
@@ -475,7 +482,7 @@ jackpotlte_dwmmc_probe(void)
     if not emmc_source_path.is_file():
         raise SystemExit(f"missing A8 eMMC source: {emmc_source_path}")
     emmc_source = emmc_source_path.read_text()
-    for header in ("jackpotlte_ext4.h", "jackpotlte_hfsx.h"):
+    for header in ("jackpotlte_ext4.h", "jackpotlte_hfsx.h", "jackpotlte_vnode.h"):
         emmc_source = emmc_source.replace(f'#include "{header}"', emmc_source_path.with_name(header).read_text())
     if emmc_path.exists():
         if emmc_path.read_text() != emmc_source:

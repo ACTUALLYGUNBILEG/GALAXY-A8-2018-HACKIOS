@@ -405,6 +405,8 @@ sweet_early_map_final(void)
          "\t\tdevfs_error = devfs_kernel_mount(mounthere);\n"
          "\t\tif (devfs_error == 0) {\n"
          "\t\t\tsweet_early_mark(254, \"devfs mount succeeded\");\n"
+         "\t\t\textern void jackpotlte_vnode_probe(vnode_t);\n"
+         "\t\t\tjackpotlte_vnode_probe(rootvnode);\n"
          "\t\t} else if (devfs_error == ENOENT) {\n"
          "\t\t\tsweet_early_mark(255, \"devfs mount failed ENOENT\");\n"
          "\t\t} else if (devfs_error == ENOTDIR) {\n"
