@@ -295,6 +295,66 @@ a8_hx_stream(vnode_t vp, vfs_context_t ctx)
 	return a8_hx_sample(vp, 541600, 64, 0, 0);
 }
 
+/* Only after devfs_kernel_mount succeeds. Creating a link in the devfs
+ * template before its first mount can overflow the zero-sized event log.
+ * Follow mkdir1at's non-compound path for one empty, in-memory directory. */
+static int
+a8_hx_mountpoint(vfs_context_t ctx)
+{
+	struct nameidata nd;
+	struct vnode_attr va;
+	char fsname[MFSNAMELEN];
+	NDINIT(&nd, CREATE, OP_MKDIR, LOCKPARENT | WILLBEDIR, UIO_SYSSPACE,
+	    CAST_USER_ADDR_T(A8_HX_PATH), ctx);
+	emmc_mount_detail = "v49 devfs lookup failed";
+	int err = namei(&nd);
+	if (err) {
+		return err;
+	}
+	vnode_t parent = nd.ni_dvp, child = nd.ni_vp;
+	if (child || !parent) {
+		emmc_mount_detail = "v49 mountpoint unavailable";
+		err = EEXIST;
+		goto out;
+	}
+	vfs_name(vnode_mount(parent), fsname);
+	if (strncmp(fsname, "devfs", sizeof(fsname)) != 0) {
+		emmc_mount_detail = "v49 parent is not devfs";
+		err = ENODEV;
+		goto out;
+	}
+	VATTR_INIT(&va);
+	VATTR_SET(&va, va_type, VDIR);
+	VATTR_SET(&va, va_mode, 0500);
+	emmc_mount_detail = "v49 mkdir authorization failed";
+	err = vn_authorize_mkdir(parent, &nd.ni_cnd, &va, ctx, NULL);
+	if (err) {
+		goto out;
+	}
+	emmc_mount_detail = "v49 devfs mkdir failed";
+	err = vn_create(parent, &child, &nd, &va, 0, 0, NULL, ctx);
+	if (!err && !child) {
+		err = EIO;
+	}
+	if (!err) {
+		int flags = (child->v_name ? 0 : VNODE_UPDATE_NAME) |
+		    (child->v_parent ? 0 : VNODE_UPDATE_PARENT);
+		if (flags) {
+			vnode_update_identity(child, parent, nd.ni_cnd.cn_nameptr,
+			    nd.ni_cnd.cn_namelen, nd.ni_cnd.cn_hash, flags);
+		}
+	}
+out:
+	nameidone(&nd);
+	if (child) {
+		vnode_put(child);
+	}
+	if (parent) {
+		vnode_put(parent);
+	}
+	return err;
+}
+
 static void
 a8_hx_mount_probe(void)
 {
@@ -302,19 +362,22 @@ a8_hx_mount_probe(void)
 	vnode_t vp = NULLVP;
 	bool ok = false;
 	emmc_mount_stage = 339;
-	emmc_mount_detail = "v48 devfs directory failed";
-	if (!emmc_mount_dir) {
+	sweet_early_mark(340, "v49 creating devfs mountpoint");
+	int err = a8_hx_mountpoint(ctx);
+	if (err) {
+		printf("A8: %s (error %d)\n", emmc_mount_detail, err);
 		return;
 	}
-	sweet_early_mark(330, "v48 mounting a8hx read-only");
-	emmc_mount_detail = "v48 kernel_mount failed";
-	int err = kernel_mount("a8hx", NULLVP, NULLVP, A8_HX_PATH, NULL, 0, A8_HX_FLAGS, 0, ctx);
+	sweet_early_mark(341, "v49 empty mountpoint ready");
+	sweet_early_mark(330, "v49 mounting a8hx read-only");
+	emmc_mount_detail = "v49 kernel_mount failed";
+	err = kernel_mount("a8hx", NULLVP, NULLVP, A8_HX_PATH, NULL, 0, A8_HX_FLAGS, 0, ctx);
 	if (err || !a8_hx_mp) {
 		printf("A8: kernel_mount error %d\n", err);
 		return;
 	}
-	sweet_early_mark(331, "v48 a8hx mounted");
-	emmc_mount_detail = "v48 path case check failed";
+	sweet_early_mark(331, "v49 a8hx mounted");
+	emmc_mount_detail = "v49 path case check failed";
 	err = vnode_lookup(A8_HX_PATH "/sbin/Launchd", VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
 	if (!err) {
 		vnode_put(vp);
@@ -323,38 +386,38 @@ a8_hx_mount_probe(void)
 	if (err != ENOENT) {
 		goto out;
 	}
-	sweet_early_mark(332, "v48 wrong case ENOENT");
-	emmc_mount_detail = "v48 open failed";
+	sweet_early_mark(332, "v49 wrong case ENOENT");
+	emmc_mount_detail = "v49 open failed";
 	err = vnode_open(A8_HX_PATH "/sbin/launchd", FREAD, 0, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
 	if (err) {
 		goto out;
 	}
-	sweet_early_mark(333, "v48 mounted file open OK");
-	emmc_mount_detail = "v48 mounted vnode mismatch";
+	sweet_early_mark(333, "v49 mounted file open OK");
+	emmc_mount_detail = "v49 mounted vnode mismatch";
 	if (vnode_mount(vp) == a8_hx_mp && vnode_fsnode(vp) == &a8_hx_entries[2]) {
-		sweet_early_mark(334, "v48 mounted vnode verified");
-		emmc_mount_detail = "v48 full read or EOF failed";
+		sweet_early_mark(334, "v49 mounted vnode verified");
+		emmc_mount_detail = "v49 full read or EOF failed";
 		err = a8_hx_stream(vp, ctx);
 		if (!err) {
-			sweet_early_mark(335, "v48 all 541600 bytes and EOF OK");
+			sweet_early_mark(335, "v49 all 541600 bytes and EOF OK");
 			ok = true;
 		}
 	}
 	if (vnode_close(vp, FREAD, ctx)) {
-		emmc_mount_detail = "v48 close failed";
+		emmc_mount_detail = "v49 close failed";
 		ok = false;
 	} else {
-		sweet_early_mark(336, "v48 file closed");
+		sweet_early_mark(336, "v49 file closed");
 	}
 out:
 	if (vfs_unmountbyfsid(&a8_hx_fsid, 0, ctx) || a8_hx_mp) {
-		emmc_mount_detail = "v48 unmount failed";
+		emmc_mount_detail = "v49 unmount failed";
 		return;
 	}
-	sweet_early_mark(337, "v48 a8hx unmounted");
+	sweet_early_mark(337, "v49 a8hx unmounted");
 	if (ok) {
 		emmc_mount_stage = 338;
-		emmc_mount_detail = "v48 mounted file read PASS";
+		emmc_mount_detail = "v49 mounted file read PASS";
 	} else {
 		printf("A8: %s (error %d)\n", emmc_mount_detail, err);
 	}

@@ -84,7 +84,6 @@ static unsigned int emmc_catalog_stage;
 static unsigned int emmc_vnode_stage;
 static unsigned int emmc_mount_stage;
 static const char *emmc_mount_detail;
-static bool emmc_mount_dir;
 void jackpotlte_emmc_report_probe(void);
 
 void
@@ -892,11 +891,6 @@ jackpotlte_emmc_register(void)
 	if (block_node == NULL) {
 		bdevsw_remove(bmajor, &jackpotlte_emmc_bdevsw);
 		return ENOMEM;
-	}
-	if (emmc_diag && emmc_catalog_stage == 320) {
-		/* Give devfs its own mountpoint. The only leaf is a hard link
-		 * to the same 0400, one-page BOOT diagnostic device. */
-		emmc_mount_dir = devfs_make_link(block_node, "a8hx/boot") == 0;
 	}
 	if (emmc_diag || emmc_fixture || a8_file_active) {
 		emmc_ready = true;
