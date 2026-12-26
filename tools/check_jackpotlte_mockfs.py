@@ -101,13 +101,16 @@ def exercise(kernel, diag, boot=None, reference_tools=None):
         return struct.unpack("<Q", cpu.mem_read(addr, 8))[0]
 
     # This A8 build has a 24-byte sysent with sy_narg at byte 20.
-    for number, name, nargs in ((3, "_read", 3), (4, "_write", 3), (5, "_open", 3),
-                                (6, "_sys_close", 1), (20, "_getpid", 0),
-                                (33, "_access", 2), (93, "_select", 5)):
+    calls_used = ((3, "_read", 3), (4, "_write", 3), (5, "_open", 3),
+                  (6, "_sys_close", 1), (20, "_getpid", 0),
+                  (33, "_access", 2), (93, "_select", 5))
+    if b"/dev/a8hx/usr/lib/dyld\0" in diag:
+        calls_used += ((73, "_munmap", 2), (197, "_mmap", 6))
+    for number, name, nargs in calls_used:
         entry = symbols["_sysent"] + 24 * number
         assert word(entry) == symbols[name] + SLIDE, (number, name)
         assert struct.unpack("<H", cpu.mem_read(entry + 20, 2))[0] == nargs
-    print("Linked syscall numbers and argument counts match all seven PID 1 calls")
+    print(f"Linked syscall numbers and argument counts match all {len(calls_used)} PID 1 calls")
 
     def hook(mu, address, size, name):
         a, b, c, d, e = (mu.reg_read(reg) for reg in (UC_ARM64_REG_X0, UC_ARM64_REG_X1,

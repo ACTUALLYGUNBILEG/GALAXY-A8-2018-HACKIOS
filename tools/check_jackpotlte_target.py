@@ -24,6 +24,20 @@ def check_lookup(data):
         raise ValueError("expected two MockFS access(F_OK) probes")
 
 
+def check_secondary(kernel, diag):
+    """Reject mixtures of the userspace a8hx test and the kernel-only probe."""
+    markers = (b"v51 a8hx ready for PID 1\0", b"v51 dyld read and mmap PASS\0")
+    paths = (b"/dev/a8hx/sbin/launchd\0", b"/dev/a8hx/usr/lib/dyld\0")
+    reports = tuple(f"A8HX {prefix}{i}\n".encode()
+                    for prefix, count in (("0", 4), ("E", 8)) for i in range(1, count + 1))
+    if not any(s in kernel for s in markers) and b"/dev/a8hx/" not in diag and b"A8HX " not in diag:
+        return False
+    if (not all(s in kernel for s in (*markers, CATALOG)) or
+            any(diag.count(s) != 1 for s in (*paths, *reports))):
+        raise ValueError("incomplete or mismatched a8hx PID 1 and kernel")
+    return True
+
+
 def check_control(data):
     """Verify our static PID 1 before treating it as a whole MockFS disk."""
     if build_version(data)[:2] != (2, 16 << 16):

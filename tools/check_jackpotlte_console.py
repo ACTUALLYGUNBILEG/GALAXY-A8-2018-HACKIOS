@@ -233,6 +233,10 @@ def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,
 
 
 def mount_version(data):
+    if b"v51 a8hx ready for PID 1\0" in data:
+        assert b"v51 dyld read and mmap PASS\0" in data
+        return b"v51"
+    assert b"v51 creating devfs mountpoint\0" not in data, "incomplete v51 probe"
     if b"v50 mounted read and UBC PASS\0" in data:
         return b"v50"
     assert b"v50 creating devfs mountpoint\0" not in data, "incomplete v50 probe"
@@ -258,12 +262,26 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
         cpu.mem_write(symbols["_emmc_catalog_stage"], struct.pack("<I", catalog))
     if vnode:
         cpu.mem_write(symbols["_emmc_vnode_stage"], struct.pack("<I", vnode))
+    hx = {}
     if mount:
         version = mount_version(data)
         passed = b" mounted read and UBC PASS" if version == b"v50" else b" mounted file read PASS"
         label = version + (passed if mount == 338 else b" unmount failed")
+        if version == b"v51":
+            if mount == 348:
+                label = b"v51 a8hx ready for PID 1"
+                hx = {b"A8HX 01\n": (349, b"v51 PID 1 launchd read PASS"),
+                      b"A8HX 02\n": (350, b"v51 PID 1 dyld open OK"),
+                      b"A8HX 03\n": (351, b"v51 PID 1 dyld mapped read-only"),
+                      b"A8HX 04\n": (352, b"v51 dyld read and mmap PASS")}
+            else:
+                reasons = ("launchd open failed", "launchd read or EOF failed", "dyld open failed",
+                           "dyld mmap failed", "dyld read or EOF failed", "CRC, mapping or tail mismatch",
+                           "dyld munmap failed", "file close failed")
+                hx = {f"A8HX E{i}\n".encode(): (353, b"v51 " + reason.encode())
+                      for i, reason in enumerate(reasons, 1)}
         assert label + b"\0" in data
-        if version == b"v50" and mount == 339:
+        if version in (b"v50", b"v51") and mount == 339:
             label += b" (16)"
         cpu.mem_write(symbols["_emmc_mount_stage"], struct.pack("<I", mount))
         cpu.mem_write(symbols["_emmc_mount_detail"], struct.pack("<Q", ARGS + 384))
@@ -314,7 +332,7 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
     fork = b"A8 CHILD FORK OK\n" if child else None
     result_msg = b"A8 CHILD " + child + b"\n" if child else None
     for message in (b"\n*** A530N XNU diagnostic PID 1 running (pid ", b"1", b") ***\n",
-                    tick, lookup_msg, report, fork, tick, result_msg, tick):
+                    tick, lookup_msg, report, *hx, fork, tick, result_msg, tick):
         if message is None:
             continue
         cpu.mem_write(PATH, message)
@@ -357,6 +375,9 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
         assert marks[5] == (271, label), marks
         marks.pop(5)
         print("271 " + label.decode())
+    for mark in hx.values():
+        assert marks.pop(6) == mark, (mark, marks)
+        print(mark[0], mark[1].decode())
     if child:
         final = {b"EXITED": b"child exited and reaped", b"SIGNAL": b"child signaled and reaped",
                  b"WAIT FAIL": b"PID 1 wait4 failed"}[child]
@@ -420,7 +441,7 @@ def main():
                         check_writes(*inputs, "BOOT 4K PASS", lookup=b"MD0 CASE PASS",
                                      catalog=320, vnode=vnode)
                     if mount_version(data):
-                        for mount in (338, 339):
+                        for mount in (348 if mount_version(data) == b"v51" else 338, 339):
                             check_writes(*inputs, "BOOT 4K PASS", lookup=b"MD0 CASE PASS",
                                          catalog=320, vnode=328, mount=mount)
             for lookup in (b"MD0 CASE PASS", b"MD0 CASE FAIL"):

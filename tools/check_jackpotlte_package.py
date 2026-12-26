@@ -11,7 +11,8 @@ import struct
 import zipfile
 
 from a530n_boot import align, parse_boot
-from check_jackpotlte_target import CATALOG, CONTROL, CONTROL_ARGS, control_args, check as check_target, check_control
+from check_jackpotlte_target import (CATALOG, CONTROL, CONTROL_ARGS, control_args,
+                                     check as check_target, check_control, check_secondary)
 from check_jackpotlte_recovery import DIGEST
 from inspect_jackpotlte_hfsx import IOS16_FILES, inspect
 from make_twrp_v12_zip import render_installer, validate_image
@@ -125,6 +126,7 @@ def main():
     require((CONTROL in kernel.read_bytes()) == args.mockfs, "kernel and root mode disagree")
     if args.mockfs:
         check_control(root)
+        secondary = check_secondary(kernel.read_bytes(), root)
         require(any(line.split() == [hashlib.sha256(root).hexdigest(), disk.name] for line in sums),
                 "CI diagnostic digest mismatch")
         require(args.diag.read_bytes() == root, "expected the exact CI MockFS diagnostic")
@@ -218,6 +220,12 @@ def main():
                                 platform="iPhoneOS", minimum="16.0")
                 if catalog:
                     manifest.update(read_only_catalog_image_sha256=DIGEST)
+                if secondary:
+                    manifest["secondary_mount"] = {
+                        "path": "/dev/a8hx", "read_only": True, "noexec": True,
+                        "pid1_reads": ["sbin/launchd", "usr/lib/dyld"],
+                        "pid1_read_mapping": "usr/lib/dyld",
+                    }
         with args.manifest.open("x", encoding="utf-8") as out:
             json.dump(manifest, out, indent=2)
             out.write("\n")

@@ -1,4 +1,4 @@
-"""Exercise the linked v47 through v50 filesystem callbacks with simulated XNU services.
+"""Exercise the linked v47 through v51 filesystem callbacks with simulated XNU services.
 
 Use the same ARM64 machine and sampled p25 device as the catalog test.
 No host mount or phone write occurs. The simulator substitutes the kernel's
@@ -11,12 +11,17 @@ from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_
                                  UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5,
                                  UC_ARM64_REG_X6, UC_ARM64_REG_X7, UC_ARM64_REG_SP,
                                  UC_ARM64_REG_PC, UC_ARM64_REG_LR)
-from check_jackpotlte_console import ARGS, SLIDE
+from check_jackpotlte_console import ARGS, SLIDE, TOP
+from inspect_jackpotlte_hfsx import IOS16_FILES
 
 
 def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
-    paging = mount == b"v50"
-    mkdir = mount in (b"v49", b"v50")
+    users = mount == b"v51"
+    paging = users or mount == b"v50"
+    retained = users and outcome == "valid"
+    user_ctx, other_ctx = ARGS + 160, ARGS + 184
+    user_file = None
+    mkdir = paging or mount == b"v49"
     scratch = ARGS + 0x3000
     ops, ctx, mp = scratch + 128, scratch + 256, scratch + 512
     cred, proc, uio = ctx + 8, ctx + 16, ctx + 24
@@ -36,7 +41,7 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
     vector, table = word(desc) - SLIDE, word(desc + 8) - SLIDE
     assert vector == symbols["_a8_hx_ops"]
     entries = {}
-    for i in range(11):
+    for i in range(13):
         key, fn = struct.unpack("<QQ", cpu.mem_read(table + i * 16, 16))
         if not key:
             break
@@ -47,6 +52,8 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         expected.update(open="a8_hx_vopen", close="nop_close", getattr="a8_hx_vgetattr")
     if paging:
         expected["pagein"] = "a8_hx_pagein"
+    if users:
+        expected.update(mmap_check="a8_hx_mmap_check", mmap="nop_mmap")
     assert entries == {symbols["_vnop_" + key + "_desc"]: symbols["_" + name]
                        for key, name in expected.items()}
     cpu.mem_write(vector, struct.pack("<Q", ops))
@@ -109,7 +116,7 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         mkdir_errors["dev-lookup-failed"] = b"/dev lookup failed"
         mkdir_errors["namei-failed"] = b"devfs leaf lookup failed"
         pl, page = stat + 0xb00, stat + 4096
-        cpu.mem_map(page, 4096)
+        cpu.mem_map(page, 0x20000 if users else 4096)
         upl, cache = {}, {}
         offsets = (0, 270336, 540672)
         # Model boot's 4 KiB setting and the VFS vector registration.
@@ -181,7 +188,7 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         assert not wrong and len(live) == 3
         assert (yield vnop("getattr", parent, stat + 2944, ctx)) == 0
         assert (yield vnop("open", parent, 2, ctx)) == 30  # EROFS
-        if outcome == "open-failed":
+        if outcome == "open-failed" or (users and outcome == "unmount-busy"):
             live.clear()
             return 13
         assert (yield vnop("open", parent, 1, ctx)) == 0
@@ -302,17 +309,26 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         elif name == "_vnode_put_from_pager":
             assert a == max(live) and upl["state"] in ("committed", "aborted")
             upl.clear()
-        elif name == "_ubc_upl_map":
+        elif name in ("_ubc_upl_map", "_ubc_upl_map_range"):
+            if users:
+                assert (b, c, d) == (upl.get("start", 0), upl.get("size", 4096), 3)
+                b = e
             assert a == pl and upl["state"] == "new"
             if outcome == "map-failed":
                 result = 5
             else:
-                mu.mem_write(page, b"\xa5" * 4096)
+                mu.mem_write(page, b"\xa5" * upl.get("size", 4096))
                 mu.mem_write(b, struct.pack("<Q", page))
                 upl["state"] = "mapped"
-        elif name == "_ubc_upl_unmap":
+        elif name in ("_ubc_upl_unmap", "_ubc_upl_unmap_range"):
+            if users:
+                assert (b, c) == (upl.get("start", 0), upl.get("size", 4096))
             assert a == pl and upl["state"] == "mapped"
             upl["state"] = "unmapped"
+        elif user_file and name == "_ubc_upl_commit_range":
+            assert (a, b, c, d) == (pl, upl["start"], upl["size"], 3)
+            assert upl["state"] == "unmapped"
+            upl["state"] = "committed"
         elif name == "_ubc_upl_commit_range":
             assert (a, b, c, d) == (pl, 0, 4096, 3) and upl["state"] == "unmapped"
             pos = upl["offset"]
@@ -362,9 +378,9 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
             assert (a, b, word(c), word(c + 40), integer(c + 80)) == (0, 88, secondary if mounted else mp, ops, 3)
             assert not word(c + 24) and not word(c + 72)
             assert word(c + 48) == int(bool(mounted) and not live)
-            file = len(live) == 2
+            file = len(live) == (3 if user_file == "dyld" else 2)
             assert integer(c + 8) == (1 if file else 2)
-            assert word(c + 64) == (541600 if file else 0)
+            assert word(c + 64) == ((922912 if user_file == "dyld" else 541600) if file else 0)
             vp = scratch + 1024 + 256 * len(live)
             live[vp] = word(c + 32)
             if paging:
@@ -377,8 +393,11 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         elif name == "_vfs_context_iskernel":
             result = int(a == ctx)
         elif name in ("_vfs_context_ucred", "_vfs_context_proc"):
-            assert a == ctx
-            result = cred if name.endswith("ucred") else proc
+            assert a in (ctx, user_ctx, other_ctx)
+            result = cred if name.endswith("ucred") else (proc + 8 if a == other_ctx else proc)
+        elif name == "_proc_pid":
+            assert a in (proc, proc + 8)
+            result = 1 if a == proc else 2
         elif name == "_VNOP_LOOKUP":
             assert a in live and d == ctx and integer(c) == 0
             lookups.append(bytes(mu.mem_read(word(c + 40), integer(c + 48))))
@@ -393,11 +412,11 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
             return dispatch("read", (b, uio, 0, ctx))
         elif name in ("_uio_rw", "_uio_isuserspace", "_uio_resid", "_uio_offset"):
             assert a == uio
-            result = {"_uio_resid": io["count"], "_uio_offset": io["offset"]}.get(name, 0)
+            result = {"_uio_isuserspace": int(bool(user_file)), "_uio_resid": io["count"], "_uio_offset": io["offset"]}.get(name, 0)
         elif name == "_uiomove":
             assert c == uio and 0 < b <= io["count"]
             chunk = bytes(mu.mem_read(a, b))
-            if mounted:
+            if mounted and not user_file:
                 assert io["offset"] == len(stream) and b <= 512
                 stream.extend(chunk)
             mu.mem_write(io["buf"], chunk)
@@ -420,7 +439,9 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
 
     if paging:
-        for name in ("_snprintf", "_ubc_getsize", "_ubc_upl_map", "_ubc_upl_unmap",
+        maps = (("_ubc_upl_map_range", "_ubc_upl_unmap_range", "_proc_pid") if users else
+                ("_ubc_upl_map", "_ubc_upl_unmap"))
+        for name in ("_snprintf", "_ubc_getsize", *maps,
                      "_vnode_getalways_from_pager", "_vnode_put_from_pager", "_UBCINFOEXISTS",
                      "_ubc_create_upl_kernel", "_ubc_upl_range_needed", "_upl_page_present",
                      "_upl_valid_page", "_vfs_context_current", "_current_thread", "_thread_tid",
@@ -444,12 +465,14 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         cpu.hook_add(UC_HOOK_CODE, hook, name, begin=symbols[name], end=symbols[name])
     first = len(marks)
     call("_jackpotlte_vnode_probe")
-    assert not live and not refs and integer(symbols["_a8_nruns"]) == 0
+    assert not live and not refs and bool(integer(symbols["_a8_nruns"])) == retained
     assert not directory or directory["done"]
     if paging:
         assert not upl and not io.get("allocated")
     if mount:
-        assert not cpu.mem_read(symbols["_a8_hx_active"], 1)[0]
+        assert bool(cpu.mem_read(symbols["_a8_hx_active"], 1)[0]) == retained
+    if users:
+        assert bool(cpu.mem_read(symbols["_a8_hx_user"], 1)[0]) == retained
     if outcome == "skip":
         assert not lookups and len(marks) == first and not samples
         return
@@ -468,6 +491,8 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
                 "bad-stream": ([330, 331, 332, 333, 334, 336, 337], b"full read or EOF failed"),
                 "unmount-busy": (list(range(330, 337)), b"unmount failed"),
             }
+            if users:
+                failures["unmount-busy"] = ([330, 331, 332], b"unmount failed")
             if mkdir:
                 stages.append(340)
                 if paging and outcome not in ("dev-lookup-failed", "wrong-parent"):
@@ -482,18 +507,20 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
                 failures.update({case: (list(range(330, 338)), b"UBC page check failed") for case in page_failures})
             passed = b"mounted read and UBC PASS" if paging else b"mounted file read PASS"
             extra, detail = failures.get(outcome, (list(range(330, 338)), passed))
+            if retained:
+                extra, detail = list(range(330, 337)), b"a8hx ready for PID 1"
             if paging and 335 in extra:
                 extra[6:6] = range(344, page_failures.get(outcome, 347) + 1)
                 if 347 in extra:
                     assert tuple(cache) == offsets
-            stage = 338 if outcome == "valid" else 339
+            stage = 348 if retained else 338 if outcome == "valid" else 339
             if paging and stage == 339:
                 errors = {"mount-refused": 1, "open-failed": 13, "unmount-busy": 16,
                           "dev-lookup-failed": 2, "namei-failed": 2, "wrong-parent": 19,
                           "path-exists": 17, "mkdir-denied": 13}
                 detail += b" (%d)" % errors.get(outcome, 5)
             assert marks[-2] == (stage, mount + b" " + detail), marks
-            assert not pending and bool(mounted) == (outcome == "unmount-busy")
+            assert not pending and bool(mounted) == (retained or outcome == "unmount-busy")
             if 334 in extra:
                 expected_reads.extend((pos, 4096) for pos in range(0, 541600, 4096))
                 # Compare independently of the driver's CRC32. The damaged
@@ -518,4 +545,82 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
     end = len(marks)
     call("_jackpotlte_vnode_probe")
     assert len(marks) == end
-    print(f"{outcome} reached {marks[-2][0]}, released 3 private vnodes and dropped extent map")
+    if not retained:
+        print(f"{outcome} reached {marks[-2][0]}, released 3 private vnodes and dropped extent map")
+        return
+
+    # Drive the linked callbacks again as userspace with a second, denied
+    # context. Match the assembled PID 1's read sizes and mapping request.
+    def invoke(target, *args):
+        stop = ARGS + 1024
+        for reg, arg in zip(registers, args):
+            cpu.reg_write(reg, arg)
+        cpu.reg_write(UC_ARM64_REG_SP, TOP)
+        cpu.reg_write(UC_ARM64_REG_LR, stop)
+        cpu.emu_start(target, stop, count=5000000)
+        assert cpu.reg_read(UC_ARM64_REG_PC) == stop and cpu.reg_read(UC_ARM64_REG_SP) == TOP
+        return cpu.reg_read(UC_ARM64_REG_X0) & 0xffffffff
+
+    def op(name, *args):
+        target, params = vnop(name, *args)
+        return invoke(target, *params)
+
+    def lookup(part):
+        cpu.mem_write(cn + 64, part + b"\0")
+        cpu.mem_write(cn + 40, struct.pack("<QI", cn + 64, len(part)))
+        return op("lookup", vp, out, cn, user_ctx)
+
+    for user_file, parts, reference in (
+        ("launchd", (b"sbin", b"launchd"), "/sbin/a8launchd"),
+        ("dyld", (b"usr", b"lib", b"dyld"), "/usr/lib/dyld"),
+    ):
+        size, digest = IOS16_FILES[reference]
+        assert invoke(vfs["root"], secondary, out, other_ctx) == 6
+        assert invoke(vfs["root"], secondary, out, user_ctx) == 0
+        vp = word(out)
+        assert lookup(b"etc") == 2
+        for part in parts:
+            assert lookup(part.upper()) == 2
+            assert lookup(part) == 0
+            vp = word(out)
+        assert op("open", vp, 1, other_ctx) == 13
+        assert op("open", vp, 2, user_ctx) == 30
+        assert op("open", vp, 1, user_ctx) == 0
+        assert op("mmap_check", vp, 1, other_ctx) == 13
+        for prot in (2, 4, 5):
+            assert op("mmap_check", vp, prot, user_ctx) == 13
+        assert op("mmap_check", vp, 1, user_ctx) == (0 if user_file == "dyld" else 13)
+        content = bytearray()
+        io.update(buf=page, count=4096, offset=0, resid=stat + 3000)
+        assert op("read", vp, uio, 0, other_ctx) == 22
+        assert io["count"] == 4096
+        while True:
+            io.update(buf=page, count=4096, offset=len(content))
+            assert op("read", vp, uio, 0, user_ctx) == 0
+            n = 4096 - io["count"]
+            assert n == min(size - len(content), 4096)
+            if not n:
+                break
+            content.extend(cpu.mem_read(page, n))
+        assert hashlib.sha256(content).hexdigest() == digest
+        if user_file == "dyld":
+            assert op("mmap", vp, 1, user_ctx) == 0
+            # Invalid caller-owned requests must return before touching the UPL.
+            for start, off, length in ((1, 0, 4096), (0, 1, 4096), (0, 0, 4095),
+                                       (0, 0, 0), (0, 226 * 4096, 4096), (0, 0, 1052672)):
+                assert op("pagein", vp, pl, start, off, length, 2, ctx) == 5 and not upl
+            # Alternate caller-owned and pager-owned commits. Return the
+            # mapped subrange address as ubc_upl_map_range does in XNU.
+            end = (size + 4095) & ~4095
+            for pos in range(0, end, 65536):
+                length = min(end - pos, 65536)
+                start = 4096 if pos else 0
+                flags_in = 2 if (pos // 65536) % 2 else 0
+                upl.update(state="new", size=length, start=start)
+                assert op("pagein", vp, pl, start, pos, length, flags_in, ctx) == 0
+                assert upl["state"] == ("unmapped" if flags_in else "committed")
+                assert cpu.mem_read(page, length) == content[pos:pos + length].ljust(length, b"\0")
+                upl.clear()
+        assert op("close", vp, 1, user_ctx) == 0
+        live.clear()
+    print("348 retained, PID 1 launchd and dyld, permissions, clustered dyld page-ins and EOF OK")

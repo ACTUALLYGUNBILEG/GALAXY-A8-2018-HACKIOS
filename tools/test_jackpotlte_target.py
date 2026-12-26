@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from check_jackpotlte_target import (build_version, check, check_control, check_devfs_order,
-                                     check_lookup, check_source)
+                                     check_lookup, check_secondary, check_source)
 
 
 FLAGS = ("clang -c -DXNU_TARGET_OS_IOS -DXNU_PLATFORM_iPhoneOS "
@@ -28,6 +28,20 @@ PROBE = "jackpotlte_vnode_probe(rootvnode);"
 
 
 class Target(unittest.TestCase):
+    def test_secondary_pair(self):
+        k = (b"v51 a8hx ready for PID 1\0v51 dyld read and mmap PASS\0"
+             b"v46 checking 20H392 via ext4\0")
+        d = (b"/dev/a8hx/sbin/launchd\0/dev/a8hx/usr/lib/dyld\0" +
+             b"".join(b"A8HX %02d\n" % i for i in range(1, 5)) +
+             b"".join(b"A8HX E%d\n" % i for i in range(1, 9)))
+        self.assertTrue(check_secondary(k, d))
+        self.assertFalse(check_secondary(b"v50", b"old diagnostic"))
+        for kernel_data, diag in ((b"v50", d), (k, b"old diagnostic"), (k, d[:-1]),
+                                  (k, d + d), (k[1:], d), (k, d.replace(b"dyld", b"Dyld"))):
+            with self.subTest(kernel_data=kernel_data, diag=diag), self.assertRaises(ValueError):
+                check_secondary(kernel_data, diag)
+
+
     def test_devfs_order(self):
         valid = GUARD + PROBE + "\n}"
         check_devfs_order(valid, "devfs_make_node(...)")

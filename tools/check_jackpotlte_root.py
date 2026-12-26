@@ -114,9 +114,9 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
     vnode = catalog and b"v47 private vnode test\0" in data
     mount = vnode and mount_version(data)
     if case in DIRECTORY_CASES:
-        assert mount in (b"v49", b"v50")
+        assert mount in (b"v49", b"v50", b"v51")
     if case in PAGING_CASES:
-        assert mount == b"v50"
+        assert mount in (b"v50", b"v51")
     if case in MOUNT_CASES:
         assert mount and outer is not None
     retained = vnode and outer is not None and case in ("valid", "bad-range", *MOUNT_CASES)

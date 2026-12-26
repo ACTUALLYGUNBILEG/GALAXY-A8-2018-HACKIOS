@@ -5,14 +5,17 @@ Pass the static Mach-O from the diagnostic root and the actual packed BOOT.
 This checks PID 1 control flow and buffer validation, not XNU or the eMMC host.
 """
 import argparse
+import hashlib
 import struct
 from pathlib import Path
 
 from unicorn import Uc, UC_ARCH_ARM64, UC_HOOK_INTR, UC_MODE_ARM
 from unicorn.arm64_const import (
     UC_ARM64_REG_NZCV, UC_ARM64_REG_SP, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
-    UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X16,
+    UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5, UC_ARM64_REG_X16,
 )
+
+from inspect_jackpotlte_hfsx import IOS16_FILES
 
 
 BASE = 0x100000000
@@ -20,7 +23,7 @@ STACK = 0x200000000
 TICK = b"A530N PID 1: heartbeat\n"
 
 
-def check(image, page, case, expected, *, access=None):
+def check(image, page, case, expected, *, access=None, files=None, fault=None):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     cpu.mem_map(BASE, 0x8000)
     cpu.mem_write(BASE, image)
@@ -34,13 +37,68 @@ def check(image, page, case, expected, *, access=None):
     child = b"/sbin/a8launchd\0" in image
     target = b"/sbin/launchd" if fixture else b"/dev/emmcroot0"
 
+    hx = b"/dev/a8hx/usr/lib/dyld\0" in image
+    mapping = 0x300000000
+    opened, mapped, pos = None, False, 0
+    ios_paths = [b"/dev/a8hx/sbin/launchd", b"/dev/a8hx/usr/lib/dyld"]
+    ios_calls, ios_closed = [], []
+    unmaps = boot_reads = 0
+
     def syscall(mu, interrupt, _):
+        nonlocal opened, mapped, pos, unmaps, boot_reads
         assert interrupt == 2, interrupt
         nr = mu.reg_read(UC_ARM64_REG_X16)
         fd, buf, count = map(mu.reg_read, (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
         calls.append(nr)
         result, failed, errno = 0, False, 5
-        if nr == 33:  # access(path, F_OK) never allocates a descriptor
+        if nr == 5 and hx and bytes(mu.mem_read(fd, 10)) == b"/dev/a8hx/":
+            path = bytes(mu.mem_read(fd, 32)).split(b"\0")[0]
+            assert opened is None and not mapped and buf == count == 0
+            assert path == ios_paths[len(ios_calls)]
+            ios_calls.append(path)
+            failed = not files or fault == ("E1" if len(ios_calls) == 1 else "E3")
+            if not failed:
+                opened, pos, result = files[len(ios_calls) - 1], 0, 7
+        elif nr == 197:
+            assert hx and opened is files[1] and not mapped and pos == 0
+            assert (fd, buf, count) == (0, len(opened), 1)
+            assert [mu.reg_read(reg) for reg in (UC_ARM64_REG_X3, UC_ARM64_REG_X4,
+                                                  UC_ARM64_REG_X5)] == [2, 7, 0]
+            failed = fault == "E4"
+            if not failed:
+                mapped, result = True, mapping
+                mu.mem_map(mapping, 226 * 4096)
+                mu.mem_write(mapping, opened)
+                if fault == "mismatch":
+                    mu.mem_write(mapping + 4096, bytes([opened[4096] ^ 1]))
+                if fault == "tail":
+                    mu.mem_write(mapping + 226 * 4096 - 1, b"\x01")
+        elif nr == 73:
+            assert mapped and (fd, buf) == (mapping, len(opened))
+            mapped, failed = False, fault == "E7"
+            unmaps += 1
+            mu.mem_unmap(mapping, 226 * 4096)
+        elif nr == 3 and fd == 7:
+            assert opened and count == 4096 and mapped == (opened is files[1])
+            assert buf == top - 4112
+            block = opened[pos:pos + 4096]
+            if fault == "E2" and not mapped and pos == 4096:
+                block = block[:-1]
+            if fault == "crc" and not mapped and not pos:
+                block = bytes([block[0] ^ 1]) + block[1:]
+            if fault == "eof" and mapped and pos == len(opened):
+                block = b"x"
+            failed = fault == "E5" and mapped
+            if block and not failed:
+                mu.mem_write(buf, block)
+            result = len(block)
+            pos += result
+        elif nr == 6 and fd == 7:
+            assert opened and not mapped
+            ios_closed.append(ios_calls[-1])
+            failed = fault == "E8" and opened is files[1]
+            opened = None
+        elif nr == 33:  # access(path, F_OK) never allocates a descriptor
             assert mock and buf == 0 and writes[-1] == TICK
             path = bytes(mu.mem_read(fd, 16)).split(b"\0")[0]
             paths.append(path)
@@ -107,6 +165,7 @@ def check(image, page, case, expected, *, access=None):
             if writes.count(TICK) == (4 if case in ("interrupt", "running") else 3):
                 mu.emu_stop()
         elif nr == 3:
+            boot_reads += 1
             assert fd == 4 and count == 4096 and buf == top - count
             result, failed = (512 if case == "short" else 4096), case == "error"
             if not failed:
@@ -120,7 +179,7 @@ def check(image, page, case, expected, *, access=None):
         mu.reg_write(UC_ARM64_REG_NZCV, (1 << 29) if failed else 0)
 
     cpu.hook_add(UC_HOOK_INTR, syscall)
-    cpu.emu_start(BASE + 0x400, BASE + 0x4000, count=6000)
+    cpu.emu_start(BASE + 0x400, BASE + 0x4000, count=25000000 if files else 20000)
     probes, fds, reports = [], [], []
     if lookup:
         probes = [b"/sbin/launchd"]
@@ -140,9 +199,29 @@ def check(image, page, case, expected, *, access=None):
             reports.append(b"A8 HFSX " + label + b"\n")
     assert paths == [b"/dev/console", *probes, target]
     assert closed == fds + ([] if case == "missing" else [4])
-    assert calls.count(3) == int(case != "missing"), (case, calls)
+    assert boot_reads == int(case != "missing"), (case, calls)
     prefix = b"A8 VFS " if fixture else b"A8 eMMC "
     sequence = [TICK, *reports, prefix + expected + b"\n"]
+    if hx:
+        why = fault if files else "E1"
+        codes = []
+        if why not in ("E1", "E2", "crc"):
+            codes.append("01")
+            if why != "E3":
+                codes.append("02")
+                if why != "E4":
+                    codes.append("03")
+        codes.append({"crc": "E6", "mismatch": "E6", "tail": "E6",
+                      "eof": "E5"}.get(why, why or "04"))
+        assert not opened and not mapped
+        assert ios_calls == ios_paths[:1 + int("01" in codes)]
+        assert ios_closed == (ios_calls[:-1] if why in ("E1", "E3") else ios_calls)
+        assert unmaps == int("03" in codes)
+        if files and not fault:
+            assert calls.count(3) == 1 + 133 + 1 + 226 + 1
+        sequence.extend(f"A8HX {code}\n".encode() for code in codes)
+        if files:
+            print("PID 1 read/mmap", fault or "complete", codes)
     fork = child and case in ("valid", "fork", "exec", "wait", "running", "signal", "interrupt")
     assert calls.count(2) == int(fork), (case, calls)
     if case == "exec":
@@ -173,6 +252,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("init", type=Path)
     parser.add_argument("boot", type=Path)
+    parser.add_argument("--root", type=Path, help="local 20H392 image for v51 syscall tests")
     args = parser.parse_args()
     if not __debug__:
         parser.error("run without -O to enable assertions")
@@ -189,6 +269,20 @@ def main():
         else:
             page = f.read(4096)
     assert len(page) == 4096 and image[:4] == b"\xcf\xfa\xed\xfe"
+    if args.root:
+        assert args.root.is_file() and args.root.stat().st_size == 16 << 30
+        assert b"/dev/a8hx/usr/lib/dyld\0" in image
+        with args.root.open("rb") as stream:
+            files = []
+            # Reference offsets apply only to this 20H392 fixture. The
+            # older 8 MiB fixture uses the same launchd under a8launchd.
+            for block, name in ((159446, "/sbin/a8launchd"), (127542, "/usr/lib/dyld")):
+                n, digest = IOS16_FILES[name]
+                stream.seek(block * 4096)
+                files.append(stream.read(n))
+                assert hashlib.sha256(files[-1]).hexdigest() == digest
+        for fault in (None, "E1", "E2", "E3", "E4", "E5", "E7", "E8", "crc", "mismatch", "eof", "tail"):
+            check(image, page, "valid", success, files=files, fault=fault)
     check(image, page, "valid", success)
     if b"/sbin/a8launchd\0" in image:
         for case in ("fork", "exec", "wait", "running", "signal", "interrupt"):
