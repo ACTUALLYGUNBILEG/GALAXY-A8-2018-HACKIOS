@@ -467,8 +467,9 @@ ios_return:
 /* Reuse the 1 KiB CRC table. x28 points at one 4 KiB page. Below
  * the table reserve 4 KiB for the 42 descriptors, one copy of the
  * current header's mapping list, a path and a report. Never execute
- * cache contents. No individual read or mapping exceeds 4096 bytes. */
+ * cache contents. Read 4 KiB at a time in 16 KiB mapping windows. */
 cache_begin:
+	mov	x29, #0			/* nonzero during the dependency pass */
 	sub	sp, sp, #4096
 	mov	x22, #0			/* 0 main, 1..42 subcaches */
 	mov	w25, #-1		/* rolling CRC over both ends of all ranges */
@@ -505,6 +506,7 @@ cache_open:
 	svc	#0x80
 	b.cs	cache_error
 	mov	x20, x0
+	cbnz	x29, cache_library
 	mov	x27, #2			/* read header and check descriptors */
 	mov	x1, x28
 	mov	x2, #4096
@@ -595,10 +597,15 @@ cache_range:
 	mov	x12, #0
 	str	x12, [sp, #2736]
 cache_page:
-	mov	x27, #3			/* independent page read */
 	ldr	x12, [sp, #2736]
 	add	x9, sp, #2720
 	ldr	x3, [x9, x12, lsl #3]
+	b	cache_sample
+cache_library:
+	ldr	w3, [x29, #4]
+cache_sample:
+	str	x3, [sp, #2744]
+	mov	x27, #3			/* independent page read */
 	mov	x0, x20
 	mov	x1, x28
 	mov	x2, #4096
@@ -607,23 +614,27 @@ cache_page:
 	b.cs	cache_close
 	cmp	x0, #4096
 	b.ne	cache_close
-	mov	x27, #4			/* map one page at this file offset */
-	ldr	x12, [sp, #2736]
-	add	x9, sp, #2720
-	ldr	x5, [x9, x12, lsl #3]
+	/* ARM64 user VM entries are 16 KiB even with a 4 KiB kernel.
+	 * Unmap the exact returned base. Only the comparison uses a bias. */
+	mov	x27, #4
+	ldr	x5, [sp, #2744]
+	bic	x5, x5, #0x3fff
 	mov	x0, #0
-	mov	x1, #4096
+	mov	x1, #16384
 	mov	x2, #1
 	mov	x3, #2
 	mov	x4, x20
 	mov	x16, #SYS_mmap
 	svc	#0x80
 	b.cs	cache_close
+	ldr	x12, [sp, #2744]
+	and	x12, x12, #0x3fff
+	add	x12, x0, x12
 	mov	x27, #5			/* mismatch */
 	mov	x9, #0
 cache_compare:
 	ldr	x10, [x28, x9]
-	ldr	x11, [x0, x9]
+	ldr	x11, [x12, x9]
 	cmp	x10, x11
 	b.ne	cache_unmap
 	add	x9, x9, #8
@@ -631,16 +642,22 @@ cache_compare:
 	b.ne	cache_compare
 	mov	x27, #0
 cache_unmap:
-	mov	x1, #4096
+	mov	x1, #16384
 	mov	x16, #SYS_munmap
 	svc	#0x80
 	b.cc	cache_unmapped
 	mov	x27, #6
+	cmp	x0, #22			/* EINVAL */
+	b.ne	cache_close
+	adr	x1, cache_invalid
+	mov	x2, #8
+	bl	write_console
 cache_unmapped:
 	cbnz	x27, cache_close
 	mov	x9, x28
 	mov	x10, #4096
 	bl	cache_crc
+	cbnz	x29, cache_library_advance
 	ldr	x12, [sp, #2736]
 	add	x12, x12, #1
 	str	x12, [sp, #2736]
@@ -652,6 +669,16 @@ cache_unmapped:
 	subs	x24, x24, #1
 	b.ne	cache_range
 	mov	x27, #0
+	b	cache_close
+cache_library_advance:
+	add	x26, x26, #1
+	add	x29, x29, #8
+	adr	x9, cache_libraries_end
+	cmp	x29, x9
+	b.hs	cache_close
+	ldr	w9, [x29]
+	cmp	w9, w22
+	b.eq	cache_library
 cache_close:
 	mov	x0, x20
 	mov	x16, #SYS_close
@@ -660,6 +687,12 @@ cache_close:
 	mov	x27, #7
 cache_closed:
 	cbnz	x27, cache_error
+	cbnz	x29, cache_library_next
+	cbnz	x22, cache_increment
+	adr	x1, cache_main_ok
+	mov	x2, #8
+	bl	write_console
+cache_increment:
 	add	x22, x22, #1
 	cmp	x22, #29
 	b.ne	cache_continue
@@ -678,6 +711,28 @@ cache_continue:
 	cmp	w9, w10
 	b.ne	cache_error
 	adr	x1, cache_done
+	mov	x2, #8
+	bl	write_console
+	adr	x29, cache_libraries
+	mov	x26, #0
+	mov	w25, #-1
+cache_library_next:
+	adr	x9, cache_libraries_end
+	cmp	x29, x9
+	b.hs	cache_library_result
+	ldr	w22, [x29]
+	b	cache_next
+cache_library_result:
+	mov	x22, #44
+	mov	x27, #8
+	cmp	x26, #38
+	b.ne	cache_error
+	mvn	w9, w25
+	mov	w10, #0x3ee4
+	movk	w10, #0x9338, lsl #16
+	cmp	w9, w10
+	b.ne	cache_error
+	adr	x1, cache_libraries_ok
 	b	cache_emit
 cache_error:
 	add	x1, sp, #3328
@@ -711,6 +766,53 @@ cache_crc_byte:
 	b.ne	cache_crc_byte
 	ret
 
+/* 20H392 member number and 4 KiB file offset, sorted by member.
+ * check_jackpotlte_cache_reads.py derives these from launchd's dependency
+ * graph. Two of the 36 headers and load-command lists span two pages. */
+.p2align 2
+cache_libraries:
+	.long	1, 0x5c000
+	.long	3, 0x6da8000
+	.long	5, 0x5c000
+	.long	5, 0xd6000
+	.long	5, 0x6971000
+	.long	5, 0x6af4000
+	.long	5, 0x6b1a000
+	.long	9, 0x1263000
+	.long	9, 0x1264000
+	.long	9, 0x1359000
+	.long	11, 0x469c000
+	.long	13, 0x16a6000
+	.long	19, 0x3225000
+	.long	19, 0x5f68000
+	.long	19, 0x5f9e000
+	.long	21, 0x1edb000
+	.long	25, 0x86b000
+	.long	25, 0x1179000
+	.long	25, 0x1182000
+	.long	25, 0x118f000
+	.long	25, 0x11a9000
+	.long	25, 0x11b3000
+	.long	25, 0x11b8000
+	.long	25, 0x11bc000
+	.long	25, 0x11c5000
+	.long	25, 0x11d0000
+	.long	25, 0x1259000
+	.long	25, 0x125d000
+	.long	25, 0x126e000
+	.long	25, 0x12a4000
+	.long	25, 0x12a5000
+	.long	25, 0x12e1000
+	.long	25, 0x12e6000
+	.long	25, 0x12f0000
+	.long	33, 0x6674000
+	.long	33, 0x66b7000
+	.long	37, 0x4ca000
+	.long	37, 0x381c000
+cache_libraries_end:
+cache_main_ok:	.ascii	"A8HX 09\n"
+cache_libraries_ok: .ascii "A8HX 10\n"
+cache_invalid:	.ascii	"A8HX 11\n"
 cache_path:	.asciz	"/dev/a8hx/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64"
 cache_magic:	.asciz	"dyld_v1   arm64"
 cache_start:	.ascii	"A8HX 05\n"

@@ -510,14 +510,14 @@ a8_hx_pages(vnode_t vp)
 	if (PAGE_SIZE != 4096 || ubc_getsize(vp) != 541600) {
 		return EINVAL;
 	}
-	sweet_early_mark(344, "v52 UBC first page");
+	sweet_early_mark(344, "v53 UBC first page");
 	int err = a8_hx_check_page(vp, 0, 0xad73af8eu);
 	if (!err) {
-		sweet_early_mark(345, "v52 UBC middle page");
+		sweet_early_mark(345, "v53 UBC middle page");
 		err = a8_hx_check_page(vp, 270336, 0xb1b6ca06u);
 	}
 	if (!err) {
-		sweet_early_mark(346, "v52 UBC last page");
+		sweet_early_mark(346, "v53 UBC last page");
 		err = a8_hx_check_page(vp, 540672, 0xc71c0011u);
 	}
 	return err;
@@ -535,22 +535,22 @@ a8_hx_mountpoint(vfs_context_t ctx)
 	vnode_t dev = NULLVP;
 	/* MockFS only resolves LOOKUP. A CREATE starting at / cannot
 	 * traverse its dev component. Anchor just the leaf in live devfs. */
-	emmc_mount_detail = "v52 /dev lookup failed";
+	emmc_mount_detail = "v53 /dev lookup failed";
 	int err = vnode_lookup("/dev", VNODE_LOOKUP_NOFOLLOW, &dev, ctx);
 	if (err) {
 		return err;
 	}
 	vfs_name(vnode_mount(dev), fsname);
 	if (strncmp(fsname, "devfs", sizeof(fsname)) != 0) {
-		emmc_mount_detail = "v52 parent is not devfs";
+		emmc_mount_detail = "v53 parent is not devfs";
 		vnode_put(dev);
 		return ENODEV;
 	}
-	sweet_early_mark(342, "v52 devfs root verified");
+	sweet_early_mark(342, "v53 devfs root verified");
 	NDINIT(&nd, CREATE, OP_MKDIR, USEDVP | LOCKPARENT | WILLBEDIR,
 	    UIO_SYSSPACE, CAST_USER_ADDR_T("a8hx"), ctx);
 	nd.ni_dvp = dev;
-	emmc_mount_detail = "v52 devfs leaf lookup failed";
+	emmc_mount_detail = "v53 devfs leaf lookup failed";
 	err = namei(&nd);
 	if (err) {
 		vnode_put(dev);
@@ -558,20 +558,20 @@ a8_hx_mountpoint(vfs_context_t ctx)
 	}
 	vnode_t parent = nd.ni_dvp, child = nd.ni_vp;
 	if (child || parent != dev) {
-		emmc_mount_detail = "v52 mountpoint unavailable";
+		emmc_mount_detail = "v53 mountpoint unavailable";
 		err = EEXIST;
 		goto out;
 	}
-	sweet_early_mark(343, "v52 new devfs leaf verified");
+	sweet_early_mark(343, "v53 new devfs leaf verified");
 	VATTR_INIT(&va);
 	VATTR_SET(&va, va_type, VDIR);
 	VATTR_SET(&va, va_mode, 0500);
-	emmc_mount_detail = "v52 mkdir authorization failed";
+	emmc_mount_detail = "v53 mkdir authorization failed";
 	err = vn_authorize_mkdir(parent, &nd.ni_cnd, &va, ctx, NULL);
 	if (err) {
 		goto out;
 	}
-	emmc_mount_detail = "v52 devfs mkdir failed";
+	emmc_mount_detail = "v53 devfs mkdir failed";
 	err = vn_create(parent, &child, &nd, &va, 0, 0, NULL, ctx);
 	if (!err && !child) {
 		err = EIO;
@@ -612,22 +612,22 @@ a8_hx_mount_probe(void)
 	bool ok = false;
 	int unmount_err;
 	emmc_mount_stage = 339;
-	sweet_early_mark(340, "v52 creating devfs mountpoint");
+	sweet_early_mark(340, "v53 creating devfs mountpoint");
 	int err = a8_hx_mountpoint(ctx);
 	if (err) {
 		a8_hx_error(err);
 		return;
 	}
-	sweet_early_mark(341, "v52 empty mountpoint ready");
-	sweet_early_mark(330, "v52 mounting a8hx read-only");
-	emmc_mount_detail = "v52 kernel_mount failed";
+	sweet_early_mark(341, "v53 empty mountpoint ready");
+	sweet_early_mark(330, "v53 mounting a8hx read-only");
+	emmc_mount_detail = "v53 kernel_mount failed";
 	err = kernel_mount("a8hx", NULLVP, NULLVP, A8_HX_PATH, NULL, 0, A8_HX_FLAGS, 0, ctx);
 	if (err || !a8_hx_mp) {
 		a8_hx_error(err ? err : EIO);
 		return;
 	}
-	sweet_early_mark(331, "v52 a8hx mounted");
-	emmc_mount_detail = "v52 path case check failed";
+	sweet_early_mark(331, "v53 a8hx mounted");
+	emmc_mount_detail = "v53 path case check failed";
 	err = vnode_lookup(A8_HX_PATH "/sbin/Launchd", VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
 	if (!err) {
 		vnode_put(vp);
@@ -637,25 +637,25 @@ a8_hx_mount_probe(void)
 	if (err != ENOENT) {
 		goto out;
 	}
-	sweet_early_mark(332, "v52 wrong case ENOENT");
-	emmc_mount_detail = "v52 open failed";
+	sweet_early_mark(332, "v53 wrong case ENOENT");
+	emmc_mount_detail = "v53 open failed";
 	err = vnode_open(A8_HX_PATH "/sbin/launchd", FREAD, 0, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
 	if (err) {
 		goto out;
 	}
-	sweet_early_mark(333, "v52 mounted file open OK");
-	emmc_mount_detail = "v52 mounted vnode mismatch";
+	sweet_early_mark(333, "v53 mounted file open OK");
+	emmc_mount_detail = "v53 mounted vnode mismatch";
 	err = EIO;
 	if (vnode_mount(vp) == a8_hx_mp && vnode_fsnode(vp) == &a8_hx_entries[2]) {
-		sweet_early_mark(334, "v52 mounted vnode verified");
-		emmc_mount_detail = "v52 full read or EOF failed";
+		sweet_early_mark(334, "v53 mounted vnode verified");
+		emmc_mount_detail = "v53 full read or EOF failed";
 		err = a8_hx_stream(vp, ctx);
 		if (!err) {
-			sweet_early_mark(335, "v52 all 541600 bytes and EOF OK");
-			emmc_mount_detail = "v52 UBC page check failed";
+			sweet_early_mark(335, "v53 all 541600 bytes and EOF OK");
+			emmc_mount_detail = "v53 UBC page check failed";
 			err = a8_hx_pages(vp);
 			if (!err) {
-				sweet_early_mark(347, "v52 UBC pages and EOF PASS");
+				sweet_early_mark(347, "v53 UBC pages and EOF PASS");
 				ok = true;
 			}
 		}
@@ -663,25 +663,25 @@ a8_hx_mount_probe(void)
 	int close_err = vnode_close(vp, FREAD, ctx);
 	if (close_err) {
 		err = close_err;
-		emmc_mount_detail = "v52 close failed";
+		emmc_mount_detail = "v53 close failed";
 		ok = false;
 	} else {
-		sweet_early_mark(336, "v52 file closed");
+		sweet_early_mark(336, "v53 file closed");
 	}
 out:
 	if (ok) {
 		a8_hx_user = true;
 		emmc_mount_stage = 348;
-		emmc_mount_detail = "v52 a8hx ready for PID 1";
+		emmc_mount_detail = "v53 a8hx ready for PID 1";
 		return;
 	}
 	unmount_err = vfs_unmountbyfsid(&a8_hx_fsid, 0, ctx);
 	if (unmount_err || a8_hx_mp) {
-		emmc_mount_detail = "v52 unmount failed";
+		emmc_mount_detail = "v53 unmount failed";
 		a8_hx_error(unmount_err ? unmount_err : EIO);
 		return;
 	}
-	sweet_early_mark(337, "v52 a8hx unmounted");
+	sweet_early_mark(337, "v53 a8hx unmounted");
 	a8_hx_error(err);
 }
 

@@ -725,15 +725,18 @@ sweet_early_map_final(void)
 				if (A8_MATCH("A8 VFS READ FAIL\n")) status = "PID 1 root file read failed";
 				if (A8_MATCH("A8 VFS DATA MISMATCH\n")) status = "PID 1 root file mismatch";
 			} else {
-				if (A8_MATCH("A8HX 01\n")) { hx_stage = 349; hx = "v52 PID 1 launchd read PASS"; }
-				if (A8_MATCH("A8HX 02\n")) { hx_stage = 350; hx = "v52 PID 1 dyld open OK"; }
-				if (A8_MATCH("A8HX 03\n")) { hx_stage = 351; hx = "v52 PID 1 dyld mapped read-only"; }
-				if (A8_MATCH("A8HX 04\n")) { hx_stage = 352; hx = "v52 dyld read and mmap PASS"; }
-				if (A8_MATCH("A8HX 05\n")) { hx_stage = 354; hx = "v52 cache survey started"; }
-				if (A8_MATCH("A8HX 06\n")) { hx_stage = 355; hx = "v52 cache table 42 entries OK"; }
-				if (A8_MATCH("A8HX 07\n")) { hx_stage = 356; hx = "v52 cache through 28 OK"; }
-				if (A8_MATCH("A8HX 08\n")) { hx_stage = 357; hx = "v52 43 files 51 ranges PASS"; }
-				/* A8C nnr: stage 400 + member, 443 for the aggregate. */
+				if (A8_MATCH("A8HX 01\n")) { hx_stage = 349; hx = "v53 PID 1 launchd read PASS"; }
+				if (A8_MATCH("A8HX 02\n")) { hx_stage = 350; hx = "v53 PID 1 dyld open OK"; }
+				if (A8_MATCH("A8HX 03\n")) { hx_stage = 351; hx = "v53 PID 1 dyld mapped read-only"; }
+				if (A8_MATCH("A8HX 04\n")) { hx_stage = 352; hx = "v53 dyld read and mmap PASS"; }
+				if (A8_MATCH("A8HX 05\n")) { hx_stage = 354; hx = "v53 cache survey started"; }
+				if (A8_MATCH("A8HX 06\n")) { hx_stage = 355; hx = "v53 cache table 42 entries OK"; }
+				if (A8_MATCH("A8HX 07\n")) { hx_stage = 356; hx = "v53 cache through 28 OK"; }
+				if (A8_MATCH("A8HX 08\n")) { hx_stage = 357; hx = "v53 43 files 51 ranges PASS"; }
+				if (A8_MATCH("A8HX 09\n")) { hx_stage = 358; hx = "v53 main cache unmapped and closed"; }
+				if (A8_MATCH("A8HX 10\n")) { hx_stage = 359; hx = "v53 36 library headers 38 pages PASS"; }
+				if (A8_MATCH("A8HX 11\n")) { hx_stage = 360; hx = "v53 cache munmap EINVAL"; }
+				/* A8C nnr: 400 + member, 443/444 for sample aggregates. */
 				if (uap->nbyte == 8 && !memcmp(message, "A8C ", 4) &&
 				    message[4] >= '0' && message[4] <= '4' &&
 				    message[5] >= '0' && message[5] <= '9' && message[7] == '\n') {
@@ -742,27 +745,30 @@ sweet_early_map_final(void)
 					if (member <= 42) {
 						hx_stage = 400 + member;
 						switch (message[6]) {
-						case '1': hx = "v52 cache open failed"; break;
-						case '2': hx = "v52 cache header or table failed"; break;
-						case '3': hx = "v52 cache pread failed"; break;
-						case '4': hx = "v52 cache mmap failed"; break;
-						case '5': hx = "v52 cache page mismatch"; break;
-						case '6': hx = "v52 cache munmap failed"; break;
-						case '7': hx = "v52 cache close failed"; break;
+						case '1': hx = "v53 cache open failed"; break;
+						case '2': hx = "v53 cache header or table failed"; break;
+						case '3': hx = "v53 cache pread failed"; break;
+						case '4': hx = "v53 cache mmap failed"; break;
+						case '5': hx = "v53 cache page mismatch"; break;
+						case '6': hx = "v53 cache munmap failed"; break;
+						case '7': hx = "v53 cache close failed"; break;
 						}
 					} else if (member == 43 && message[6] == '8') {
 						hx_stage = 443;
-						hx = "v52 cache count or CRC failed";
+						hx = "v53 cache count or CRC failed";
+					} else if (member == 44 && message[6] == '8') {
+						hx_stage = 444;
+						hx = "v53 library count or CRC failed";
 					}
 				}
-				if (A8_MATCH("A8HX E1\n")) { hx_stage = 353; hx = "v52 launchd open failed"; }
-				if (A8_MATCH("A8HX E2\n")) { hx_stage = 353; hx = "v52 launchd read or EOF failed"; }
-				if (A8_MATCH("A8HX E3\n")) { hx_stage = 353; hx = "v52 dyld open failed"; }
-				if (A8_MATCH("A8HX E4\n")) { hx_stage = 353; hx = "v52 dyld mmap failed"; }
-				if (A8_MATCH("A8HX E5\n")) { hx_stage = 353; hx = "v52 dyld read or EOF failed"; }
-				if (A8_MATCH("A8HX E6\n")) { hx_stage = 353; hx = "v52 CRC, mapping or tail mismatch"; }
-				if (A8_MATCH("A8HX E7\n")) { hx_stage = 353; hx = "v52 dyld munmap failed"; }
-				if (A8_MATCH("A8HX E8\n")) { hx_stage = 353; hx = "v52 file close failed"; }
+				if (A8_MATCH("A8HX E1\n")) { hx_stage = 353; hx = "v53 launchd open failed"; }
+				if (A8_MATCH("A8HX E2\n")) { hx_stage = 353; hx = "v53 launchd read or EOF failed"; }
+				if (A8_MATCH("A8HX E3\n")) { hx_stage = 353; hx = "v53 dyld open failed"; }
+				if (A8_MATCH("A8HX E4\n")) { hx_stage = 353; hx = "v53 dyld mmap failed"; }
+				if (A8_MATCH("A8HX E5\n")) { hx_stage = 353; hx = "v53 dyld read or EOF failed"; }
+				if (A8_MATCH("A8HX E6\n")) { hx_stage = 353; hx = "v53 CRC, mapping or tail mismatch"; }
+				if (A8_MATCH("A8HX E7\n")) { hx_stage = 353; hx = "v53 dyld munmap failed"; }
+				if (A8_MATCH("A8HX E8\n")) { hx_stage = 353; hx = "v53 file close failed"; }
 
 				if (A8_MATCH("A8 eMMC BOOT 4K PASS\n")) status = "PID 1 BOOT 4K PASS";
 				if (A8_MATCH("A8 eMMC OPEN FAIL\n")) status = "PID 1 eMMC OPEN FAIL";
@@ -791,7 +797,7 @@ sweet_early_map_final(void)
 	}
 	if (lookup) sweet_early_mark(271, ok ? lookup :
 	    !strcmp(rd, "a8hfsx") ? "v41 lookup report write failed" : "v39 lookup report write failed");
-	if (hx) sweet_early_mark(ok ? hx_stage : 353, ok ? hx : "v52 PID 1 report write failed");
+	if (hx) sweet_early_mark(ok ? hx_stage : 353, ok ? hx : "v53 PID 1 report write failed");
 
 	if (status && !result) {
 		sweet_early_mark(!strcmp(rd, "a8hfsx") ? 280 : 269, ok ? status : "PID 1 result write failed");
