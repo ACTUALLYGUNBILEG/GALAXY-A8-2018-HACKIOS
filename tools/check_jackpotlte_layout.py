@@ -15,8 +15,8 @@ import sys
 
 from check_jackpotlte_recovery import (DIGEST, IMAGE, PARTITION, SIZE, check_partition, crc32c,
                                        inspect_super, require, survey)
-from check_jackpotlte_root import (MOUNT_CASES, SLIDE, USERDATA_START, check, parse_boot, parse_macho,
-                                  read_symbols, reference_tools_path)
+from check_jackpotlte_root import (DIRECTORY_CASES, MOUNT_CASES, SLIDE, USERDATA_START, check,
+                                  mount_version, parse_boot, parse_macho, read_symbols, reference_tools_path)
 from check_jackpotlte_target import CATALOG, CATALOG_ARGS
 
 SECTORS = 52576256
@@ -87,8 +87,11 @@ def inspect(read, kernel, boot, reg, reference, *, unmounted=False):
         check(kernel, symbols, segments, boot, reg, "bad-launchd", outer, gpt=gpt, probe=True)
         if b"v47 private vnode test\0" in kernel:
             check(kernel, symbols, segments, boot, reg, "bad-range", outer, gpt=gpt, probe=True)
-        if b"v48 mounted file read PASS\0" in kernel:
+        version = mount_version(kernel)
+        if version:
             for case in MOUNT_CASES:
+                if case in DIRECTORY_CASES and version != b"v49":
+                    continue
                 check(kernel, symbols, segments, boot, reg, case, outer, gpt=gpt, probe=True)
     if unmounted:
         require(before == check_partition(read, unmounted=True)

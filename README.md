@@ -4,7 +4,9 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
-**[v48 is installed](docs/bringup-plan.md#v48-installation) on the SM-A530N.** [Build #82](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51371645986) tests a temporary read-only mount and a full-file read of `/dev/a8hx/sbin/launchd`. The PC simulation reached 338. TWRP verified BOOT, and a separate readback matched all 32 MiB. The phone was rebooted. The screen result is pending. Look for **338 and 270** or the failure text at **339**.
+**[v49 passed the panic site](docs/bringup-plan.md#v49-device-result) on the SM-A530N.** The file tests passed at 320 and 328 and the diagnostic heartbeat resumed at 270. Stage 339 reported a devfs lookup failure before the secondary mount. Apple launchd has yet to run.
+
+**[v48 panicked after stage 264](docs/bringup-plan.md#v48-device-result).** The four file checks passed, then early devfs link creation overflowed its event log. The PC simulation missed this failure. Use v47 for rollback.
 
 **[v47 passed on the SM-A530N](docs/bringup-plan.md#v47-device-result).** The phone confirmed the four catalog checks (320), private vnode reads (328), the bounded BOOT read (269) and the diagnostic heartbeat (270). XNU read bytes from Apple's launchd. The project's own PID 1 still runs from the RAM disk.
 

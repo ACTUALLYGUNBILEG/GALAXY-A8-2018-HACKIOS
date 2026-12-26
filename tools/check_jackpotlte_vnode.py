@@ -1,4 +1,4 @@
-"""Exercise the linked v47 and v48 filesystem callbacks with simulated XNU services.
+"""Exercise the linked v47 through v49 filesystem callbacks with simulated XNU services.
 
 Use the same ARM64 machine and sampled p25 device as the catalog test.
 No host mount or phone write occurs. The simulator substitutes the kernel's
@@ -89,10 +89,26 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         cpu.reg_write(UC_ARM64_REG_X0, arg)
         cpu.reg_write(UC_ARM64_REG_PC, target)
 
+    # ARM64 XNU 8796 nameidata has ni_vp/ni_dvp at 40/48 and a
+    # 256-byte path buffer before ni_loopcnt and ni_cnd at offset 336.
+    parent_vp, child_vp = scratch + 2048, scratch + 2816
+    directory = {}
+    refs = []
+    mkdir_errors = {
+        "namei-failed": b"devfs lookup failed",
+        "path-exists": b"mountpoint unavailable",
+        "wrong-parent": b"parent is not devfs",
+        "mkdir-denied": b"mkdir authorization failed",
+        "mkdir-failed": b"devfs mkdir failed",
+    }
+
     def service(name, a, b, c, d, e, f, g, h):
         nonlocal flags
         if name == "_kernel_mount":
             assert not live and len(released) == 3 and not mounted
+            if mount == b"v49":
+                assert directory["ready"] and directory["done"] and not refs
+                assert outcome not in mkdir_errors
             assert string(a) == b"a8hx" and string(d) == b"/dev/a8hx"
             assert (b, c, e, f, g, h) == (0, 0, 0, 0, flags, 0)
             assert word(cpu.reg_read(UC_ARM64_REG_SP)) == ctx
@@ -169,7 +185,48 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
             assert not pending
             pending.append((service(name, a, b, c, d, e, f, g, h), mu.reg_read(UC_ARM64_REG_LR)))
             return advance(None)
-        if name in ("_vfs_getnewfsid", "_vfs_statfs", "_vfs_iskernelmount", "_vfs_flags", "_vflush"):
+        if name == "_namei":
+            assert not live and len(released) == 3 and not directory and marks[-1][0] == 340
+            assert string(word(a)) == b"/dev/a8hx" and integer(a + 8) == 2
+            comp = a + 336
+            assert (integer(comp), integer(comp + 4), word(comp + 8), word(comp + 16)) == (
+                1, 0x80008, ctx, a)  # CREATE, WILLBEDIR | LOCKPARENT
+            if outcome == "namei-failed":
+                result = 2
+            else:
+                existing = child_vp if outcome == "path-exists" else 0
+                mu.mem_write(a + 40, struct.pack("<QQ", existing, parent_vp))
+                mu.mem_write(comp + 40, struct.pack("<QII", word(a) + 5, 4, 123))
+                refs.extend([child_vp, parent_vp] if existing else [parent_vp])
+                directory.update(nd=a, done=False, ready=False)
+        elif name == "_vfs_name":
+            assert a == mp and refs == [parent_vp]
+            mu.mem_write(b, b"mockfs\0" if outcome == "wrong-parent" else b"devfs\0")
+        elif name == "_vn_authorize_mkdir":
+            assert refs == [parent_vp] and not directory["done"]
+            assert (a, b, d, e) == (parent_vp, directory["nd"] + 336, ctx, 0)
+            assert (integer(c + 76) & 0xffff, integer(c + 224)) == (0o500, 2)
+            if outcome == "mkdir-denied":
+                result = 13
+            else:
+                directory["authorized"] = c
+        elif name == "_vn_create":
+            assert not word(b) and not directory["done"]
+            assert (a, c, d, e, f, g, h) == (parent_vp, directory["nd"], directory["authorized"],
+                                             0, 0, 0, ctx)
+            if outcome == "mkdir-failed":
+                result = 5
+            else:
+                mu.mem_write(b, struct.pack("<Q", child_vp))
+                refs.insert(0, child_vp)
+        elif name == "_vnode_update_identity":
+            assert (a, b, string(c), d, e, f) == (child_vp, parent_vp, b"a8hx", 4, 123, 3)
+            assert refs == [child_vp, parent_vp] and not directory["done"]
+            directory["ready"] = True
+        elif name == "_nameidone":
+            assert a == directory["nd"] and not directory["done"] and refs
+            directory["done"] = True
+        elif name in ("_vfs_getnewfsid", "_vfs_statfs", "_vfs_iskernelmount", "_vfs_flags", "_vflush"):
             assert a == secondary
             if name == "_vfs_getnewfsid":
                 mu.mem_write(stat + 60, struct.pack("<Q", fsid))
@@ -182,7 +239,7 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
             assert mounted and (a, b, c) == (max(live), 1, ctx)
             live.clear()
         elif name == "_vnode_mount":
-            assert a == ARGS or a in live
+            assert a == ARGS or a in live or (a == parent_vp and a in refs)
             result = secondary if mounted else mp
         elif name == "_vnode_create":
             assert (a, b, word(c), word(c + 40), integer(c + 80)) == (0, 88, secondary if mounted else mp, ops, 3)
@@ -232,6 +289,8 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         elif name == "_vnode_recycle":
             assert a in live
             recycled.append(a)
+        elif name == "_vnode_put" and a in refs:
+            assert directory["done"] and refs.pop(0) == a
         elif name == "_vnode_put":
             assert recycled[-1] == a
             released.append(live.pop(a))
@@ -240,6 +299,10 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         mu.reg_write(UC_ARM64_REG_X0, result)
         mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
 
+    if mount == b"v49":
+        for name in ("_namei", "_vfs_name", "_vn_authorize_mkdir", "_vn_create",
+                     "_vnode_update_identity", "_nameidone"):
+            cpu.hook_add(UC_HOOK_CODE, hook, name, begin=symbols[name], end=symbols[name])
     if mount:
         cpu.hook_add(UC_HOOK_CODE, hook, "_resume", begin=resume, end=resume)
         for name in ("_kernel_mount", "_vnode_lookup", "_vnode_open", "_vnode_close", "_vfs_statfs",
@@ -252,7 +315,8 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         cpu.hook_add(UC_HOOK_CODE, hook, name, begin=symbols[name], end=symbols[name])
     first = len(marks)
     call("_jackpotlte_vnode_probe")
-    assert not live and integer(symbols["_a8_nruns"]) == 0
+    assert not live and not refs and integer(symbols["_a8_nruns"]) == 0
+    assert not directory or directory["done"]
     if mount:
         assert not cpu.mem_read(symbols["_a8_hx_active"], 1)[0]
     if outcome == "skip":
@@ -273,9 +337,12 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
                 "bad-stream": ([330, 331, 332, 333, 334, 336, 337], b"full read or EOF failed"),
                 "unmount-busy": (list(range(330, 337)), b"unmount failed"),
             }
+            if mount == b"v49":
+                stages += [340] if outcome in mkdir_errors else [340, 341]
+                failures.update({case: ([], reason) for case, reason in mkdir_errors.items()})
             extra, detail = failures.get(outcome, (list(range(330, 338)), b"mounted file read PASS"))
             stage = 338 if outcome == "valid" else 339
-            assert marks[-2] == (stage, b"v48 " + detail), marks
+            assert marks[-2] == (stage, mount + b" " + detail), marks
             assert not pending and bool(mounted) == (outcome == "unmount-busy")
             if 334 in extra:
                 expected_reads.extend((pos, 4096) for pos in range(0, 541600, 4096))

@@ -232,6 +232,14 @@ def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,
     print(f"{name} OK, marks={[s for s, _ in markers]}, simulated open returned {open_error}")
 
 
+def mount_version(data):
+    for version in (b"v49", b"v48"):
+        if version + b" mounted file read PASS\0" in data:
+            return version
+    assert b"v49 creating devfs mountpoint\0" not in data, "incomplete v49 probe"
+    return None
+
+
 def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, short_lookup=False,
                  fixture=False, child=None, catalog=0, vnode=0, mount=0):
     """Check the actual on-screen labels, including a wrapped probe result."""
@@ -248,7 +256,7 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
     if vnode:
         cpu.mem_write(symbols["_emmc_vnode_stage"], struct.pack("<I", vnode))
     if mount:
-        label = b"v48 mounted file read PASS" if mount == 338 else b"v48 unmount failed"
+        label = mount_version(data) + (b" mounted file read PASS" if mount == 338 else b" unmount failed")
         assert label + b"\0" in data
         cpu.mem_write(symbols["_emmc_mount_stage"], struct.pack("<I", mount))
         cpu.mem_write(symbols["_emmc_mount_detail"], struct.pack("<Q", ARGS + 384))
@@ -404,7 +412,7 @@ def main():
                     for vnode in (328, 329):
                         check_writes(*inputs, "BOOT 4K PASS", lookup=b"MD0 CASE PASS",
                                      catalog=320, vnode=vnode)
-                    if b"v48 mounted file read PASS\0" in data:
+                    if mount_version(data):
                         for mount in (338, 339):
                             check_writes(*inputs, "BOOT 4K PASS", lookup=b"MD0 CASE PASS",
                                          catalog=320, vnode=328, mount=mount)

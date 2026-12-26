@@ -1,6 +1,6 @@
 # Galaxy A8 iOS 16 handoff
 
-## December 23, 2026
+## December 26, 2026
 
 The SM-A530N (`jackpotlte`, Exynos 7885) mounted the full iPhone X
 20H392 HFSX copy from eMMC. **v44 panicked while executing launchd.**
@@ -23,12 +23,16 @@ IMG_1446 shows 254, 322–327 and 328. IMG_1445 repeats 320 and 328,
 then shows 271, 269 and 270. XNU exercised private vnodes for
 `sbin/launchd` with sector, page, short-read and EOF checks.
 
-[v48](docs/bringup-plan.md#v48-read-only-secondary-mount) keeps MockFS as
-root and temporarily mounts a non-executable, kernel-only view at
-`/dev/a8hx`. Look for **320 → 328 → 338** followed by the separate
-**270 heartbeat**. A 339 includes a failure label. Capture it and
-the last stages in 330–337. A 321 or 329 skips the mount test.
-After a device pass, target read-only UBC paging and EOF zero fill.
+[v48 panicked after 264](docs/bringup-plan.md#v48-device-result).
+The catalog passed at 320. The early hard link could overflow the
+devfs event log before any devfs mount. The simulator missed that
+failure. Use v47 for rollback.
+
+[v49 device result](docs/bringup-plan.md#v49-device-result) on December 26
+confirmed 254, 320, 328 and 270. The phone reached 340 then 339
+(`v49 devfs lookup failed`) before 341 or 330. Its complete BOOT backup
+starts `521b67b40fd736fb`. MockFS only resolves LOOKUP. Resolve /dev
+first, then request creation relative to the live devfs directory.
 The mounted file is data only. Apple services remain unverified.
 
 ### Read the evidence first
@@ -91,7 +95,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
 ### Storage and recovery
 
 - [v48 installation](docs/bringup-plan.md#v48-installation) used #82
-  at `74ae7a1`. Installed and rebooted, screen result pending.
+  at `74ae7a1`. Panicked before 265. Do not use for recovery.
   The BOOT image SHA-256 starts `93c28e3573f97e24`. The full
   partition backup `outputs/jackpotlte-v48-boot-32MiB-readback.img`
   starts `b76aa7ccf6ad6541`. Retain v47 as the last confirmed phone pass.
@@ -112,7 +116,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
 - **The existing 16 GiB test copy has a modified launch cache.** The
   [read-only comparison](docs/bringup-plan.md#launch-configuration-comparison)
   found two omitted jobs and seven changed entries relative to OS.dmg.
-  v46 through v48 inspect its catalog during the md0 test. These
+  v46 through v49 inspect its catalog during the md0 test. These
   diagnostics do not use the launch configuration.
 - **PC only.** `ios16-root-original-launch.img` (SHA-256
   `49ec179382565256769f6d07d017dab006fbb64eaf2309f6eeb195684effbb0b`)
@@ -141,7 +145,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
   `--verify` checks the complete file. [Layout verification](tools/check_jackpotlte_layout.py)
   samples the map with the linked kernel on the PC. Its default mode
   models unmount in memory. `--unmounted` requires real clean metadata.
-  The file-root and v46 through v48 installers verify the file.
+  The file-root and v46 through v49 installers verify the file.
   The v45 control does not use it.
 - Keep firmware, images, Apple binaries, backups, photos and device
   identifiers outside Git. Do not reinstall v44. Confirm owner

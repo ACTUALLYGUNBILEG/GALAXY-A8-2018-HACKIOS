@@ -52,6 +52,20 @@ def check_control(data):
         raise ValueError("expected the static diagnostic command list")
 
 
+def check_devfs_order(startup, driver):
+    """The zero-plane devfs template cannot accept the v48 link event."""
+    if "devfs_make_link" in driver:
+        raise ValueError("A8 driver must not link devices into the devfs template")
+    call = "jackpotlte_vnode_probe(rootvnode);"
+    guard = "devfs_error = devfs_kernel_mount(mounthere); if (devfs_error == 0) {"
+    startup = " ".join(startup.split())
+    if startup.count(call) != 1 or startup.count(guard) != 1:
+        raise ValueError("expected one devfs success branch and one A8 vnode probe")
+    branch = startup.split(guard, 1)[1].split("}", 1)[0]
+    if call not in branch:
+        raise ValueError("A8 vnode probe must follow successful devfs mount")
+
+
 def check_source(original, prepared):
     """Compare with the pinned clean tree, including after DXB's patch pass."""
     for name in ("bsd/kern/ubc_subr.c", "osfmk/vm/vm_shared_region.c"):
@@ -64,6 +78,7 @@ def check_source(original, prepared):
     end = source.index("\n\t}\n", start) + len("\n\t}\n")
     if output.count(source[start:end]) != 1 or output.count("FSIOC_KERNEL_ROOTAUTH") != 1:
         raise ValueError("unexpected change to root authentication")
+    check_devfs_order(output, (prepared / "bsd/dev/jackpotlte_emmc.c").read_text())
     print("Upstream UBC, VM shared region and root authentication checks preserved")
 
 

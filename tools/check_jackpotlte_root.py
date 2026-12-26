@@ -17,14 +17,15 @@ from unicorn.arm64_const import (
 )
 
 from a530n_boot import parse_boot
-from check_jackpotlte_console import ARGS, SLIDE, TOP, machine
+from check_jackpotlte_console import ARGS, SLIDE, TOP, machine, mount_version
 from check_jackpotlte_emmc import USERDATA_START, fixture
 from check_jackpotlte_recovery import DIGEST, SIZE, crc32c
 from check_jackpotlte_target import CATALOG, CONTROL, control_args
 from mkpayload_jackpotlte import parse_macho, reference_tools_path
 from patch_v10_bootcpu_signal import parse_macho as read_symbols
 
-MOUNT_CASES = ("mount-refused", "open-failed", "bad-stream", "unmount-busy")
+DIRECTORY_CASES = ("namei-failed", "path-exists", "wrong-parent", "mkdir-denied", "mkdir-failed")
+MOUNT_CASES = ("mount-refused", "open-failed", "bad-stream", "unmount-busy", *DIRECTORY_CASES)
 
 
 def verify_map(outer, runs):
@@ -110,7 +111,9 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
     args = parse_boot(boot)["ramdisk"][72:680].split(b"\0", 1)[0].split()
     catalog = probe and CATALOG in data
     vnode = catalog and b"v47 private vnode test\0" in data
-    mount = vnode and b"v48 mounted file read PASS\0" in data
+    mount = vnode and mount_version(data)
+    if case in DIRECTORY_CASES:
+        assert mount == b"v49"
     if case in MOUNT_CASES:
         assert mount and outer is not None
     retained = vnode and outer is not None and case in ("valid", "bad-range", *MOUNT_CASES)
@@ -214,6 +217,8 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
             nodes.append(a)
             result = 0 if case == "no-node" else ARGS + 64
         elif name == "_devfs_make_link":
+            # The legacy stub missed the zero-plane event-log panic on v48.
+            assert mount == b"v48", "devfs_make_link before devfs mount"
             assert retained and nodes == [42 << 24] and a == ARGS + 64 and string(b) == b"a8hx/boot"
         elif name == "_bdevsw_remove":
             assert case == "no-node" and a == 42

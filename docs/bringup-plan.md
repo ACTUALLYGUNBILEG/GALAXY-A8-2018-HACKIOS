@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v48 mount test](#v48-read-only-secondary-mount), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v49 mountpoint fix](#v49-devfs-mountpoint), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -1907,13 +1907,13 @@ test program. The photographs do not show Apple launchd running.
 
 ### v48 read-only secondary mount
 
-Keep the v47 test as a prerequisite. In this build the [driver](../tools/jackpotlte_emmc.c)
+The v48 design required a v47 pass. Its [driver](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/blob/74ae7a1c03b73b45ed27ae45f219c64bebe95f8c/tools/jackpotlte_emmc.c)
 retains the image extent map until the end of the [mount test](../tools/jackpotlte_vnode.h).
 The temporary `a8hx` filesystem has no root-mount callback. The
 kernel mounts it on `/dev/a8hx` with read-only, no-exec, no-suid,
-no-device and don't-browse flags. Devfs creates the mountpoint with
-a hard link to the same 0400 BOOT node. Both names refer to the
-same 4 KiB diagnostic window. The image and p25 have no device node.
+no-device and don't-browse flags. v48 attempted to create the mountpoint by linking the 0400 BOOT
+node under a second name. This [panicked on the phone](#v48-device-result)
+before the mount test could run. The image and p25 have no device node.
 
 XNU now uses normal pathname resolution. The view knows only a root
 directory, `sbin` and the specific 20H392 `launchd` file. Only the
@@ -2004,7 +2004,122 @@ The PC holds both complete backups.
 After a clean unmount, `check_jackpotlte_layout.py --unmounted` sampled
 529 blocks again on the PC. The intact stream reached 338 and the four
 mount failure cases reached 339. The reboot command succeeded and the
-phone left recovery USB. **The v48 screen result remains pending.**
+phone left recovery USB.
+
+#### v48 device result
+
+**Retire v48.** On December 24, IMG_1447 and IMG_1449 show the catalog
+passing through 320, then the GPT checks ending at 264 and a panic
+`devfs event log overflowed.` at `devfs_tree.c:1424`. There is no
+265, 330 or 338 in this trace. IMG_1448 shows earlier rows 131–161.
+The full 32 MiB BOOT readback in recovery still matched the v48 hash.
+The 16 GiB file also matched the restored image. Keep v47 for rollback.
+
+The source explains how v48 can panic before mounting anything. In
+[XNU 8796.141.3](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/miscfs/devfs/devfs_tree.c#L1699-L1729),
+`devfs_make_link` sizes its event log at twice the number of mounted
+devfs planes. That count starts at zero. Creating the intermediate
+directory for `a8hx/boot` propagates a directory event. The
+[capacity check](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/miscfs/devfs/devfs_tree.c#L1421-L1435)
+runs before the monitored-vnode check. The first event can therefore
+panic even with no observers. The older node creation path reserves
+stack entries. The v48 host test stubbed link creation as successful
+and missed this failure. A rerun using 529 sampled p25 blocks still
+reached 338 in that model.
+
+### v49 devfs mountpoint
+
+[Source change](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/7756a17e944dfdf114840452bd754a66f2036033)
+removes the early hard link. The only BOOT device is the existing
+read-only diagnostic node. After devfs succeeds at 254 and the private
+vnode checks pass, the [probe](../tools/jackpotlte_vnode.h) requests a
+new, empty `/dev/a8hx` directory with mode 0500. It uses `namei` for
+creation, rejects an existing path or a parent outside devfs, checks
+`vn_authorize_mkdir` and calls `vn_create` with default flags.
+It releases lookup references before calling `kernel_mount`. The
+directory lives in devfs until reboot. The HFSX file stays read-only.
+The static md0 diagnostic remains PID 1.
+
+| On the phone | Interpretation |
+| --- | --- |
+| 265 then 254 | BOOT node ready, devfs mounted. This passes the v48 panic site. |
+| 322–327 then 340 | Private reads completed and mountpoint preparation started |
+| 341 then 330 | Empty directory ready. The read-only mount attempt has started. |
+| 331–337 | See the [mount stages](#v48-read-only-secondary-mount) above |
+| 320, 328, **338**, 265 | Replayed results after closing and unmounting. The complete mounted read passed. |
+| **339** | Record the full label and the preceding markers. The test failed even if the control continues. |
+| 269 then **270** | The independent md0 BOOT read and diagnostic heartbeat continued |
+
+A pass requires **338 and 270**. These results would establish a
+kernel read through the secondary mount. The next filesystem test
+would exercise read-only paging and zero fill after byte 541,600.
+Apple launchd execution and SpringBoard remain unconfirmed.
+
+#### v49 build and verification
+
+[Build #83](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51504486347)
+compiled `7756a17e944dfdf114840452bd754a66f2036033`. The archive hash and
+all three internal checksums matched. The 16,635-byte diagnostic is
+unchanged from #82. Reuse the [v46 commands](#build-and-verification)
+with this source commit, run ID `51504486347` and the values below.
+ZIP timestamps can change the archive hash.
+
+```sh
+ci=outputs/jackpotlte-ci83
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+out=outputs/jackpotlte-xnu-v49-iphoneos-devfs-mount
+name='v49 A530N iPhoneOS 16 devfs mount probe'
+```
+
+| Local input or output | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI artifact 17735302121 | 14,624,240 | `af3bd4958056d32dacb35dec624580375fa24b0631453e3dea5c8d8356c97dfa` |
+| iPhoneOS kernel | 16,369,096 | `c49ccec25b72a431c0f2d8ecd6b1cce7b38ee1f8b61e2f354f0c482b3bcf7ae3` |
+| md0 diagnostic | 16,635 | `7519137d2fdb0b5328c326f7a047ddba78b4974190d5d30bd4e0eb8de9d5d612` |
+| Payload | 15,768,416 | `0357c47591a8f3c1b2e96fcc5459f6dbec01440280e7123147fa2115dcf5f808` |
+| BOOT image | 16,693,264 | `46d3e838f28fc8c61ee9ec684251439600770d45f18be5dbfcceac234933a5f8` |
+| TWRP ZIP | 6,203,382 | `84d26102468bdba00b52cd030fc153c761141d3da1877681375324440aa1aaf7` |
+
+The PC verified all 11 segments, 13 PID 1 cases, 10 BOOT cases,
+console replay, MockFS, 34 unit tests and 17 installer simulations.
+The C range test passed all 144 cases with ASan and UBSan.
+A new source check in the follow-up test commit rejects link creation
+in the A8 driver and checks the probe call in the devfs success branch.
+It passed locally against the patched startup file and combined driver.
+
+The linked ARM64 test sampled 529 p25 blocks and reached 338 after
+modeling clean shutdown on the PC. It checked the complete file
+against the [v48 reference SHA-256](#v48-build-and-verification).
+The test now rejects the early link in v49. Simulated lookup failure,
+existing path, wrong filesystem, denied mkdir and failed creation each
+reached 339 without calling `kernel_mount`. The four previous mount
+failure cases reached 339 too. The older catalog and private read
+corruptions still failed at 321 and 329. The independent BOOT read
+survived each failure. The host substitutes kernel services and cannot
+verify devfs internals, scheduling, or a real mount on the phone.
+
+#### v49 device result
+
+TWRP verified the 16 GiB file and wrote BOOT only on December 24.
+The installer returned RC 0. Its BOOT prefix readback matched the
+image above. A separate read verified the prefix and the original
+tail, SHA-256 `521b67b40fd736fb933d228fdf8486c0b1f826e2419a6a52ba8c53d8ca57bdb6`.
+The PC saved this as `outputs/jackpotlte-v49-boot-32MiB-readback.img`.
+The unmounted layout check repeated the 529-block test and the device
+was rebooted. A fresh recovery check on December 26 matched that digest.
+
+**The panic cleared, but the secondary mount never started.** IMG_1599
+and IMG_1600 show 254, 322–327, 340, then 320, 328, **339 v49 devfs
+lookup failed** and 265. Neither 341 nor 330 appeared in that sequence.
+IMG_1598 and IMG_1600 show md0 activation, the replay of 339, then
+271, 269 and **270**. The boot display wrapped. The diagnostic heartbeat
+and file reads survived the error. The screen did not include an errno.
+
+In [mockfs_lookup](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/miscfs/mockfs/mockfs_vnops.c#L85-L144)
+the root only resolves components for LOOKUP. CREATE on an absolute
+path can therefore fail on the initial dev component before reaching
+devfs. The old namei stub returned a devfs parent unconditionally.
 
 ### iOS 20H392 root-image preparation
 

@@ -1,11 +1,12 @@
-"""Platform regression cases. Uses synthetic Mach-O headers only."""
+"""Platform and boot ordering regressions with synthetic headers and source."""
 import io
 from pathlib import Path
 import struct
 import tempfile
 import unittest
 
-from check_jackpotlte_target import build_version, check, check_control, check_lookup, check_source
+from check_jackpotlte_target import (build_version, check, check_control, check_devfs_order,
+                                     check_lookup, check_source)
 
 
 FLAGS = ("clang -c -DXNU_TARGET_OS_IOS -DXNU_PLATFORM_iPhoneOS "
@@ -22,7 +23,21 @@ def kernel(platform=2, minimum=16 << 16, *, count=1, marker=True, kind=2):
     return header + version * count + (labels if marker else b"")
 
 
+GUARD = "devfs_error = devfs_kernel_mount(mounthere);\nif (devfs_error == 0) {\n"
+PROBE = "jackpotlte_vnode_probe(rootvnode);"
+
+
 class Target(unittest.TestCase):
+    def test_devfs_order(self):
+        valid = GUARD + PROBE + "\n}"
+        check_devfs_order(valid, "devfs_make_node(...)")
+        with self.assertRaises(ValueError):
+            check_devfs_order(valid, 'devfs_make_link(block_node, "a8hx/boot");')
+        for bad in (PROBE + GUARD + "}", GUARD + "}" + PROBE, valid + PROBE,
+                    valid.replace("== 0", "!= 0"), GUARD + "}"):
+            with self.subTest(startup=bad), self.assertRaises(ValueError):
+                check_devfs_order(bad, "")
+
     def test_mockfs_requires_two_existence_checks(self):
         access = bytes.fromhex("010080d2 300480d2 011000d4")
         old_open = bytes.fromhex("010080d2 020080d2 b00080d2 011000d4")
@@ -87,13 +102,19 @@ class Target(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text("if (!bsd_rooted_ramdisk()) {\n\t\tFSIOC_KERNEL_ROOTAUTH\n\t}\n"
                                     if name == paths[-1] else "original\n")
+            driver = prepared / "bsd/dev/jackpotlte_emmc.c"
+            driver.parent.mkdir(parents=True)
+            driver.write_text("devfs_make_node(...)")
+            startup = prepared / paths[-1]
+            startup.write_text(startup.read_text() + GUARD + PROBE + "\n}")
             check_source(original, prepared)
             for name in paths:
                 path = prepared / name
+                before = path.read_bytes()
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     path.write_text(path.read_text().replace("\n", " changed\n"))
                     check_source(original, prepared)
-                path.write_bytes((original / name).read_bytes())
+                path.write_bytes(before)
 
 
 if __name__ == "__main__":
