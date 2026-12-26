@@ -87,7 +87,10 @@ def main() -> None:
         note = ("Uses the verified /data/a8ios16.img for four read-only file checks.\n"
                 "Keep /data intact and use a clean TWRP reboot. MockFS remains root.\n"
                 "Only the A8 diagnostic runs. No Apple services are launched.\n")
-        if b"v51 a8hx ready for PID 1\0" in boot_data:
+        if b"v52 a8hx ready for PID 1\0" in boot_data:
+            note += ("PID 1 checks launchd and dyld, then samples the 43 runtime cache files.\n"
+                     "Capture 352, 357 and 270, or the full 339, 353 or 400-443 failure.\n")
+        elif b"v51 a8hx ready for PID 1\0" in boot_data:
             note += ("PID 1 reads launchd and compares dyld against a read-only mapping.\n"
                      "Capture 348 through 352 and 270, or the full 339 or 353 failure.\n")
     elif file_root(boot_data):

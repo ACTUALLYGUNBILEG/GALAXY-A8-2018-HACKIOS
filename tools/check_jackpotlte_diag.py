@@ -23,7 +23,34 @@ STACK = 0x200000000
 TICK = b"A530N PID 1: heartbeat\n"
 
 
-def check(image, page, case, expected, *, access=None, files=None, fault=None):
+CACHE_PATH = b"/dev/a8hx/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64"
+
+
+def cache_fixture(kernel, image):
+    """Collect only the pages the diagnostic needs, via the linked HFSX reader."""
+    from check_jackpotlte_cache_reads import Catalog, cache_members
+    reader = Catalog(kernel, image)
+    main, members, forks = cache_members(reader)
+    cache = []
+    table, count = struct.unpack_from("<II", main, 392)
+    assert (table, count) == (0x2a7f0, 42)
+    for i, ((_, header, size), fork) in enumerate(zip(members, forks)):
+        suffix = main[table + (i-1)*56 + 24:table + i*56].split(b"\0")[0] if i else b""
+        base, n = struct.unpack_from("<II", header, 16)
+        samples = {}
+        for j in range(n):
+            length, start = struct.unpack_from("<QQ", header, base + 32*j + 8)
+            for pos in (start, start + length - 4096):
+                assert 0 <= pos <= size - 4096
+                samples[pos] = reader.read(fork, pos, 4096)
+        if i == 0:
+            samples[table] = main[table:table+56*count]
+        cache.append((CACHE_PATH + suffix, size, samples))
+    return cache
+
+
+def check(image, page, case, expected, *, access=None, files=None, fault=None,
+          cache=None, cache_error=None):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     cpu.mem_map(BASE, 0x8000)
     cpu.mem_write(BASE, image)
@@ -44,14 +71,72 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None):
     ios_calls, ios_closed = [], []
     unmaps = boot_reads = 0
 
+    cache_fd, cache_number, mapped_off = False, -1, None
+    page_checks, reads = [], []
+
     def syscall(mu, interrupt, _):
+        nonlocal cache_fd, cache_number, mapped_off
         nonlocal opened, mapped, pos, unmaps, boot_reads
         assert interrupt == 2, interrupt
         nr = mu.reg_read(UC_ARM64_REG_X16)
         fd, buf, count = map(mu.reg_read, (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
         calls.append(nr)
         result, failed, errno = 0, False, 5
-        if nr == 5 and hx and bytes(mu.mem_read(fd, 10)) == b"/dev/a8hx/":
+        if nr == 5 and cache is not None and bytes(mu.mem_read(fd, 17)) == b"/dev/a8hx/System/":
+            assert not opened and not mapped and not cache_fd and buf == count == 0
+            cache_number += 1
+            path = bytes(mu.mem_read(fd, 112)).split(b"\0")[0]
+            assert cache[cache_number][0] == path, (cache_number, path)
+            failed = cache_error == "open" and cache_number == 27
+            cache_fd, result = not failed, 8
+        elif nr == 153:
+            assert fd == 8 and cache_fd and not mapped
+            pos_in_file = mu.reg_read(UC_ARM64_REG_X3)
+            block = cache[cache_number][2][pos_in_file]
+            assert count == len(block)
+            if count == 2352:
+                assert not cache_number and buf == top - 9232
+                if cache_error == "table":
+                    block = bytes([block[0] ^ 1]) + block[1:]
+            else:
+                assert buf == top - 4112
+                if cache_error == "uuid" and cache_number == 2:
+                    block = block[:88] + bytes([block[88] ^ 1]) + block[89:]
+                if cache_error == "size" and cache_number == 1:
+                    block = block[:520] + bytes(8) + block[528:]
+                if cache_error == "short" and cache_number == 3 and pos_in_file:
+                    block = block[:-1]
+                if cache_error == "crc" and cache_number == 42 and pos_in_file:
+                    block = block[:-1] + bytes([block[-1] ^ 1])
+            reads.append((cache_number, pos_in_file))
+            mu.mem_write(buf, block)
+            result = len(block)
+        elif nr == 197 and cache_fd:
+            assert (fd, buf, count) == (0, 4096, 1) and not mapped
+            assert (mu.reg_read(UC_ARM64_REG_X3), mu.reg_read(UC_ARM64_REG_X4)) == (2, 8)
+            offset = mu.reg_read(UC_ARM64_REG_X5)
+            assert reads[-1] == (cache_number, offset)
+            block = cache[cache_number][2][offset]
+            assert len(block) == 4096 and offset % 4096 == 0
+            failed = cache_error == "map" and cache_number == 1
+            if not failed:
+                mapped, result, mapped_off = True, mapping, offset
+                mu.mem_map(mapping, 4096)
+                if ((cache_error == "diff" and cache_number == 41 and offset) or
+                        (cache_error == "crc" and cache_number == 42 and offset)):
+                    block = block[:-1] + bytes([block[-1] ^ 1])
+                mu.mem_write(mapping, block)
+        elif nr == 73 and cache_fd:
+            assert mapped and (fd, buf) == (mapping, 4096)
+            page_checks.append((cache_number, mapped_off))
+            mapped, mapped_off = False, None
+            failed = cache_error == "unmap" and cache_number == 1
+            mu.mem_unmap(mapping, 4096)
+        elif nr == 6 and fd == 8:
+            assert not mapped and cache_fd
+            cache_fd = False
+            failed = cache_error == "close" and cache_number == 28
+        elif nr == 5 and hx and bytes(mu.mem_read(fd, 10)) == b"/dev/a8hx/":
             path = bytes(mu.mem_read(fd, 32)).split(b"\0")[0]
             assert opened is None and not mapped and buf == count == 0
             assert path == ios_paths[len(ios_calls)]
@@ -179,7 +264,7 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None):
         mu.reg_write(UC_ARM64_REG_NZCV, (1 << 29) if failed else 0)
 
     cpu.hook_add(UC_HOOK_INTR, syscall)
-    cpu.emu_start(BASE + 0x400, BASE + 0x4000, count=25000000 if files else 20000)
+    cpu.emu_start(BASE + 0x400, BASE + 0x4000, count=40000000 if files else 20000)
     probes, fds, reports = [], [], []
     if lookup:
         probes = [b"/sbin/launchd"]
@@ -220,6 +305,27 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None):
         if files and not fault:
             assert calls.count(3) == 1 + 133 + 1 + 226 + 1
         sequence.extend(f"A8HX {code}\n".encode() for code in codes)
+        assert not cache_fd
+        if cache is not None and files and not fault:
+            sequence.append(b"A8HX 05\n")
+            if cache_error != "table":
+                sequence.append(b"A8HX 06\n")
+            if cache_error in (None, "diff", "crc"):
+                sequence.append(b"A8HX 07\n")
+            if cache_error:
+                expected_code = {"open": 271, "table": 2, "uuid": 22, "size": 12,
+                                 "short": 33, "map": 14, "diff": 415, "unmap": 16,
+                                 "close": 287, "crc": 438}[cache_error]
+                sequence.append(b"A8C %03d\n" % expected_code)
+            else:
+                sequence.append(b"A8HX 08\n")
+                wanted = [(i, offset) for i, (_, _, samples) in enumerate(cache)
+                          for offset in samples if offset % 4096 == 0]
+                assert page_checks == wanted and len(wanted) == 102
+                assert len(reads) == 146 and cache_number == 42
+            print("PID 1 cache", cache_error or "complete", sequence[-1], len(page_checks))
+        else:
+            assert cache_number == -1
         if files:
             print("PID 1 read/mmap", fault or "complete", codes)
     fork = child and case in ("valid", "fork", "exec", "wait", "running", "signal", "interrupt")
@@ -253,6 +359,7 @@ def main():
     parser.add_argument("init", type=Path)
     parser.add_argument("boot", type=Path)
     parser.add_argument("--root", type=Path, help="local 20H392 image for v51 syscall tests")
+    parser.add_argument("--kernel", type=Path, help="linked kernel for cache test with --root")
     args = parser.parse_args()
     if not __debug__:
         parser.error("run without -O to enable assertions")
@@ -281,8 +388,17 @@ def main():
                 stream.seek(block * 4096)
                 files.append(stream.read(n))
                 assert hashlib.sha256(files[-1]).hexdigest() == digest
+            cache = None
+            if CACHE_PATH in image:
+                if not args.kernel:
+                    parser.error("v52 --root also requires --kernel")
+                cache = cache_fixture(args.kernel.read_bytes(), stream)
         for fault in (None, "E1", "E2", "E3", "E4", "E5", "E7", "E8", "crc", "mismatch", "eof", "tail"):
-            check(image, page, "valid", success, files=files, fault=fault)
+            check(image, page, "valid", success, files=files, fault=fault, cache=cache)
+        if cache:
+            for failure in ("open", "table", "uuid", "size", "short", "map", "diff",
+                            "unmap", "close", "crc"):
+                check(image, page, "valid", success, files=files, cache=cache, cache_error=failure)
     check(image, page, "valid", success)
     if b"/sbin/a8launchd\0" in image:
         for case in ("fork", "exec", "wait", "running", "signal", "interrupt"):

@@ -114,9 +114,9 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
     vnode = catalog and b"v47 private vnode test\0" in data
     mount = vnode and mount_version(data)
     if case in DIRECTORY_CASES:
-        assert mount in (b"v49", b"v50", b"v51")
+        assert mount in (b"v49", b"v50", b"v51", b"v52")
     if case in PAGING_CASES:
-        assert mount in (b"v50", b"v51")
+        assert mount in (b"v50", b"v51", b"v52")
     if case in MOUNT_CASES:
         assert mount and outer is not None
     retained = vnode and outer is not None and case in ("valid", "bad-range", *MOUNT_CASES)
@@ -325,7 +325,16 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         assert [n for n, _ in marks] == prefix + [262, 263, 264] + replay + [265], marks
         if vnode:
             from check_jackpotlte_vnode import check_vnodes
-            check_vnodes(cpu, symbols, call, marks, case if retained else "skip", mount=mount)
+            cache_pages = None
+            if mount == b"v52" and retained and case == "valid":
+                from check_jackpotlte_diag import cache_fixture
+                position = reference.tell()
+                try:
+                    cache_pages = cache_fixture(data, reference)
+                finally:
+                    reference.seek(position)
+            check_vnodes(cpu, symbols, call, marks, case if retained else "skip",
+                         mount=mount, cache_pages=cache_pages)
             if case in ("bad-range", "bad-stream", "page-io"):
                 assert len(corrupted) == 1
         before = len(reads)

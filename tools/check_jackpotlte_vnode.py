@@ -1,4 +1,4 @@
-"""Exercise the linked v47 through v51 filesystem callbacks with simulated XNU services.
+"""Exercise the linked v47 through v52 filesystem callbacks with simulated XNU services.
 
 Use the same ARM64 machine and sampled p25 device as the catalog test.
 No host mount or phone write occurs. The simulator substitutes the kernel's
@@ -15,8 +15,8 @@ from check_jackpotlte_console import ARGS, SLIDE, TOP
 from inspect_jackpotlte_hfsx import IOS16_FILES
 
 
-def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
-    users = mount == b"v51"
+def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages=None):
+    users = mount in (b"v51", b"v52")
     paging = users or mount == b"v50"
     retained = users and outcome == "valid"
     user_ctx, other_ctx = ARGS + 160, ARGS + 184
@@ -378,9 +378,10 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
             assert (a, b, word(c), word(c + 40), integer(c + 80)) == (0, 88, secondary if mounted else mp, ops, 3)
             assert not word(c + 24) and not word(c + 72)
             assert word(c + 48) == int(bool(mounted) and not live)
-            file = len(live) == (3 if user_file == "dyld" else 2)
+            file = len(live) == (5 if user_file == "cache" else 3 if user_file == "dyld" else 2)
             assert integer(c + 8) == (1 if file else 2)
-            assert word(c + 64) == ((922912 if user_file == "dyld" else 541600) if file else 0)
+            length = cache_size if user_file == "cache" else 922912 if user_file == "dyld" else 541600
+            assert word(c + 64) == (length if file else 0)
             vp = scratch + 1024 + 256 * len(live)
             live[vp] = word(c + 32)
             if paging:
@@ -624,3 +625,60 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         assert op("close", vp, 1, user_ctx) == 0
         live.clear()
     print("348 retained, PID 1 launchd and dyld, permissions, clustered dyld page-ins and EOF OK")
+
+    if mount != b"v52":
+        return
+
+    # Exercise every runtime path against p25. Compare both callbacks to
+    # the linked reader on the independent, flat PC image, including the
+    # nonzero offsets used by PID 1 and the four longer filenames.
+    import zlib
+    assert len(cache_pages) == 43
+    user_file = "cache"
+    nodes, crc, checks = set(), 0, 0
+    for path, cache_size, pages in cache_pages:
+        assert not live and path.startswith(b"/dev/a8hx/System/")
+        assert invoke(vfs["root"], secondary, out, user_ctx) == 0
+        vp = word(out)
+        parts = path.removeprefix(b"/dev/a8hx/").split(b"/")
+        for part in parts[:-1]:
+            assert lookup(part.lower() if part[0] < 97 else part.upper()) == 2
+            assert lookup(part) == 0
+            vp = word(out)
+        if not nodes:
+            for bad in (b".00", b".27", b".41", b".28", b".42", b".43", b".1", b".01a",
+                        b".01.dylddata", b".27.dyldlinkedit", b".symbols", b".42.dyldlinkeditX"):
+                assert lookup(parts[-1] + bad) == 2
+        assert lookup(parts[-1]) == 0
+        vp = word(out)
+        entry = live[vp]
+        assert integer(entry) and integer(entry) not in nodes
+        nodes.add(integer(entry))
+        assert op("open", vp, 1, other_ctx) == 13
+        assert op("open", vp, 2, user_ctx) == 30
+        assert op("open", vp, 1, user_ctx) == 0
+        assert op("mmap_check", vp, 1, other_ctx) == 13
+        for prot in (0, 2, 4, 5):
+            assert op("mmap_check", vp, prot, user_ctx) == 13
+        assert op("mmap_check", vp, 1, user_ctx) == 0
+        for pos, block in pages.items():
+            io.update(buf=page, count=len(block), offset=pos, resid=stat + 3000)
+            assert op("read", vp, uio, 0, user_ctx) == 0 and io["count"] == 0
+            assert cpu.mem_read(page, len(block)) == block, (path, pos)
+            if len(block) == 2352:
+                assert pos == 0x2a7f0 and zlib.crc32(block) == 0xf588d14b
+                continue
+            assert len(block) == 4096
+            upl.update(state="new", size=4096, start=0)
+            assert op("pagein", vp, pl, 0, pos, 4096, 0, ctx) == 0
+            assert upl["state"] == "committed" and cpu.mem_read(page, 4096) == block
+            upl.clear()
+            crc = zlib.crc32(block, crc)
+            checks += 1
+        io.update(buf=page, count=1, offset=cache_size)
+        assert op("read", vp, uio, 0, user_ctx) == 0 and io["count"] == 1
+        assert op("pagein", vp, pl, 0, cache_size, 4096, 2, ctx) == 5 and not upl
+        assert op("close", vp, 1, user_ctx) == 0
+        live.clear()
+    assert len(nodes) == 43 and checks == 102 and crc == 0x0551508c
+    print("v52 linked cache VFS passed 43 inodes, 102 reads and page-ins, EOF and access controls")

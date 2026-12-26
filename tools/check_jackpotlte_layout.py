@@ -90,9 +90,9 @@ def inspect(read, kernel, boot, reg, reference, *, unmounted=False):
         version = mount_version(kernel)
         if version:
             for case in MOUNT_CASES:
-                if case in DIRECTORY_CASES and version not in (b"v49", b"v50", b"v51"):
+                if case in DIRECTORY_CASES and version not in (b"v49", b"v50", b"v51", b"v52"):
                     continue
-                if case in PAGING_CASES and version not in (b"v50", b"v51"):
+                if case in PAGING_CASES and version not in (b"v50", b"v51", b"v52"):
                     continue
                 check(kernel, symbols, segments, boot, reg, case, outer, gpt=gpt, probe=True)
     if unmounted:

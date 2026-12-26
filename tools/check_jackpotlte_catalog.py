@@ -10,6 +10,45 @@ from check_jackpotlte_emmc import driver_source
 
 
 TEST = r"""
+static void cache_links(void) {
+    const char *dirs[] = {"System", "Library", "Caches", "com.apple.dyld"};
+    uint32_t parent = 2, ids[43];
+    const uint8_t *rec;
+    for (size_t i=0; i<4; i++) {
+        assert(!a8_hx_lookup(a8_hx.root, parent, dirs[i], strlen(dirs[i]), 1, &rec));
+        parent = a8_be32(rec + 8);
+    }
+    const char *stem = "dyld_shared_cache_arm64";
+    for (unsigned i=0; i<43; i++) {
+        char name[64];
+        const char *tail = i==27 || i==41 ? ".dylddata" :
+                           i==28 || i==42 ? ".dyldlinkedit" : "";
+        int n = i ? snprintf(name, sizeof(name), "%s.%02u%s", stem, i, tail)
+                  : snprintf(name, sizeof(name), "%s", stem);
+        assert(n > 0 && (size_t)n < sizeof(name));
+        assert(a8_hx_cache_index(name, n) == 10+i);
+        assert(!a8_hx_cache_index(name, n-1) && !a8_hx_cache_index(name, n+1));
+        assert(!a8_hx_lookup(a8_hx.root, parent, name, n, 2, &rec));
+        uint8_t alias[248];
+        memcpy(alias, rec, sizeof(alias));
+        const uint8_t *bad = alias;
+        unsigned before = reads;
+        alias[48] ^= 1;
+        assert(a8_hx_resolve_link(a8_hx.root, &bad) == EINVAL && bad == alias);
+        alias[48] ^= 1;
+        memset(alias + 44, 0, 4);
+        assert(a8_hx_resolve_link(a8_hx.root, &bad) == EINVAL && reads == before);
+        /* Resolve directly from the reusable catalog node, like the vnode. */
+        assert(!a8_hx_resolve_link(a8_hx.root, &rec));
+        ids[i] = a8_be32(rec + 8);
+        assert(ids[i] && a8_be32(rec + 44)==2 && a8_be32(rec + 92)>=4096);
+        for (unsigned j=0; j<i; j++) assert(ids[j] != ids[i]);
+        memset(alias + 44, 255, 4);
+        assert(a8_hx_resolve_link(a8_hx.root, &bad) == ENOENT && bad == alias);
+    }
+    puts("43 distinct cache inodes, exact names and malformed aliases OK");
+}
+
 static void ranges(void) {
     const uint8_t *dir, *file;
     assert(!a8_hx_lookup(a8_hx.root, 2, "sbin", 4, 1, &dir));
@@ -71,6 +110,7 @@ static int trial(const char *path) {
     if (!result && !flip && !fail) {
         printf("four files OK, %u sector reads\n", reads);
         ranges();
+        cache_links();
     }
     fclose(image);
     return result;
@@ -114,6 +154,8 @@ def main():
     if not args.image.is_file() or args.image.stat().st_size != 16 << 30:
         parser.error("expected a regular 16 GiB 20H392 HFSX file")
     source = driver_source().replace("static int corrupt;", "static int corrupt; static unsigned flip, pos=8;")
+    vnode = Path(__file__).with_name("jackpotlte_vnode.h").read_text(encoding="utf-8")
+    source += vnode[vnode.index("static unsigned\na8_hx_cache_index"):vnode.index("/* All callers pass")]
     source = source.replace("if (file_test && !emmc_ready)", "if (lba == flip) out[pos] ^= 255;\n"
                             "        if (file_test && !emmc_ready)")
     with tempfile.TemporaryDirectory() as tmp:

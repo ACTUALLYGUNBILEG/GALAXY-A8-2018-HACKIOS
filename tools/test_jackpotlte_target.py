@@ -42,6 +42,21 @@ class Target(unittest.TestCase):
                 check_secondary(kernel_data, diag)
 
 
+    def test_cache_pair(self):
+        k = (b"v52 a8hx ready for PID 1\0v52 dyld read and mmap PASS\0"
+             b"v52 43 files 51 ranges PASS\0v46 checking 20H392 via ext4\0")
+        d = (b"/dev/a8hx/sbin/launchd\0/dev/a8hx/usr/lib/dyld\0" +
+             b"".join(b"A8HX %02d\n" % i for i in range(1, 5)) +
+             b"".join(b"A8HX E%d\n" % i for i in range(1, 9)))
+        extra = (b"/dev/a8hx/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64\0" +
+                 b"".join(b"A8HX %02d\n" % i for i in range(5, 9)) + b"A8C 000\n")
+        self.assertTrue(check_secondary(k, d + extra))
+        old = k.replace(b"v52", b"v51")
+        for kernel_data, diag in ((k, d), (k, d + extra[:-1]), (k, d + extra * 2), (old, d + extra),
+                                  (k.replace(b"43 files", b"42 files"), d + extra)):
+            with self.assertRaises(ValueError):
+                check_secondary(kernel_data, diag)
+
     def test_devfs_order(self):
         valid = GUARD + PROBE + "\n}"
         check_devfs_order(valid, "devfs_make_node(...)")
@@ -107,7 +122,8 @@ class Target(unittest.TestCase):
                 check_control(bad)
 
     def test_source_guards(self):
-        paths = ("bsd/kern/ubc_subr.c", "osfmk/vm/vm_shared_region.c", "bsd/kern/bsd_init.c")
+        paths = ("bsd/kern/ubc_subr.c", "bsd/vm/vm_unix.c", "osfmk/vm/vm_shared_region.c",
+                 "bsd/kern/bsd_init.c")
         with tempfile.TemporaryDirectory() as tmp:
             original, prepared = (Path(tmp) / name for name in ("clean", "prepared"))
             for tree in (original, prepared):

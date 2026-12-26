@@ -26,7 +26,17 @@ def check_lookup(data):
 
 def check_secondary(kernel, diag):
     """Reject mixtures of the userspace a8hx test and the kernel-only probe."""
-    markers = (b"v51 a8hx ready for PID 1\0", b"v51 dyld read and mmap PASS\0")
+    cache_path = b"/dev/a8hx/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64\0"
+    cache = b"v52 a8hx ready for PID 1\0" in kernel
+    version = b"v52" if cache else b"v51"
+    markers = (version + b" a8hx ready for PID 1\0", version + b" dyld read and mmap PASS\0")
+    extras = (cache_path, b"A8C 000\n") + tuple(b"A8HX %02d\n" % i for i in range(5, 9))
+    if cache:
+        if (not all(diag.count(s) == 1 for s in extras) or
+                b"v52 43 files 51 ranges PASS\0" not in kernel or b"v51 a8hx ready" in kernel):
+            raise ValueError("incomplete v52 cache test")
+    elif any(s in diag for s in extras) or b"v52 43 files" in kernel:
+        raise ValueError("cache test needs the matching kernel and diagnostic")
     paths = (b"/dev/a8hx/sbin/launchd\0", b"/dev/a8hx/usr/lib/dyld\0")
     reports = tuple(f"A8HX {prefix}{i}\n".encode()
                     for prefix, count in (("0", 4), ("E", 8)) for i in range(1, count + 1))
@@ -82,7 +92,8 @@ def check_devfs_order(startup, driver):
 
 def check_source(original, prepared):
     """Compare with the pinned clean tree, including after DXB's patch pass."""
-    for name in ("bsd/kern/ubc_subr.c", "osfmk/vm/vm_shared_region.c"):
+    # The BSD entry point checks the cache volume before the VM mapping.
+    for name in ("bsd/kern/ubc_subr.c", "bsd/vm/vm_unix.c", "osfmk/vm/vm_shared_region.c"):
         if (original / name).read_bytes() != (prepared / name).read_bytes():
             raise ValueError(f"expected unmodified {name}")
     name = "bsd/kern/bsd_init.c"

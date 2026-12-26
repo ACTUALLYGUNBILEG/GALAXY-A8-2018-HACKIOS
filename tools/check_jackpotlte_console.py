@@ -66,7 +66,7 @@ def check_renderer(data, symbols, segments):
     output = symbols["_sweet_early_putc"]
     cpu.hook_add(UC_HOOK_CODE, putc, begin=output, end=output)
     limit = 999 if fixture_version(data) == b"v41" else 271
-    for stage in (*range(270, 348), 999, 1000):
+    for stage in (*range(270, 444), 999, 1000):
         line.clear()
         cpu.reg_write(UC_ARM64_REG_SP, TOP)
         cpu.reg_write(UC_ARM64_REG_LR, stop)
@@ -78,7 +78,7 @@ def check_renderer(data, symbols, segments):
         assert line.rstrip(b"\n") == expected, (stage, line, expected)
         assert cpu.reg_read(UC_ARM64_REG_PC) == stop
         assert cpu.mem_read(symbols["_a5_row"], 4) == struct.pack("<I", int(bool(expected)))
-    print(f"Linked renderer OK at 270-347, 999 and 1000, limit {limit}")
+    print(f"Linked renderer OK at 270-443, 999 and 1000, limit {limit}")
 
 
 def check_exec(data, symbols, segments):
@@ -233,6 +233,10 @@ def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,
 
 
 def mount_version(data):
+    if b"v52 a8hx ready for PID 1\0" in data:
+        assert b"v52 dyld read and mmap PASS\0" in data and b"v52 43 files 51 ranges PASS\0" in data
+        return b"v52"
+    assert b"v52 creating devfs mountpoint\0" not in data, "incomplete v52 probe"
     if b"v51 a8hx ready for PID 1\0" in data:
         assert b"v51 dyld read and mmap PASS\0" in data
         return b"v51"
@@ -267,21 +271,32 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
         version = mount_version(data)
         passed = b" mounted read and UBC PASS" if version == b"v50" else b" mounted file read PASS"
         label = version + (passed if mount == 338 else b" unmount failed")
-        if version == b"v51":
+        if version in (b"v51", b"v52"):
             if mount == 348:
-                label = b"v51 a8hx ready for PID 1"
-                hx = {b"A8HX 01\n": (349, b"v51 PID 1 launchd read PASS"),
-                      b"A8HX 02\n": (350, b"v51 PID 1 dyld open OK"),
-                      b"A8HX 03\n": (351, b"v51 PID 1 dyld mapped read-only"),
-                      b"A8HX 04\n": (352, b"v51 dyld read and mmap PASS")}
+                label = version + b" a8hx ready for PID 1"
+                hx = {b"A8HX 01\n": (349, version + b" PID 1 launchd read PASS"),
+                      b"A8HX 02\n": (350, version + b" PID 1 dyld open OK"),
+                      b"A8HX 03\n": (351, version + b" PID 1 dyld mapped read-only"),
+                      b"A8HX 04\n": (352, version + b" dyld read and mmap PASS")}
             else:
                 reasons = ("launchd open failed", "launchd read or EOF failed", "dyld open failed",
                            "dyld mmap failed", "dyld read or EOF failed", "CRC, mapping or tail mismatch",
                            "dyld munmap failed", "file close failed")
-                hx = {f"A8HX E{i}\n".encode(): (353, b"v51 " + reason.encode())
+                hx = {f"A8HX E{i}\n".encode(): (353, version + b" " + reason.encode())
                       for i, reason in enumerate(reasons, 1)}
+        if version == b"v52":
+            if mount == 348:
+                hx.update({b"A8HX 05\n": (354, b"v52 cache survey started"),
+                           b"A8HX 06\n": (355, b"v52 cache table 42 entries OK"),
+                           b"A8HX 07\n": (356, b"v52 cache through 28 OK"),
+                           b"A8HX 08\n": (357, b"v52 43 files 51 ranges PASS")})
+            else:
+                for i, (index, reason) in enumerate(zip((0, 1, 2, 27, 28, 41, 42, 43), (
+                        "open failed", "header or table failed", "pread failed", "mmap failed",
+                        "page mismatch", "munmap failed", "close failed", "count or CRC failed")), 1):
+                    hx[b"A8C %02d%d\n" % (index, i)] = (400 + index, b"v52 cache " + reason.encode())
         assert label + b"\0" in data
-        if version in (b"v50", b"v51") and mount == 339:
+        if version in (b"v50", b"v51", b"v52") and mount == 339:
             label += b" (16)"
         cpu.mem_write(symbols["_emmc_mount_stage"], struct.pack("<I", mount))
         cpu.mem_write(symbols["_emmc_mount_detail"], struct.pack("<Q", ARGS + 384))
@@ -441,7 +456,7 @@ def main():
                         check_writes(*inputs, "BOOT 4K PASS", lookup=b"MD0 CASE PASS",
                                      catalog=320, vnode=vnode)
                     if mount_version(data):
-                        for mount in (348 if mount_version(data) == b"v51" else 338, 339):
+                        for mount in (348 if mount_version(data) in (b"v51", b"v52") else 338, 339):
                             check_writes(*inputs, "BOOT 4K PASS", lookup=b"MD0 CASE PASS",
                                          catalog=320, vnode=328, mount=mount)
             for lookup in (b"MD0 CASE PASS", b"MD0 CASE FAIL"):
