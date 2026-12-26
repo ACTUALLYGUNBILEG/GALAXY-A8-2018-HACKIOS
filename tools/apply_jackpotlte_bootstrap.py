@@ -110,7 +110,7 @@ a5_clear_row"""),
 	a5_string(label);
 	sweet_early_putc('\\n');
 	a5_decon_flush();"""),
-        ("if (!a5_active || stage > 220) {", "if (!a5_active || stage > 260) {"),
+        ("if (!a5_active || stage > 220) {", "if (!a5_active || stage > 999) {"),
         ("""sweet_early_putc('\\n');
 	__asm__ volatile("dsb sy" ::: "memory");
 }
@@ -392,6 +392,11 @@ sweet_early_map_final(void)
         ("\tinittodr(0);\n", "\tsweet_early_mark(184, \"inittodr entered\");\n\tinittodr(0);\n\tsweet_early_mark(185, \"inittodr returned\");\n"),
         ("\t\tsetconf();\n", "\t\tsweet_early_mark(186, \"setconf entered\");\n\t\tsetconf();\n\t\tsweet_early_mark(187, \"setconf returned\");\n"),
         ("\t\tif (0 == (err = vfs_mountroot())) {\n", "\t\tsweet_early_mark(188, \"vfs_mountroot entered\");\n\t\tif (0 == (err = vfs_mountroot())) {\n\t\t\tsweet_early_mark(189, \"vfs_mountroot returned\");\n"),
+        ("\t\tprintf(\"cannot mount root, errno = %d\\n\", err);\n",
+         "\t\tsweet_early_mark(276, err == EINVAL ? \"mountroot failed EINVAL\" :\n"
+         "\t\t    err == EIO ? \"mountroot failed EIO\" : err == EROFS ? \"mountroot failed EROFS\" :\n"
+         "\t\t    err == ENXIO ? \"mountroot failed ENXIO\" : \"mountroot failed other\");\n"
+         "\t\tprintf(\"cannot mount root, errno = %d\\n\", err);\n"),
         ("\tIOSecureBSDRoot(rootdevice);\n", "\tsweet_early_mark(190, \"IOSecureBSDRoot entered\");\n\tIOSecureBSDRoot(rootdevice);\n\tsweet_early_mark(191, \"IOSecureBSDRoot returned\");\n"),
         ("\tif (VFS_ROOT(mountlist.tqh_first, &init_rootvnode, vfs_context_kernel())) {\n", "\tsweet_early_mark(192, \"VFS_ROOT entered\");\n\tif (VFS_ROOT(mountlist.tqh_first, &init_rootvnode, vfs_context_kernel())) {\n"),
         ("\tinit_rootvnode = NULLVP;  /* use rootvnode after this point */\n", "\tinit_rootvnode = NULLVP;  /* use rootvnode after this point */\n\tsweet_early_mark(193, \"root vnode setup returned\");\n"),
@@ -400,6 +405,8 @@ sweet_early_map_final(void)
          "\t\tdevfs_error = devfs_kernel_mount(mounthere);\n"
          "\t\tif (devfs_error == 0) {\n"
          "\t\t\tsweet_early_mark(254, \"devfs mount succeeded\");\n"
+         "\t\t\textern void jackpotlte_vnode_probe(vnode_t);\n"
+         "\t\t\tjackpotlte_vnode_probe(rootvnode);\n"
          "\t\t} else if (devfs_error == ENOENT) {\n"
          "\t\t\tsweet_early_mark(255, \"devfs mount failed ENOENT\");\n"
          "\t\t} else if (devfs_error == ENOTDIR) {\n"
@@ -442,9 +449,173 @@ sweet_early_map_final(void)
          "\tload_init_program(p);\n")
     ])
 
+    # v41 uses a single child on the small eMMC test root. Observe
+    # exec, the kernel dyld load and a later syscall from the new image
+    # separately. An exec return alone cannot prove user code ran.
+    patch(tree, "bsd/kern/mach_loader.c", [
+        ("#include <sys/param.h>\n",
+         "#include <sys/param.h>\n#include <arm64/sweet_early.h>\n#include <pexpert/pexpert.h>\n"),
+        ("\t\t\tret = load_dylinker(dlp, header->cputype, map, thread, depth,\n"
+         "\t\t\t    dyld_aslr_offset, result, imgp);\n",
+         r"""			char a8_rd[16] = { 0 };
+			int a8_child = p && proc_pid(p) > 1 && proc_ppid(p) == 1 &&
+			    PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) && !strcmp(a8_rd, "a8hfsx");
+			int a8_init = p && proc_pid(p) == 1 &&
+			    PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) && !strcmp(a8_rd, "a8file");
+			if (a8_init) sweet_early_mark(297, "iOS PID 1 load_dylinker entered");
+			if (a8_child) sweet_early_mark(283, "child load_dylinker entered");
+			ret = load_dylinker(dlp, header->cputype, map, thread, depth,
+			    dyld_aslr_offset, result, imgp);
+			if (a8_init) sweet_early_mark(298, ret == LOAD_SUCCESS ?
+			    "iOS PID 1 dyld mapped" : "iOS PID 1 dyld failed");
+			if (a8_child) sweet_early_mark(284, ret == LOAD_SUCCESS ? "child dyld mapped" :
+			    ret == LOAD_BADMACHO ? "child dyld bad Mach-O" :
+			    ret == LOAD_BADARCH ? "child dyld bad architecture" :
+			    ret == LOAD_IOERROR ? "child dyld I/O error" : "child dyld load failed");
+""")
+    ])
+
+    # Preserve the native HFS mount policy. Observe root upgrades separately
+    # from writes accepted by the in-memory block layer.
+    patch(tree, "bsd/vfs/vfs_syscalls.c", [
+        ("#include <sys/mount_internal.h>\n",
+         "#include <sys/mount_internal.h>\n#include <arm64/sweet_early.h>\n"),
+        ("\t\terror = VFS_MOUNT(mp, device_vnode, fsmountargs, ctx);\n", r"""		int a8_update = (flags & MNT_UPDATE) && (mp->mnt_flag & MNT_ROOTFS) &&
+		    (mp->mnt_kern_flag & MNTK_WANTRDWR);
+		if (a8_update) {
+			char rd[16] = { 0 };
+			a8_update = PE_parse_boot_argn("rd", rd, sizeof(rd)) && !strcmp(rd, "a8file");
+		}
+		if (a8_update) sweet_early_mark(308, "root read-write remount entered");
+		error = VFS_MOUNT(mp, device_vnode, fsmountargs, ctx);
+		if (a8_update) sweet_early_mark(309, error == 0 ? "root remount returned OK" :
+		    error == EROFS ? "root remount EROFS" : error == ENOSPC ? "root remount ENOSPC" :
+		    error == EBUSY ? "root remount EBUSY" : error == EINVAL ? "root remount EINVAL" :
+		    "root remount other error");
+"""),
+    ])
+
+    patch(tree, "bsd/dev/arm/systemcalls.c", [
+        ("#include <sys/syscall.h>\n",
+         "#include <sys/syscall.h>\n#include <arm64/sweet_early.h>\n#include <libkern/libkern.h>\n"),
+        ("\tpid = proc_pid(proc);\n\n#ifdef CONFIG_IOCOUNT_TRACE\n", r"""	pid = proc_pid(proc);
+	if (pid == 1 && !strcmp(proc->p_comm, "launchd")) {
+		static int root_mode, first, checked, mapped, aborted;
+		if (!root_mode) {
+			char rd[16] = { 0 };
+			root_mode = PE_parse_boot_argn("rd", rd, sizeof(rd)) && !strcmp(rd, "a8file") ? 1 : -1;
+		}
+		if (root_mode == 1) {
+			if (!first) {
+				first = 1;
+				sweet_early_mark(300, code == SYS_mprotect ?
+				    "iOS PID 1 first syscall mprotect" : "iOS PID 1 first BSD syscall");
+			}
+			if (!checked && code == SYS_shared_region_check_np) {
+				checked = 1;
+				sweet_early_mark(301, "iOS PID 1 shared region check");
+			}
+			if (!mapped && code == SYS_shared_region_map_and_slide_2_np) {
+				mapped = 1;
+				sweet_early_mark(302, "iOS PID 1 cache map requested");
+			}
+			if (!aborted && code == SYS_abort_with_payload) {
+				aborted = 1;
+				sweet_early_mark(304, "iOS PID 1 abort_with_payload");
+			}
+		}
+	}
+	if (pid > 1 && !strcmp(proc->p_comm, "a8launchd")) {
+		static int first, cache, mapped, aborted;
+		char a8_rd[16] = { 0 };
+		if (PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) && !strcmp(a8_rd, "a8hfsx")) {
+			if (!first) {
+				first = 1;
+				sweet_early_mark(286, "a8launchd first BSD syscall");
+			}
+			if (!cache && code == SYS_shared_region_check_np) {
+				cache = 1;
+				sweet_early_mark(287, "child shared region check entered");
+			}
+			if (!mapped && code == SYS_shared_region_map_and_slide_2_np) {
+				mapped = 1;
+				sweet_early_mark(288, "child shared cache map requested");
+			}
+			if (!aborted && code == SYS_abort_with_payload) {
+				aborted = 1;
+				sweet_early_mark(289, "child abort_with_payload entered");
+			}
+		}
+	}
+
+#ifdef CONFIG_IOCOUNT_TRACE
+"""),
+        ("\terror = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));\n"
+         "\tAUDIT_SYSCALL_EXIT(code, proc, uthread, error);\n",
+         r"""	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+	if (pid == 1 && code == SYS_shared_region_map_and_slide_2_np) {
+		char rd[16] = { 0 };
+		if (PE_parse_boot_argn("rd", rd, sizeof(rd)) && !strcmp(rd, "a8file")) {
+			sweet_early_mark(303, !error ? "iOS PID 1 cache map returned OK" :
+			    error == EINVAL ? "cache map EINVAL" : error == ENOMEM ?
+			    "cache map ENOMEM" : "cache map other error");
+		}
+	}
+	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
+""")
+    ])
+
     patch(tree, "bsd/kern/kern_exec.c", [
-        ("#include <sys/reboot.h>\n",
-         "#include <arm64/sweet_early.h>\n#include <sys/reboot.h>\n"),
+        ("#include <pexpert/pexpert.h>\n",
+         "#include <pexpert/pexpert.h>\n#include <arm64/sweet_early.h>\n"),
+        ("\terr = __mac_execve(p, &muap, retval);\n", r"""	char a8_rd[16] = { 0 };
+	int a8_child = proc_pid(p) > 1 && proc_ppid(p) == 1 &&
+	    PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) && !strcmp(a8_rd, "a8hfsx");
+	int a8_init = proc_pid(p) == 1 && PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) &&
+	    !strcmp(a8_rd, "a8file");
+	if (a8_child) sweet_early_mark(282, "v41 child execve entered");
+	err = __mac_execve(p, &muap, retval);
+	if (a8_init) sweet_early_mark(299, err == 0 ? "iOS PID 1 exec returned success" :
+	    err == ENOENT ? "iOS PID 1 exec ENOENT" : err == ENOEXEC ? "iOS PID 1 exec ENOEXEC" :
+	    err == EACCES ? "iOS PID 1 exec EACCES" : err == EPERM ? "iOS PID 1 exec EPERM" :
+	    err == EBADEXEC ? "iOS PID 1 exec EBADEXEC" : err == EBADARCH ? "iOS PID 1 exec EBADARCH" :
+	    err == ENOMEM ? "iOS PID 1 exec ENOMEM" : "iOS PID 1 exec other error");
+	if (a8_child) sweet_early_mark(285, err == 0 ? "child execve returned success" :
+	    err == ENOENT ? "child execve ENOENT" : err == ENOEXEC ? "child execve ENOEXEC" :
+	    err == EACCES ? "child execve EACCES" : err == EPERM ? "child execve EPERM" :
+	    err == ENOMEM ? "child execve ENOMEM" : err == EBADEXEC ? "child execve EBADEXEC" :
+	    err == EBADARCH ? "child execve EBADARCH" : "child execve other error");
+"""),
+        # v41 mapped dyld but returned EACCES. Observe the three distinct
+        # return sites before the final errno without changing any decisions.
+        ("\terror = exec_activate_image(imgp);\n\t/* thread and task ref returned for vfexec case */",
+         r"""	char a8_root[16] = { 0 };
+	int a8_trace = PE_parse_boot_argn("rd", a8_root, sizeof(a8_root)) &&
+	    ((proc_pid(p) == 1 && (!strcmp(a8_root, "a8file") || !strcmp(a8_root, "md0"))) ||
+	    (proc_pid(p) > 1 && proc_ppid(p) == 1 && !strcmp(a8_root, "a8hfsx")));
+#if XNU_TARGET_OS_IOS && XNU_PLATFORM_iPhoneOS
+	if (a8_trace) sweet_early_mark(313, !strcmp(a8_root, "md0") ?
+	    "v45 iPhoneOS md0 control" : "v45 iPhoneOS exec target");
+#endif
+	error = exec_activate_image(imgp);
+	if (a8_trace) sweet_early_mark(310, error == 0 ? "v44 activation returned zero" :
+	    error == EACCES ? "v44 activation EACCES" : error == ENOENT ?
+	    "v44 activation ENOENT" : "v44 activation other error");
+	/* thread and task ref returned for vfexec case */"""),
+        ("\t\texec_resettextvp(p, imgp);\n\t\terror = process_signature(p, imgp);\n",
+         r"""		exec_resettextvp(p, imgp);
+		error = process_signature(p, imgp);
+		if (a8_trace) sweet_early_mark(311, error == 0 ? "process_signature returned zero" :
+		    error == EACCES ? "process_signature EACCES" : "process_signature other error");
+"""),
+        ("\t\terror = proc_transstart(p, 0, 0);\n\t}\n\n\tif (!error) {\n\t\ttask_bank_init(new_task);",
+         r"""		error = proc_transstart(p, 0, 0);
+		if (a8_trace) sweet_early_mark(312, error == 0 ? "proc_transstart returned zero" :
+		    error == EACCES ? "proc_transstart EACCES" : "proc_transstart other error");
+	}
+
+	if (!error) {
+		task_bank_init(new_task);"""),
         ("\treturn execve(p, &init_exec_args, retval);\n",
          "\tsweet_early_mark(239, \"calling init execve\");\n"
          "\terror = execve(p, &init_exec_args, retval);\n"
@@ -480,9 +651,8 @@ sweet_early_map_final(void)
          "\t}\n")
     ])
 
-    # Stage 243 is visible on the phone, but the diagnostic PID 1 heartbeat
-    # is not. Trace its first console open/write, first timed sleep, and first
-    # heartbeat write. These markers are one-shot and do not spam the screen.
+    # ARM64 copyinstr writes *lencopied even on failure. A NULL fourth
+    # argument panicked v37 before the first console open reached VFS.
     patch(tree, "bsd/vfs/vfs_syscalls.c", [
         ("#include <sys/stdio.h>\n",
          "#include <arm64/sweet_early.h>\n#include <sys/stdio.h>\n"),
@@ -492,9 +662,18 @@ sweet_early_map_final(void)
          "\t           uap->mode, AT_FDCWD, UIO_USERSPACE, retval);\n}\n",
          "open_nocancel(proc_t p, struct open_nocancel_args *uap,\n"
          "    int32_t *retval)\n{\n"
-         "\tint trace_pid1 = p != NULL && proc_pid(p) == 1;\n"
+         "\tstatic int console_seen;\n"
+         "\tchar path[sizeof(\"/dev/console\")], rd[16] = { 0 };\n"
+         "\tsize_t copied = 0;\n"
+         "\tint trace_pid1 = !console_seen && p != NULL && proc_pid(p) == 1 &&\n"
+         "\t    PE_parse_boot_argn(\"rd\", rd, sizeof(rd)) &&\n"
+         "\t    (!strcmp(rd, \"md0\") || !strcmp(rd, \"a8hfsx\")) &&\n"
+         "\t    copyinstr(uap->path, path, sizeof(path), &copied) == 0 &&\n"
+         "\t    copied == sizeof(path) && memcmp(path, \"/dev/console\", sizeof(path)) == 0;\n"
          "\tint error;\n\n"
-         "\tif (trace_pid1) sweet_early_mark(244, \"PID 1 console open entered\");\n"
+         "\tif (trace_pid1) console_seen = 1;\n"
+         "\tif (trace_pid1) sweet_early_mark(244, !strcmp(rd, \"a8hfsx\") ?\n"
+         "\t    \"v41 eMMC PID 1 console open entered\" : \"v39 PID 1 console open entered\");\n"
          "\terror = openat_internal(vfs_context_current(), uap->path, uap->flags,\n"
          "\t           uap->mode, AT_FDCWD, UIO_USERSPACE, retval);\n"
          "\tif (trace_pid1) sweet_early_mark(245, error == 0 ?\n"
@@ -502,31 +681,140 @@ sweet_early_map_final(void)
          "\treturn error;\n}\n")
     ])
 
+    # Match the heartbeat and storage result by exact messages, never order.
     patch(tree, "bsd/kern/sys_generic.c", [
         ("#include <sys/systm.h>\n",
-         "#include <sys/systm.h>\n#include <arm64/sweet_early.h>\n"),
+         "#include <sys/systm.h>\n#include <arm64/sweet_early.h>\n#include <pexpert/pexpert.h>\n"),
         ("write_nocancel(struct proc *p, struct write_nocancel_args *uap, user_ssize_t *retval)\n{\n"
          "\treturn write_internal(p, uap->fd, uap->cbuf, uap->nbyte, (off_t)-1, 0,\n"
          "\t           NULL, retval);\n}\n",
          "write_nocancel(struct proc *p, struct write_nocancel_args *uap, user_ssize_t *retval)\n{\n"
-         "\tstatic int pid1_write_count;\n"
-         "\tint trace_first_write = 0;\n"
-         "\tint trace_heartbeat_write = 0;\n"
-         "\tint error;\n\n"
-         "\tif (p != NULL && proc_pid(p) == 1) {\n"
-         "\t\tpid1_write_count++;\n"
-         "\t\ttrace_first_write = pid1_write_count == 1;\n"
-         "\t\ttrace_heartbeat_write = pid1_write_count == 4;\n"
-         "\t}\n"
-         "\tif (trace_first_write) sweet_early_mark(246, \"PID 1 first console write entered\");\n"
-         "\tif (trace_heartbeat_write) sweet_early_mark(250, \"PID 1 heartbeat write entered\");\n"
-         "\terror = write_internal(p, uap->fd, uap->cbuf, uap->nbyte, (off_t)-1, 0,\n"
-         "\t           NULL, retval);\n"
-         "\tif (trace_first_write) sweet_early_mark(247, error == 0 ?\n"
-         "\t    \"PID 1 first console write succeeded\" : \"PID 1 first console write failed\");\n"
-         "\tif (trace_heartbeat_write) sweet_early_mark(251, error == 0 ?\n"
-         "\t    \"PID 1 heartbeat write succeeded\" : \"PID 1 heartbeat write failed\");\n"
-         "\treturn error;\n}\n"),
+         r"""	static unsigned int seen;
+	static int heartbeat, result, resumed, finished, waiting;
+	char message[32], rd[16] = { 0 };
+	int first = 0, tick = 0, child_fork = 0;
+	const char *status = NULL;
+	const char *lookup = NULL, *child = NULL, *hx = NULL;
+	unsigned int hx_stage = 0;
+	if (!finished && seen < 64 && p && proc_pid(p) == 1 &&
+	    PE_parse_boot_argn("rd", rd, sizeof(rd)) &&
+	    (!strcmp(rd, "md0") || !strcmp(rd, "a8hfsx"))) {
+		first = ++seen == 1;
+		if (uap->nbyte <= sizeof(message) &&
+		    copyin(uap->cbuf, message, uap->nbyte) == 0) {
+#define A8_MATCH(s) (uap->nbyte == sizeof(s) - 1 && memcmp(message, s, sizeof(s) - 1) == 0)
+			tick = A8_MATCH("A530N PID 1: heartbeat\n");
+			int fixture = !strcmp(rd, "a8hfsx");
+			if (A8_MATCH("A8 HFSX CASE PASS\n")) lookup = fixture ? "v41 HFSX CASE PASS" : "v39 HFSX CASE PASS";
+			if (!fixture && A8_MATCH("A8 MD0 CASE PASS\n")) lookup = "v45 MockFS lookup PASS";
+			if (!fixture && A8_MATCH("A8 MD0 CASE FAIL\n")) lookup = "v45 MockFS lookup failed";
+			if (A8_MATCH("A8 HFSX CASE FOLDED\n")) lookup = fixture ? "v41 HFSX CASE FOLDED" : "v39 HFSX CASE FOLDED";
+			if (A8_MATCH("A8 HFSX EXACT FAIL\n")) lookup = fixture ? "v41 HFSX EXACT FAIL" : "v39 HFSX EXACT FAIL";
+			if (A8_MATCH("A8 HFSX LOOKUP ERROR\n")) lookup = fixture ? "v41 HFSX LOOKUP ERROR" : "v39 HFSX LOOKUP ERROR";
+			if (fixture) {
+				if (A8_MATCH("A8 CHILD FORK OK\n")) {
+					child = "PID 1 fork succeeded";
+					child_fork = 1;
+				}
+				if (A8_MATCH("A8 CHILD FORK FAIL\n")) child = "PID 1 fork failed";
+				if (A8_MATCH("A8 CHILD EXITED\n")) child = "child exited and reaped";
+				if (A8_MATCH("A8 CHILD SIGNAL\n")) child = "child signaled and reaped";
+				if (A8_MATCH("A8 CHILD WAIT FAIL\n")) child = "PID 1 wait4 failed";
+				if (A8_MATCH("A8 VFS TEXT 4K PASS\n")) status = "PID 1 root file 4K PASS";
+				if (A8_MATCH("A8 VFS OPEN FAIL\n")) status = "PID 1 root file open failed";
+				if (A8_MATCH("A8 VFS READ FAIL\n")) status = "PID 1 root file read failed";
+				if (A8_MATCH("A8 VFS DATA MISMATCH\n")) status = "PID 1 root file mismatch";
+			} else {
+				if (A8_MATCH("A8HX 01\n")) { hx_stage = 349; hx = "v53 PID 1 launchd read PASS"; }
+				if (A8_MATCH("A8HX 02\n")) { hx_stage = 350; hx = "v53 PID 1 dyld open OK"; }
+				if (A8_MATCH("A8HX 03\n")) { hx_stage = 351; hx = "v53 PID 1 dyld mapped read-only"; }
+				if (A8_MATCH("A8HX 04\n")) { hx_stage = 352; hx = "v53 dyld read and mmap PASS"; }
+				if (A8_MATCH("A8HX 05\n")) { hx_stage = 354; hx = "v53 cache survey started"; }
+				if (A8_MATCH("A8HX 06\n")) { hx_stage = 355; hx = "v53 cache table 42 entries OK"; }
+				if (A8_MATCH("A8HX 07\n")) { hx_stage = 356; hx = "v53 cache through 28 OK"; }
+				if (A8_MATCH("A8HX 08\n")) { hx_stage = 357; hx = "v53 43 files 51 ranges PASS"; }
+				if (A8_MATCH("A8HX 09\n")) { hx_stage = 358; hx = "v53 main cache unmapped and closed"; }
+				if (A8_MATCH("A8HX 10\n")) { hx_stage = 359; hx = "v53 36 library headers 38 pages PASS"; }
+				if (A8_MATCH("A8HX 11\n")) { hx_stage = 360; hx = "v53 cache munmap EINVAL"; }
+				/* A8C nnr: 400 + member, 443/444 for sample aggregates. */
+				if (uap->nbyte == 8 && !memcmp(message, "A8C ", 4) &&
+				    message[4] >= '0' && message[4] <= '4' &&
+				    message[5] >= '0' && message[5] <= '9' && message[7] == '\n') {
+					unsigned int member = (unsigned int)(message[4] - '0') * 10u +
+					    (unsigned int)(message[5] - '0');
+					if (member <= 42) {
+						hx_stage = 400 + member;
+						switch (message[6]) {
+						case '1': hx = "v53 cache open failed"; break;
+						case '2': hx = "v53 cache header or table failed"; break;
+						case '3': hx = "v53 cache pread failed"; break;
+						case '4': hx = "v53 cache mmap failed"; break;
+						case '5': hx = "v53 cache page mismatch"; break;
+						case '6': hx = "v53 cache munmap failed"; break;
+						case '7': hx = "v53 cache close failed"; break;
+						}
+					} else if (member == 43 && message[6] == '8') {
+						hx_stage = 443;
+						hx = "v53 cache count or CRC failed";
+					} else if (member == 44 && message[6] == '8') {
+						hx_stage = 444;
+						hx = "v53 library count or CRC failed";
+					}
+				}
+				if (A8_MATCH("A8HX E1\n")) { hx_stage = 353; hx = "v53 launchd open failed"; }
+				if (A8_MATCH("A8HX E2\n")) { hx_stage = 353; hx = "v53 launchd read or EOF failed"; }
+				if (A8_MATCH("A8HX E3\n")) { hx_stage = 353; hx = "v53 dyld open failed"; }
+				if (A8_MATCH("A8HX E4\n")) { hx_stage = 353; hx = "v53 dyld mmap failed"; }
+				if (A8_MATCH("A8HX E5\n")) { hx_stage = 353; hx = "v53 dyld read or EOF failed"; }
+				if (A8_MATCH("A8HX E6\n")) { hx_stage = 353; hx = "v53 CRC, mapping or tail mismatch"; }
+				if (A8_MATCH("A8HX E7\n")) { hx_stage = 353; hx = "v53 dyld munmap failed"; }
+				if (A8_MATCH("A8HX E8\n")) { hx_stage = 353; hx = "v53 file close failed"; }
+
+				if (A8_MATCH("A8 eMMC BOOT 4K PASS\n")) status = "PID 1 BOOT 4K PASS";
+				if (A8_MATCH("A8 eMMC OPEN FAIL\n")) status = "PID 1 eMMC OPEN FAIL";
+				if (A8_MATCH("A8 eMMC READ FAIL\n")) status = "PID 1 eMMC READ FAIL";
+				if (A8_MATCH("A8 eMMC DATA MISMATCH\n")) status = "PID 1 BOOT DATA MISMATCH";
+			}
+#undef A8_MATCH
+		}
+	}
+	if (first) {
+#if defined(ARM64_BOARD_CONFIG_A5XELTE)
+		extern void jackpotlte_emmc_report_probe(void);
+		jackpotlte_emmc_report_probe();
+#endif
+		sweet_early_mark(246, "PID 1 first console write entered");
+	}
+	if (tick && !heartbeat) sweet_early_mark(250, "PID 1 heartbeat write entered");
+	int error = write_internal(p, uap->fd, uap->cbuf, uap->nbyte, (off_t)-1, 0,
+	    NULL, retval);
+	int ok = error == 0 && (user_size_t)*retval == uap->nbyte;
+	if (first) sweet_early_mark(247, ok ?
+	    "PID 1 first console write succeeded" : "PID 1 first console write failed");
+	if (tick && !heartbeat) {
+		sweet_early_mark(251, ok ? "PID 1 heartbeat write succeeded" : "PID 1 heartbeat write failed");
+		heartbeat = 1;
+	}
+	if (lookup) sweet_early_mark(271, ok ? lookup :
+	    !strcmp(rd, "a8hfsx") ? "v41 lookup report write failed" : "v39 lookup report write failed");
+	if (hx) sweet_early_mark(ok ? hx_stage : 353, ok ? hx : "v53 PID 1 report write failed");
+
+	if (status && !result) {
+		sweet_early_mark(!strcmp(rd, "a8hfsx") ? 280 : 269, ok ? status : "PID 1 result write failed");
+		result = 1;
+	} else if (child) {
+		int fork_report = !resumed && !waiting;
+		sweet_early_mark(fork_report ? 281 : 290, ok ? child : "PID 1 child report write failed");
+		waiting = fork_report && child_fork;
+		if (!fork_report) finished = 1;
+	} else if (tick && result && !resumed) {
+		sweet_early_mark(270, ok ? "PID 1 heartbeat resumed" : "PID 1 next heartbeat failed");
+		resumed = 1;
+		if (!waiting) finished = 1;
+	}
+	return error;
+}
+"""),
         ("select_nocancel(struct proc *p, struct select_nocancel_args *uap, int32_t *retval)\n{\n"
          "\tuint64_t timeout = 0;\n",
          "select_nocancel(struct proc *p, struct select_nocancel_args *uap, int32_t *retval)\n{\n"
@@ -593,8 +881,9 @@ sweet_early_map_final(void)
         ("\t\tOSSafeReleaseNULL(regEntry);\n\t}\n\n//\n//\tSee if we have a RAMDisk property in /chosen/memory-map.",
          "\t\tOSSafeReleaseNULL(regEntry);\n\t}\n"
          "\tsweet_early_mark(210, \"chosen root properties checked\");\n\n//\n//\tSee if we have a RAMDisk property in /chosen/memory-map."),
-        ("\t}\n\n#if defined(ARM64_BOARD_CONFIG_SWEET)\n//\n//\tSWEET: root on a GPT partition of the internal UFS",
-         "\t}\n\tsweet_early_mark(211, \"RAMDisk device check complete\");\n\n#if defined(ARM64_BOARD_CONFIG_SWEET)\n//\n//\tSWEET: root on a GPT partition of the internal UFS"),
+        ("\n//\n//\tNow check if we are trying to root on a memory device\n//\n",
+         "\nsweet_early_mark(211, \"RAMDisk device check complete\");\n"
+         "//\n//\tNow check if we are trying to root on a memory device\n//\n"),
         ("\t}\n\n\tif (gIOKitDebug & kIOWaitQuietBeforeRoot) {\n",
          "\t}\n\tsweet_early_mark(212, \"root matching prepared\");\n\n\tif (gIOKitDebug & kIOWaitQuietBeforeRoot) {\n"),
         ("\t\tservice = IOService::waitForService( matching, &t );\n",

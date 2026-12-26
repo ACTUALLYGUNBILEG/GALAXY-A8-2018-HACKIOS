@@ -6,11 +6,11 @@ import shutil
 from pathlib import Path
 
 
-PATCH_RANGES = ((1, 30), (65, 65), (82, 87), (89, 97), (99, 99))
+# Keep XNU's upstream root authentication for non-RAM volumes.
+PATCH_RANGES = ((1, 28), (30, 30), (65, 65), (82, 87), (89, 97), (99, 99))
 STAGE_SCRIPTS = (
     "0019-stage-libpthread.sh",
     "0020-stage-bearssl.sh",
-    "0026-stage-hfs.sh",
 )
 
 
@@ -63,7 +63,14 @@ def main() -> None:
 
     for path in chosen:
         output = destination / path.name
-        if path.name == "0086-a5xelte-gicv2-platform.patch":
+        if path.name == "0026-sweet-builtin-hfs.patch":
+            # Keep MockFS's Mach-O probe. Do not stage the optional kext
+            # sources, registration or build rules for this RAM disk.
+            name = "bsd/miscfs/mockfs/mockfs_vfsops.c"
+            sections = re.split(r"(?=^diff --git )", path.read_text(), flags=re.MULTILINE)
+            probe, = (s for s in sections if s.startswith(f"diff --git a/{name} b/{name}\n"))
+            output.write_text(probe, encoding="utf-8", newline="\n")
+        elif path.name == "0086-a5xelte-gicv2-platform.patch":
             output.write_text(trim_0086(path), encoding="utf-8", newline="\n")
         else:
             shutil.copy2(path, output)
@@ -73,22 +80,16 @@ def main() -> None:
         if not path.is_file():
             raise SystemExit(f"required source-staging script is missing: {name}")
         output = destination / name
-        if name == "0026-stage-hfs.sh":
-            # 0026-sweet-builtin-hfs.patch creates this directory for its
-            # integration shims before the script stages Apple's HFS sources.
-            text = path.read_text(encoding="utf-8")
-            old = """if target.exists():
-    raise SystemExit(f'refusing to overwrite existing HFS sources: {target}')
-"""
-            new = """if any((target / name).exists() for name in ("core", "hfs_encodings")):
-    raise SystemExit(f'refusing to overwrite existing HFS sources: {target}')
-target.mkdir(parents=True, exist_ok=True)
-"""
-            if text.count(old) != 1:
-                raise SystemExit(f"unexpected HFS staging guard in {path}")
-            output.write_text(text.replace(old, new), encoding="utf-8")
-        else:
+        if name == "0020-stage-bearssl.sh":
             shutil.copy2(path, output)
+            continue
+        text = path.read_text(encoding="utf-8")
+        # pthread carries a private TargetConditionals.h.
+        query = "xcrun --sdk macosx --show-sdk-path"
+        if text.count(query) != 1:
+            raise SystemExit(f"unexpected target header lookup in {path}")
+        output.write_text(text.replace(query, "xcrun --sdk iphoneos --show-sdk-path"),
+                          encoding="utf-8", newline="\n")
 
     print(f"prepared {len(chosen)} donor patches and {len(STAGE_SCRIPTS)} staging scripts")
 

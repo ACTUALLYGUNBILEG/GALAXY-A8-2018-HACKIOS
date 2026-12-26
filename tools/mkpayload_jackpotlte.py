@@ -14,6 +14,7 @@ import struct
 import sys
 from pathlib import Path
 
+from check_jackpotlte_target import CONTROL, control_args, check_control
 from mkadt_jackpotlte import reference_tools_path
 
 
@@ -31,6 +32,8 @@ LC_DYLD_CHAINED_FIXUPS = 0x80000034
 MH_MAGIC_64 = 0xFEEDFACF
 CPU_TYPE_ARM64 = 0x0100000C
 VM_PROT_EXECUTE = 4
+FIXTURE_OFFSET = 16 << 20  # Relative to the Android BOOT header, not the initrd.
+FIXTURE_COMMAND = "debug=0x14 cpus=1 keepsyms=1 rd=a8hfsx"
 
 
 def align(value: int, boundary: int) -> int:
@@ -138,6 +141,9 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
           cmdline: str, ramdisk_path: Path | None = None
           ) -> tuple[bytes, dict[str, object]]:
     data = bytearray(kernel_path.read_bytes())
+    control = CONTROL in data
+    if control and (cmdline != control_args(data) or ramdisk_path is None):
+        raise SystemExit("expected the matching md0 MockFS diagnostic command and RAM disk")
     macho = parse_macho(data)
     segments = [segment for segment in macho["segments"] if segment["vmsize"]]
     text = macho["text"]
@@ -184,6 +190,8 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
         ramdisk = ramdisk_path.read_bytes()
         if not ramdisk:
             raise SystemExit("root RAM disk image is empty")
+        if control:
+            check_control(ramdisk)
         ramdisk_va = kernel_end
         ramdisk_size = align(len(ramdisk), PAGE_SIZE)
         ramdisk_pa = phys_base + (ramdisk_va - virt_base)
@@ -238,6 +246,43 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
     return bytes(output), info
 
 
+def build_fixture_payload(kernel: Path, adt: Path, reference_tools: Path, base_path: Path,
+                          fixture_path: Path, diagnostic: Path) -> tuple[bytes, dict[str, object]]:
+    """Append an HFSX disk outside the loader's segment table and ADT."""
+    from a530n_boot import TARGET_BOARD, TARGET_PAGE_SIZE, parse_boot
+    from inspect_jackpotlte_hfsx import inspect
+
+    base = parse_boot(base_path.read_bytes())
+    page = base["page_size"]
+    if base["name"] != TARGET_BOARD or page != TARGET_PAGE_SIZE:
+        raise SystemExit("expected SM-A530N base BOOT")
+    child = b"/sbin/a8launchd\0" in diagnostic.read_bytes()
+    version = b"v41" if child else b"v40"
+    layout = (3, 5, 4096, 2048) if child else (1, 3, 4096, 2048)
+    if (b"RAMDisk" in adt.read_bytes() or
+            version + b" eMMC HFSX 8 MiB root selected\0" not in kernel.read_bytes()):
+        raise SystemExit("need a matching eMMC kernel and an ADT without a RAMDisk")
+    if fixture_path.stat().st_size != 8 << 20:
+        raise SystemExit("expected an 8 MiB test volume")
+    root = fixture_path.read_bytes()
+    if (root[1024:1032] != bytes.fromhex("4858 0005 80000100") or
+            struct.unpack_from(">4I", root, 1056) != layout or
+            b"A8 VFS TEXT 4K PASS\n" not in diagnostic.read_bytes()):
+        raise SystemExit("unexpected eMMC fixture header or PID 1")
+    try:
+        inspect(fixture_path, diagnostic)
+    except ValueError as exc:
+        raise SystemExit(f"invalid HFSX fixture: {exc}") from exc
+    payload, info = build(kernel, adt, reference_tools, FIXTURE_COMMAND)
+    start = page + align(len(base["kernel"]), page)
+    gap = FIXTURE_OFFSET - start - len(payload)
+    if gap < 0:
+        raise SystemExit("SWEETXNU payload would overlap the HFSX root")
+    payload += bytes(gap) + root
+    info.update(payload_size=len(payload), boot_slice_offset=FIXTURE_OFFSET, boot_slice_gap=gap)
+    return payload, info
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kernel", type=Path)
@@ -245,17 +290,27 @@ def main() -> int:
     parser.add_argument("output", type=Path)
     parser.add_argument("--reference-tools", type=Path,
                         help="directory containing the donor adt.py helper")
-    parser.add_argument("--cmdline", default="debug=0x14 cpus=1 keepsyms=1")
+    parser.add_argument("--cmdline")
+    parser.add_argument("--emmc-fixture", type=Path, help="8 MiB HFSX disk at BOOT + 16 MiB")
+    parser.add_argument("--base-boot", type=Path, help="BOOT with the exact loader to package")
+    parser.add_argument("--emmc-init", type=Path, help="CI jackpotlte-emmc-init.mach")
     parser.add_argument("--ramdisk", type=Path,
-                        help="raw HFS+ root image; adds RAMDisk to the ADT and selects rd=md0")
+                        help="raw root image (v45 uses jackpotlte-diag.mach), selects rd=md0")
     args = parser.parse_args()
     if args.output.exists():
         raise SystemExit("output already exists; choose a new payload path")
     reference_tools = reference_tools_path(args.reference_tools)
-    cmdline = args.cmdline
-    if args.ramdisk and not any(part.startswith("rd=") for part in cmdline.split()):
-        cmdline = f"{cmdline} rd=md0".strip()
-    payload, info = build(args.kernel, args.adt, reference_tools, cmdline, args.ramdisk)
+    if args.emmc_fixture or args.base_boot or args.emmc_init:
+        if (not all((args.emmc_fixture, args.base_boot, args.emmc_init)) or
+                args.ramdisk or args.cmdline is not None):
+            parser.error("use --emmc-fixture, --base-boot and --emmc-init together without --ramdisk or --cmdline")
+        payload, info = build_fixture_payload(args.kernel, args.adt, reference_tools, args.base_boot,
+                                              args.emmc_fixture, args.emmc_init)
+    else:
+        cmdline = "debug=0x14 cpus=1 keepsyms=1" if args.cmdline is None else args.cmdline
+        if args.ramdisk and not any(part.startswith("rd=") for part in cmdline.split()):
+            cmdline = f"{cmdline} rd=md0".strip()
+        payload, info = build(args.kernel, args.adt, reference_tools, cmdline, args.ramdisk)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("xb") as stream:
         stream.write(payload)

@@ -3,6 +3,9 @@ name: jackpotlte first XNU build
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
   workflow_dispatch:
 
 permissions:
@@ -51,6 +54,7 @@ jobs:
             "$PWD/work/jackpotlte-patches" "$PWD/work/xnu-prep"
           python3 tools/apply_jackpotlte_xnu.py work/xnu-prep/xnu
           python3 tools/apply_jackpotlte_bootstrap.py work/xnu-prep/xnu
+          python3 tools/check_jackpotlte_target.py --source work/xnu-prep/xnu-orig work/xnu-prep/xnu
           cp -a work/xnu-prep/xnu dxb/xnu
 
       - name: Select Xcode 16.4
@@ -62,28 +66,106 @@ jobs:
           xcodebuild -version
           xcrun --find iig
 
-      - name: Build diagnostic PID 1 and HFS+ root disk
+      - name: Build MockFS PID 1 and HFS+ comparison disk
         run: |
           bash tools/build_jackpotlte_rootdisk_macos.sh \
             "$GITHUB_WORKSPACE/out" \
-            reference/tools/sweet-init.S \
+            shim/jackpotlte/diag-init.S \
             reference/tools/mkinit.py
 
-      - name: Install build dependencies
-        run: brew install jq gum bash cmake ninja
-
-      - name: Configure A53-safe code generation
+      - name: Install missing build dependencies
         run: |
+          missing=()
+          for tool in jq cmake ninja; do
+            command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+          done
+          if ((${#missing[@]})); then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install "${missing[@]}"
+          else
+            echo "All pinned build dependencies are already available."
+          fi
+
+      - name: Configure pinned build helper for A53 CI
+        run: |
+          # -nostdinc excludes the SDK. Supply just the platform header
+          # alongside XNU's Availability.h, never the userspace include tree.
+          ios_sdk=$(xcrun --sdk iphoneos --show-sdk-path)
+          cp "$ios_sdk/usr/include/TargetConditionals.h" dxb/xnu/EXTERNAL_HEADERS/
           python3 - <<'PY'
           from pathlib import Path
 
+          helper = Path('dxb/build.sh')
+          helper_text = helper.read_text()
+          dependency_guard = 'if [ ! -x "$(command -v jq)" ] || [ ! -x "$(command -v gum)" ] || [ ! -x "$(command -v xcodes)" ] || [ ! -x "$(command -v cmake)" ] || [ ! -x "$(command -v ninja)" ]; then'
+          ci_dependency_guard = 'if [ ! -x "$(command -v jq)" ] || [ ! -x "$(command -v cmake)" ] || [ ! -x "$(command -v ninja)" ]; then'
+          if helper_text.count(dependency_guard) != 1:
+              raise SystemExit('expected one pinned helper dependency guard')
+          helper_text = helper_text.replace(dependency_guard, ci_dependency_guard)
+          dependency_install = 'brew install jq gum xcodes bash cmake ninja'
+          ci_dependency_install = 'HOMEBREW_NO_AUTO_UPDATE=1 brew install jq cmake ninja'
+          if helper_text.count(dependency_install) != 1:
+              raise SystemExit('expected one pinned helper dependency install command')
+          helper_text = helper_text.replace(dependency_install, ci_dependency_install)
+
+          # Installer.app fails extracting this older KDK package on the macOS 15 runner.
+          # The XNU build only needs the KDK bundle, so expand the package payload
+          # and stage that bundle at the helper's expected KDKROOT.
+          kdk_installer = """        sudo installer -pkg '/Volumes/Kernel Debug Kit/KernelDebugKit.pkg' -target /
+                  hdiutil detach '/Volumes/Kernel Debug Kit'
+                  ls -lah /Library/Developer/KDKs"""
+          kdk_extraction = """        KDK_WORK="$(mktemp -d /tmp/jackpotlte-kdk.XXXXXX)"
+                  KDK_EXPANDED="$KDK_WORK/expanded"
+                  pkgutil --expand-full '/Volumes/Kernel Debug Kit/KernelDebugKit.pkg' "$KDK_EXPANDED"
+                  KDK_SYSTEM_KEXT="$(find "$KDK_EXPANDED" -path '*/System/Library/Extensions/System.kext' -print -quit)"
+                  if [ -z "$KDK_SYSTEM_KEXT" ]; then
+                      echo "System.kext not found in expanded KDK package" >&2
+                      find "$KDK_EXPANDED" -maxdepth 3 -print | head -n 100
+                      hdiutil detach '/Volumes/Kernel Debug Kit'
+                      rm -rf "$KDK_WORK"
+                      exit 1
+                  fi
+                  KDK_BUNDLE="${KDK_SYSTEM_KEXT%/System/Library/Extensions/System.kext}"
+                  sudo mkdir -p "$(dirname "$KDKROOT")"
+                  sudo ditto "$KDK_BUNDLE" "$KDKROOT"
+                  if [ ! -d "$KDKROOT/System/Library/Extensions/System.kext" ]; then
+                      echo "Expanded KDK is missing System.kext: $KDKROOT" >&2
+                      exit 1
+                  fi
+                  hdiutil detach '/Volumes/Kernel Debug Kit'
+                  rm -rf "$KDK_WORK"
+                  ls -lah "$(dirname "$KDKROOT")"
+          """
+          if helper_text.count(kdk_installer) != 1:
+              raise SystemExit('expected one pinned helper KDK installer block')
+          helper_text = helper_text.replace(kdk_installer, kdk_extraction)
+          helper.write_text(helper_text)
+
           path = Path('dxb/build.sh')
-          text = path.read_text()
+          text = helper.read_text()
           old = 'ARCHS="x86_64 arm64e" VALID_ARCHS="x86_64 arm64e"'
-          new = "ARCHS=arm64 VALID_ARCHS=arm64 OTHER_CFLAGS='-mkernel -nostdinc -Wno-packed -mcpu=cortex-a53 -march=armv8-a+crypto'"
+          # The public iPhoneOS SDK has no Kernel.framework. Use the
+          # same Availability.h and low-level headers as the kernel.
+          new = ("ARCHS=arm64 VALID_ARCHS=arm64 OTHER_CFLAGS='-mkernel -nostdinc -Wno-packed "
+                 "-mcpu=cortex-a53 -march=armv8-a+crypto -I$(PROJECT_DIR)/../xnu/EXTERNAL_HEADERS'")
           if text.count(old) != 1:
               raise SystemExit(f'expected one A53 compiler flag insertion point in {path}')
           text = text.replace(old, new)
+
+          # The release manifest and host tools use macOS. Cross-compile
+          # the kernel, exported ARM64 headers and firehose for iOS 16.
+          target = 'SDKROOT=iphoneos SDKVERSION=16.0 HOST_SDKROOT=macosx'
+          for before, after, count in (
+              ('make installhdrs SDKROOT=macosx ARCH_CONFIGS="X86_64 ARM64"',
+               f'make installhdrs {target} ARCH_CONFIGS=ARM64', 1),
+              ('SDKROOT=macosx TARGET_CONFIGS=', f'{target} TARGET_CONFIGS=', 3),
+              ('-target libfirehose_kernel -sdk macosx',
+               '-target libfirehose_kernel -sdk iphoneos IPHONEOS_DEPLOYMENT_TARGET=16.0', 1),
+              ('$(SDKROOT)/System/Library/Frameworks/Kernel.framework/PrivateHeaders|$(FAKEROOT_DIR)/System/Library/Frameworks/Kernel.framework/PrivateHeaders',
+               '$(SDKROOT)/System/Library/Frameworks/Kernel.framework/|$(FAKEROOT_DIR)/System/Library/Frameworks/Kernel.framework/', 1),
+          ):
+              if text.count(before) != count:
+                  raise SystemExit(f'unexpected pinned DXB target setup for {before}')
+              text = text.replace(before, after)
 
           # Replace the donor's sed expression with literal string edits;
           # preserve all trailing include flags and handle both Apple forms.
@@ -116,8 +198,14 @@ jobs:
         if: always()
         run: |
           mkdir -p out
-          cp -R dxb/fakeroot/System/Library/Kernels/. out/ 2>/dev/null || true
-          (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
+          # The embedded target installs mach.* at DSTROOT. Keep the
+          # existing artifact filename expected by the A8 packager.
+          kernel=out/kernel.development.a5xelte
+          find dxb/fakeroot -type f \( -name 'mach.*' -o -name 'kernel.*' \) -print
+          cp dxb/fakeroot/mach.development.a5xelte "$kernel"
+          python3 tools/check_jackpotlte_target.py --source work/xnu-prep/xnu-orig dxb/xnu
+          python3 tools/check_jackpotlte_target.py "$kernel" out/build.log
+          (cd out && shasum -a 256 kernel.* jackpotlte-*.mach > SHA256SUMS)
 
       - name: Summarize XNU build diagnostics
         if: always()
