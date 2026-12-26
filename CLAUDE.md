@@ -1,6 +1,6 @@
 # Galaxy A8 iOS 16 handoff
 
-## December 26, 2026
+## December 27, 2026
 
 The SM-A530N (`jackpotlte`, Exynos 7885) mounted the full iPhone X
 20H392 HFSX copy from eMMC. **v44 panicked while executing launchd.**
@@ -11,6 +11,22 @@ December 31 is a target.
 There is no device evidence of Apple services or SpringBoard running.
 
 ### Current test
+
+**v52 failed on the main cache.** [IMG_1636](docs/bringup-plan.md#v52-device-result) shows 355, 400 (munmap) and 270. The earlier read and dyld checks passed. The original PC emulator missed the file offset inside a 16 KiB user map. With that behavior it reproduced the device sequence on the second sample.
+
+[v52 installation](docs/bringup-plan.md#v52-installation) used
+[build #87](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51971246257).
+The BOOT image SHA-256 starts `45502d9eca500df5` and the full
+partition SHA-256 starts `c0f42468133ec8d5`. The local ZIP is
+`outputs/jackpotlte-xnu-v52-iphoneos-cache-twrp.zip`.
+Its [PC tests](docs/bringup-plan.md#v52-build-and-verification)
+covered 43 files and 102 sample pages. The [screen guide](docs/bringup-plan.md#v52-screen-guide)
+explains 354–357 and errors 400–443. Stage 270 is independent.
+Keep the project’s static PID 1 on md0 and the iOS files read-only.
+Shared-region startup requires separate root and platform work.
+See [what remains](docs/bringup-plan.md#what-remains-for-system-startup).
+
+### Confirmed v51 baseline
 
 [v51 installation](docs/bringup-plan.md#v51-installation) used
 [build #86](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51935195472).
@@ -33,7 +49,7 @@ The iPhoneOS kernel mounted a8hx, rejected the wrong case, read all
 541,600 launchd bytes, checked three UBC pages and EOF, closed the file
 and unmounted. The photos show both 338 and 270. This was a kernel
 read before the diagnostic started. v51 adds userspace access.
-Use the verified v50 BOOT backup for rollback.
+Keep v50 as a second fallback after v51.
 
 The owner reported **320 HFSX four files PASS and 270 heartbeat** on
 [v46](docs/bringup-plan.md#v46-device-result-and-restore) before the wipe.
@@ -139,7 +155,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
 - **The existing 16 GiB test copy has a modified launch cache.** The
   [read-only comparison](docs/bringup-plan.md#launch-configuration-comparison)
   found two omitted jobs and seven changed entries relative to OS.dmg.
-  v46 through v51 inspect its catalog during the md0 test. These
+  v46 through v52 inspect its catalog during the md0 test. These
   diagnostics do not use the launch configuration.
 - **PC only.** `ios16-root-original-launch.img` (SHA-256
   `49ec179382565256769f6d07d017dab006fbb64eaf2309f6eeb195684effbb0b`)
@@ -168,7 +184,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
   `--verify` checks the complete file. [Layout verification](tools/check_jackpotlte_layout.py)
   samples the map with the linked kernel on the PC. Its default mode
   models unmount in memory. `--unmounted` requires real clean metadata.
-  The file-root and v46 through v51 installers verify the file.
+  The file-root and v46 through v52 installers verify the file.
   The v45 control does not use it.
 - Keep firmware, images, Apple binaries, backups, photos and device
   identifiers outside Git. Do not reinstall v44. Confirm owner

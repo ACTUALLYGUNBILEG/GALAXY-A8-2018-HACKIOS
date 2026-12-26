@@ -4,6 +4,8 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
+**[v52 reached the cache table on the SM-A530N](docs/bringup-plan.md#v52-device-result).** The 42 descriptors passed at 355. The main file reported a munmap failure at 400 and PID 1 resumed at 270. The PC reproduced this sequence with a 16 KiB user map.
+
 **[v51 passed on the SM-A530N](docs/bringup-plan.md#v51-device-result).** The diagnostic PID 1 read all 541,600 bytes of launchd and matched 922,912 bytes of dyld against a read-only mapping. The heartbeat resumed. Apple launchd, shared-region startup and SpringBoard remain unverified.
 
 **[v50 passed on the SM-A530N](docs/bringup-plan.md#v50-device-result).** XNU mounted the secondary volume, verified 541,600 bytes of launchd and three cached pages, then unmounted it. The diagnostic PID 1 on md0 resumed its heartbeat. Apple launchd has yet to run.

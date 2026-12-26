@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -2286,7 +2286,7 @@ The load commands of those two and the 34 indirect required libraries
 are in subcaches 01, 03, 05, 09, 11, 13, 19, 21, 25, 33 and 37.
 This locates headers only. Binding, slide information, data and linkedit
 can require other members. The A8 has yet to map the shared cache.
-A follow-up can exercise read-only on-device cache lookups and bounded
+[v52](#v52-runtime-cache-survey) exercises read-only cache lookups and bounded
 page reads using these results. Full root authentication and platform
 protection services remain separate requirements.
 
@@ -2369,6 +2369,161 @@ dyld open, private read-only mapping and comparison with all 922,912
 bytes, including the separate EOF and zero-padding checks. The full
 BOOT digest matched again in TWRP. Apple launchd and dyld were read
 as data. The system has yet to start Apple services.
+
+### v52 runtime cache survey
+
+The [v51 result](#v51-device-result) establishes that the A8 diagnostic can
+read launchd and privately map dyld. v52 asks whether the same process can
+also page in data from every runtime cache member. The system still starts
+the project's static PID 1 from MockFS on md0. The secondary mount stays
+read-only with noexec, nodev and nosuid. No Apple binary runs in this test.
+
+[The filesystem](../tools/jackpotlte_vnode.h) exposes only the exact new
+components under `/dev/a8hx/System/Library/Caches/com.apple.dyld/`.
+The main file is `dyld_shared_cache_arm64`. The suffixes run from .01 to
+.42, with .27 and .41 ending in `.dylddata` and .28 and .42 ending in
+`.dyldlinkedit`. The [catalog reader](../tools/jackpotlte_hfsx.h)
+resolves each HFSX hard link internally. It saves the inode number
+before another lookup can overwrite the catalog buffer. The private
+directory and separate symbols file stay outside the exposed tree.
+The driver checks the file owner, mode, link count and exact length
+before publishing the file's catalog ID and fork.
+
+[PID 1](../shim/jackpotlte/diag-init.S) opens one file at a time.
+It checks the 42-entry descriptor table at file offset `0x2a7f0`
+(2,352 bytes, CRC32 `f588d14b`) and compares the corresponding UUID
+in each subcache header. For each mapping range it compares the first
+and last 4 KiB from pread with a private read-only mmap at the same
+file offset. The complete run makes 146 pread calls for the headers,
+table and 102 samples. It unmaps each page and closes each file.
+The rolling CRC32 over the sampled pages in order must be `0551508c`.
+This covers the edges of each range. The interior pages remain untested.
+
+#### v52 screen guide
+
+Read the version and label beside each stage. The console wraps and
+older lines can remain below the most recent line.
+
+| Stage | Interpretation |
+| --- | --- |
+| 348, 349–352 | Mount retained, launchd read and full dyld comparison as in v51. |
+| 354 | Started the cache survey after the dyld check. |
+| 355 | The main file's descriptor table passed. Subcache checks follow. |
+| 356 | Closed the main file and members 01–28, including the first data and linkedit pair. |
+| **357** | All 43 files and 51 ranges passed, including cleanup and the aggregate CRC. |
+| **270** | Diagnostic heartbeat resumed. This can also follow a failed survey. |
+| 339 or 353 | Record the full mount or diagnostic failure and the previous line. |
+| 400–442 | Subtract 400 for the member number. Zero means the main file. Keep the reason, such as pread, mmap or page mismatch. |
+| 443 | Aggregate range count or CRC failed. |
+
+Require **357 and 270** on the device. If the screen stops between
+markers, capture both ends and any panic. A missing 357 alone cannot
+identify the operation that stopped.
+
+#### What remains for system startup
+
+The cache survey never calls the shared-region mapping syscall.
+In [XNU 8796's BSD setup](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/vm/vm_unix.c#L2541-L2576),
+the non-CSR path checks the cache volume against the process root
+and the preboot cryptex volume. A separate a8hx mount under devfs
+satisfies neither role. The [source check](../tools/check_jackpotlte_target.py)
+now also compares `bsd/vm/vm_unix.c` with the clean tree. Keep the
+upstream checks in place. The next system integration work needs a
+compatible authenticated root and platform services. Verify those
+requirements before attempting Apple PID 1, then distinguish cache
+mapping return status from service startup using the
+[v44 trace guide](#v44-full-root-exec-trace).
+
+#### v52 build and verification
+
+[Build #87](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51971246257) used
+[source 25ced4f](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/25ced4f51eb081c7965e74d4f7c815a6064902d0).
+The [host checks](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/44541859211638b3e19b3f53993c9bcc6c083df6) are separate from that
+kernel build. The downloaded artifact matched GitHub's SHA-256.
+PID 1 matched a separate ARM64 build byte for byte.
+
+Use the [v46 packaging sequence](#build-and-verification) with the v34
+loader and v28 eMMC ADT. Set the source commit to
+`25ced4f51eb081c7965e74d4f7c815a6064902d0`, run ID to `51971246257`
+and boot arguments to `debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT a8catalog=1`.
+
+```sh
+ci=outputs/jackpotlte-ci87
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+out=outputs/jackpotlte-xnu-v52-iphoneos-cache
+name='v52 A530N iPhoneOS 16 cache probe'
+```
+
+After packaging, use the existing local 16 GiB 20H392 reference as
+`image` for the additional checks. The catalog test uses a POSIX host.
+
+```sh
+python3 tools/check_jackpotlte_diag.py "$init" "$out.img" --root "$image" --kernel "$kernel"
+python3 tools/check_jackpotlte_cache_reads.py "$kernel" "$image"
+CC="clang -fsanitize=address,undefined -O1 -g" python3 tools/check_jackpotlte_catalog.py "$image"
+```
+
+| Component | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI artifact 17922435721 | 14,667,295 | `75e2f3ed2a81db6d8405ef5188e61f4de8eefa2c84efada683ff9856baaa7e28` |
+| iPhoneOS kernel | 16,369,600 | `c50380b952bd79231eab66acb3cb9d403bddc708ad705743feb22da4e5a86281` |
+| Static PID 1 | 16,635 | `a064fefc25772e293a987765f3af0e8dca86043e6e7e2243e9d231986d8cb8fc` |
+| Payload | 15,768,912 | `d60d6ecc4e91e7a944cf0c9a244c07b2899c16acaf99f23128e1f6dd6bab89ed` |
+| BOOT image | 16,693,264 | `45502d9eca500df5b22a2280e7b39f5e6f8195eaeee62f8ff519eab40305e6d1` |
+| TWRP ZIP | 6,209,274 | `242f264b52a814c45329608ddaada38d40399d803bfbe5246e4168ded3d4727c` |
+
+Local ZIP `outputs/jackpotlte-xnu-v52-iphoneos-cache-twrp.zip`. A rebuild may
+differ in ZIP timestamps. The package verifier, installer simulation,
+36 unit tests and catalog sanitizer checks passed. The local ARM64
+emulator exercised PID 1 against the image with 11 launchd and dyld
+failure cases and 10 cache failure cases. The linked vnode test
+resolved 43 distinct files and compared 102 read and page-in results
+with the PC reference. It checked access restrictions, EOF and invalid
+names. The first [layout test](../tools/check_jackpotlte_layout.py)
+sampled 637 p25 blocks from TWRP, modeling a clean unmount in memory.
+The PC also injected a changed launchd sector, an invalid vnode range
+and 14 mount and paging failures. These checks simulate XNU services
+and disk I/O on the PC. They cannot confirm the on-device result.
+
+#### v52 installation
+
+On December 27, 2026, the SM-A530N BOOT partition matched the [v51
+backup](#v51-installation) before the test. The existing root-owned,
+mode 0400 `/data/a8ios16.img` matched the PC's 17,179,869,184-byte
+20H392 file, SHA-256
+`8d6c7cc54a795e6b730bd58a1b056948a0edd6869cf73522332ba29153deec32`.
+The PC verified the ZIP in TWRP temporary storage. The installer
+verified the staged image again, wrote only BOOT and returned RC=0.
+The readback of the first 16,693,264 bytes matched the BOOT image
+above. The full 32 MiB partition matched that image followed by
+the unchanged v51 tail. After a clean unmount of /data the PC saved
+`outputs/jackpotlte-v52-boot-32MiB-readback.img`, SHA-256
+`c0f42468133ec8d52bd110e958233bd167261f3631105e44dcbe5820f33618e3`.
+The second layout check sampled 637 blocks with p25 unmounted and
+unchanged on-disk metadata. A final comparison matched all 32 MiB
+before reboot. Preserve the [v51 backup](#v51-installation) for rollback.
+
+#### v52 device result
+
+IMG_1636 shows **355 v52 cache table 42 entries OK**, then **400 v52
+cache munmap failed** and **270 PID 1 heartbeat resumed**. The display
+wrapped after 354. Stages 348, 349–352, 271 and 269 passed. File 00
+is the main cache. The survey stopped before 356 or 357. The photo
+does not show an errno or offset. The full BOOT readback still
+matched v52 after the phone returned to TWRP.
+
+The original PC model returned an aligned address for every mmap.
+[XNU's ARM64 loader](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/kern/mach_loader.c#L509-L524)
+sets a 16 KiB map granule for a 64-bit process. This is distinct from
+the kernel's 4 KiB pages. [mmap](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/kern/kern_mman.c#L319-L329)
+rounds down the file offset and [returns the base plus the in-page offset](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/kern/kern_mman.c#L900-L907).
+[munmap](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/kern/kern_mman.c#L1024-L1056)
+rejects an unaligned address. With that behavior the unmodified #87
+diagnostic passed offset zero, then passed base + `0x3000` to munmap
+for the sample at `0x5b000`. The emulator returned EINVAL and captured
+`A8C 006` followed by a heartbeat, matching the screen. This explains
+the symptom without assuming the phone supplied the unprinted errno.
 
 ### iOS 20H392 root-image preparation
 
