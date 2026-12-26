@@ -4,6 +4,8 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
+**[v50 passed on the SM-A530N](docs/bringup-plan.md#v50-device-result).** XNU mounted the secondary volume, verified 541,600 bytes of launchd and three cached pages, then unmounted it. The diagnostic PID 1 on md0 resumed its heartbeat. Apple launchd has yet to run.
+
 **[v49 passed the panic site](docs/bringup-plan.md#v49-device-result) on the SM-A530N.** The file tests passed at 320 and 328 and the diagnostic heartbeat resumed at 270. Stage 339 reported a devfs lookup failure before the secondary mount. Apple launchd has yet to run.
 
 **[v48 panicked after stage 264](docs/bringup-plan.md#v48-device-result).** The four file checks passed, then early devfs link creation overflowed its event log. The PC simulation missed this failure. Use v47 for rollback.

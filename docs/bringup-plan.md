@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v49 mountpoint fix](#v49-devfs-mountpoint), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -2120,6 +2120,117 @@ In [mockfs_lookup](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.
 the root only resolves components for LOOKUP. CREATE on an absolute
 path can therefore fail on the initial dev component before reaching
 devfs. The old namei stub returned a devfs parent unconditionally.
+
+### v50 devfs and unified buffer cache
+
+The v49 phone result stopped at 339. The regression test in
+[check_jackpotlte_mockfs.py](../tools/check_jackpotlte_mockfs.py) runs
+the linked MockFS lookup on the same root with two operations. For
+`dev`, CREATE returns ENOENT and LOOKUP finds the directory. The linked
+devfs lookup on an empty directory returns EJUSTRETURN for the final
+CREATE, allowing namei to prepare an empty leaf. The wrong operation
+and nonfinal component return ENOENT. This isolates a likely cause.
+v49 did not print the actual error number.
+
+[The driver](../tools/jackpotlte_vnode.h) resolves `/dev` with LOOKUP,
+checks the mounted filesystem name, and holds the directory while
+asking namei for just `a8hx` with USEDVP. An existing child, an unexpected
+parent or a failed authorization stops the test. Only the in-memory
+devfs directory is created. The secondary filesystem is read-only,
+noexec, nodev and nosuid. The md0 diagnostic remains PID 1.
+
+| Label | Meaning on this build |
+| --- | --- |
+| 340 → 342 | Started the probe and verified that /dev is devfs |
+| 343 → 341 | Found an available leaf and created the empty directory |
+| 330 → 331 | Requested the secondary mount and got it |
+| 332 → 333 → 334 | Wrong case returned ENOENT, exact path opened and vnode matched |
+| 335 | Read all 541,600 bytes of launchd and checked EOF |
+| 344 → 345 → 346 | Requested first, middle and final pages in order |
+| 347 | All three pages matched in the unified buffer cache (UBC) |
+| 336 → 337 → 338 | Closed the file, unmounted and passed the complete test |
+| 339 | Failed step and decimal error code. Record both and any preceding panic |
+| 270 | The independent diagnostic resumed its heartbeat, even if the mount failed |
+
+The display wraps. PID 1 replays the final mount status. **Look for
+338 together with 270.** If 339 appears, record the entire line.
+If 321 or 329 appears, the catalog or private vnode test stopped the
+probe earlier. The later mount and cache labels will be absent.
+
+The three 4 KiB pages begin at offsets 0, 270336 and 540672. Each request
+must enter the page-in callback once. XNU must then copy back the full
+cached page, with CRC32 `ad73af8e`, `b1b6ca06` and `c71c0011`
+respectively. The last page has 928 file bytes followed by 3,168 zeros.
+There is no fallback to an ordinary read. A pass establishes this
+bounded read path only. Executable mappings, dyld, launchd startup and
+SpringBoard still need separate evidence.
+
+#### v50 build and verification
+
+[Build #84](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51899899861)
+compiled `9709fa5282b66b4067b0f5529545f54b487327ed`. The kernel targets iPhoneOS
+16.0. The GitHub archive SHA-256 and all three internal checksums matched.
+The md0 diagnostic is unchanged from v49. Use the [v46 packaging
+commands](#build-and-verification) with that source commit, run ID
+`51899899861` and the following variables. ZIP timestamps can differ.
+
+```sh
+ci=outputs/jackpotlte-ci84
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+out=outputs/jackpotlte-xnu-v50-iphoneos-ubc
+name='v50 A530N iPhoneOS 16 UBC probe'
+```
+
+| Local input or output | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI artifact 17893474398 | 14,612,233 | `a9b6a0203d18d1e9a7a86fcd87fdde5473729f264af86ca4ce0561ff718e2618` |
+| iPhoneOS kernel | 16,369,376 | `de38c2b55481b7d997fa4882caa1e008f0771eeb91e88020ea89fa187c204e24` |
+| md0 diagnostic | 16,635 | `7519137d2fdb0b5328c326f7a047ddba78b4974190d5d30bd4e0eb8de9d5d612` |
+| Payload | 15,768,688 | `adfce5a9f0c12f7cfcf90c86050beafda9cad6f36041b9922b5d3c515e965103` |
+| BOOT image | 16,693,264 | `5105f8ef3ff01c0f3d05b5b791d683f07b981f36e288cf95e5def21ac15199c6` |
+| TWRP ZIP | 6,205,324 | `82c8fe5ddc1845022926be8357cdac0b1750942d22b80e8f6b55ba0f8c131097` |
+
+Verification covered the 11 packaged segments, 13 diagnostic scenarios,
+10 BOOT cases, stage rendering through 347, replay of 338 and 339,
+MockFS, 34 unit tests and 17 installer simulations. The C reader passed
+144 ranges with ASan and UBSan, including tests for I/O failure and
+malformed catalog inputs.
+
+The PC checked the local image digest and used the same 529 sampled
+p25 blocks for v49 and v50 with clean shutdown modeled in memory. The
+[linked ARM64 tests](../tools/check_jackpotlte_vnode.py) for v50 ran
+the read, vnode_pagein, VNOP_PAGEIN, driver callback and
+cluster_copy_ubc_data. The simulated mount reached 347, 338 and the
+separate BOOT check. All 14 simulated failure cases reached 339 with
+the expected reason and number. They include a failed /dev lookup,
+failed page mapping, middle-page read error, short cache copy and a
+nonzero byte beyond EOF. The older corruption tests still reached 321
+and 329. Each preserved the independent BOOT read.
+
+The simulation supplies namei, mkdir, mount management, memory objects,
+page-list state, physical copies and controller responses. The devfs
+test separately exercises the lookup callback. v49 also reaches 338
+with the old simulated path despite the real phone failure. Only the
+display can confirm the complete sequence on the SM-A530N.
+
+#### v50 device result
+
+On December 26 the installer returned zero on SM-A530N. The BOOT prefix
+matched the image and the remaining bytes matched the previous partition.
+The full 32 MiB readback SHA-256 was
+`4b2b94f9bc34ba249771e8dad2d96287f31fa45d5aa167a8aa737d0de8edf033`.
+The 16 GiB image hash matched. The layout check passed again with p25
+unmounted before reboot.
+
+IMG_1620 shows 331 and 332. The wrong-case ENOENT is the expected
+negative control. IMG_1619 shows 333, 334, 335, 344 through 347, 336,
+337, 320, 328 and 338. The mounted kernel read checked all 541,600
+bytes of launchd and EOF, then sampled the first, middle and final
+pages through UBC. The file closed and a8hx unmounted. The repeated
+338 is a status replay. After the first md0 attempt returned ENOENT,
+another returned zero at 310, 311 and 312. Stages 251, 271, 269 and 270
+show the project's diagnostic running. Apple launchd remained data.
 
 ### iOS 20H392 root-image preparation
 

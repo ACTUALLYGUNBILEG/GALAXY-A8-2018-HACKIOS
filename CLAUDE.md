@@ -12,6 +12,13 @@ There is no device evidence of Apple services or SpringBoard running.
 
 ### Current test
 
+[v50 passed on the A8](docs/bringup-plan.md#v50-device-result).
+The iPhoneOS kernel mounted a8hx, rejected the wrong case, read all
+541,600 launchd bytes, checked three UBC pages and EOF, closed the file
+and unmounted. The photos show both 338 and 270. This was a kernel
+read before the diagnostic started. Next test access from userspace.
+Use the verified v50 BOOT backup for rollback.
+
 The owner reported **320 HFSX four files PASS and 270 heartbeat** on
 [v46](docs/bringup-plan.md#v46-device-result-and-restore) before the wipe.
 That establishes that the iPhoneOS kernel read the four expected files
@@ -31,8 +38,8 @@ failure. Use v47 for rollback.
 [v49 device result](docs/bringup-plan.md#v49-device-result) on December 26
 confirmed 254, 320, 328 and 270. The phone reached 340 then 339
 (`v49 devfs lookup failed`) before 341 or 330. Its complete BOOT backup
-starts `521b67b40fd736fb`. MockFS only resolves LOOKUP. Resolve /dev
-first, then request creation relative to the live devfs directory.
+starts `521b67b40fd736fb`. MockFS only resolves LOOKUP for dev. The linked
+regression test reproduced ENOENT for CREATE.
 The mounted file is data only. Apple services remain unverified.
 
 ### Read the evidence first
@@ -116,7 +123,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
 - **The existing 16 GiB test copy has a modified launch cache.** The
   [read-only comparison](docs/bringup-plan.md#launch-configuration-comparison)
   found two omitted jobs and seven changed entries relative to OS.dmg.
-  v46 through v49 inspect its catalog during the md0 test. These
+  v46 through v50 inspect its catalog during the md0 test. These
   diagnostics do not use the launch configuration.
 - **PC only.** `ios16-root-original-launch.img` (SHA-256
   `49ec179382565256769f6d07d017dab006fbb64eaf2309f6eeb195684effbb0b`)
@@ -145,7 +152,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
   `--verify` checks the complete file. [Layout verification](tools/check_jackpotlte_layout.py)
   samples the map with the linked kernel on the PC. Its default mode
   models unmount in memory. `--unmounted` requires real clean metadata.
-  The file-root and v46 through v49 installers verify the file.
+  The file-root and v46 through v50 installers verify the file.
   The v45 control does not use it.
 - Keep firmware, images, Apple binaries, backups, photos and device
   identifiers outside Git. Do not reinstall v44. Confirm owner
