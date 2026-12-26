@@ -15,7 +15,7 @@ import sys
 
 from check_jackpotlte_recovery import (DIGEST, IMAGE, PARTITION, SIZE, check_partition, crc32c,
                                        inspect_super, require, survey)
-from check_jackpotlte_root import (DIRECTORY_CASES, MOUNT_CASES, SLIDE, USERDATA_START, check,
+from check_jackpotlte_root import (DIRECTORY_CASES, MOUNT_CASES, PAGING_CASES, SLIDE, USERDATA_START, check,
                                   mount_version, parse_boot, parse_macho, read_symbols, reference_tools_path)
 from check_jackpotlte_target import CATALOG, CATALOG_ARGS
 
@@ -90,7 +90,9 @@ def inspect(read, kernel, boot, reg, reference, *, unmounted=False):
         version = mount_version(kernel)
         if version:
             for case in MOUNT_CASES:
-                if case in DIRECTORY_CASES and version != b"v49":
+                if case in DIRECTORY_CASES and version not in (b"v49", b"v50"):
+                    continue
+                if case in PAGING_CASES and version != b"v50":
                     continue
                 check(kernel, symbols, segments, boot, reg, case, outer, gpt=gpt, probe=True)
     if unmounted:

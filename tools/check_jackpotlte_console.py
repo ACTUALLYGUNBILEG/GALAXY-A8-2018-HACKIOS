@@ -66,7 +66,7 @@ def check_renderer(data, symbols, segments):
     output = symbols["_sweet_early_putc"]
     cpu.hook_add(UC_HOOK_CODE, putc, begin=output, end=output)
     limit = 999 if fixture_version(data) == b"v41" else 271
-    for stage in (*range(270, 330), 999, 1000):
+    for stage in (*range(270, 348), 999, 1000):
         line.clear()
         cpu.reg_write(UC_ARM64_REG_SP, TOP)
         cpu.reg_write(UC_ARM64_REG_LR, stop)
@@ -78,7 +78,7 @@ def check_renderer(data, symbols, segments):
         assert line.rstrip(b"\n") == expected, (stage, line, expected)
         assert cpu.reg_read(UC_ARM64_REG_PC) == stop
         assert cpu.mem_read(symbols["_a5_row"], 4) == struct.pack("<I", int(bool(expected)))
-    print(f"Linked renderer OK at 270-329, 999 and 1000, limit {limit}")
+    print(f"Linked renderer OK at 270-347, 999 and 1000, limit {limit}")
 
 
 def check_exec(data, symbols, segments):
@@ -233,6 +233,9 @@ def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,
 
 
 def mount_version(data):
+    if b"v50 mounted read and UBC PASS\0" in data:
+        return b"v50"
+    assert b"v50 creating devfs mountpoint\0" not in data, "incomplete v50 probe"
     for version in (b"v49", b"v48"):
         if version + b" mounted file read PASS\0" in data:
             return version
@@ -256,8 +259,12 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
     if vnode:
         cpu.mem_write(symbols["_emmc_vnode_stage"], struct.pack("<I", vnode))
     if mount:
-        label = mount_version(data) + (b" mounted file read PASS" if mount == 338 else b" unmount failed")
+        version = mount_version(data)
+        passed = b" mounted read and UBC PASS" if version == b"v50" else b" mounted file read PASS"
+        label = version + (passed if mount == 338 else b" unmount failed")
         assert label + b"\0" in data
+        if version == b"v50" and mount == 339:
+            label += b" (16)"
         cpu.mem_write(symbols["_emmc_mount_stage"], struct.pack("<I", mount))
         cpu.mem_write(symbols["_emmc_mount_detail"], struct.pack("<Q", ARGS + 384))
         cpu.mem_write(ARGS + 384, label + b"\0")

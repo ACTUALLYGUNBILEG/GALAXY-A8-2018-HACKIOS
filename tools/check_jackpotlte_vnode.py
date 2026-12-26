@@ -1,8 +1,8 @@
-"""Exercise the linked v47 through v49 filesystem callbacks with simulated XNU services.
+"""Exercise the linked v47 through v50 filesystem callbacks with simulated XNU services.
 
 Use the same ARM64 machine and sampled p25 device as the catalog test.
 No host mount or phone write occurs. The simulator substitutes the kernel's
-vnode allocation, namei, mount management, dispatch, context and uio.
+vnode allocation, namei, mount management, dispatch, context, UPL, cache and uio.
 """
 import hashlib
 import struct
@@ -15,6 +15,8 @@ from check_jackpotlte_console import ARGS, SLIDE
 
 
 def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
+    paging = mount == b"v50"
+    mkdir = mount in (b"v49", b"v50")
     scratch = ARGS + 0x3000
     ops, ctx, mp = scratch + 128, scratch + 256, scratch + 512
     cred, proc, uio = ctx + 8, ctx + 16, ctx + 24
@@ -34,7 +36,7 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
     vector, table = word(desc) - SLIDE, word(desc + 8) - SLIDE
     assert vector == symbols["_a8_hx_ops"]
     entries = {}
-    for i in range(10):
+    for i in range(11):
         key, fn = struct.unpack("<QQ", cpu.mem_read(table + i * 16, 16))
         if not key:
             break
@@ -43,6 +45,8 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
                     inactive="nop_inactive", fsync="nop_fsync", reclaim="a8_hx_reclaim")
     if mount:
         expected.update(open="a8_hx_vopen", close="nop_close", getattr="a8_hx_vgetattr")
+    if paging:
+        expected["pagein"] = "a8_hx_pagein"
     assert entries == {symbols["_vnop_" + key + "_desc"]: symbols["_" + name]
                        for key, name in expected.items()}
     cpu.mem_write(vector, struct.pack("<Q", ops))
@@ -101,12 +105,35 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         "mkdir-denied": b"mkdir authorization failed",
         "mkdir-failed": b"devfs mkdir failed",
     }
+    if paging:
+        mkdir_errors["dev-lookup-failed"] = b"/dev lookup failed"
+        mkdir_errors["namei-failed"] = b"devfs leaf lookup failed"
+        pl, page = stat + 0xb00, stat + 4096
+        cpu.mem_map(page, 4096)
+        upl, cache = {}, {}
+        offsets = (0, 270336, 540672)
+        # Model boot's 4 KiB setting and the VFS vector registration.
+        # Let the real vnode_pagein and VNOP_PAGEIN build the argument
+        # record, walk the one-page list and propagate callback errors.
+        cpu.mem_write(symbols["_PAGE_SHIFT_CONST"], struct.pack("<I", 12))
+        desc = symbols["_vnop_pagein_desc"]
+        cpu.mem_write(desc, bytes(4))
+        cpu.mem_write(ops, struct.pack("<Q", entries[desc]))
+        cpu.mem_write(secondary + 48, struct.pack("<Q", row))
 
     def service(name, a, b, c, d, e, f, g, h):
         nonlocal flags
+        if paging and name == "_vnode_lookup" and not mounted:
+            assert string(a) == b"/dev" and (b, d) == (1, ctx)
+            assert not live and not refs and not directory and marks[-1][0] == 340
+            if outcome == "dev-lookup-failed":
+                return 2
+            cpu.mem_write(c, struct.pack("<Q", parent_vp))
+            refs.append(parent_vp)
+            return 0
         if name == "_kernel_mount":
             assert not live and len(released) == 3 and not mounted
-            if mount == b"v49":
+            if mkdir:
                 assert directory["ready"] and directory["done"] and not refs
                 assert outcome not in mkdir_errors
             assert string(a) == b"a8hx" and string(d) == b"/dev/a8hx"
@@ -185,25 +212,35 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
             assert not pending
             pending.append((service(name, a, b, c, d, e, f, g, h), mu.reg_read(UC_ARM64_REG_LR)))
             return advance(None)
-        if name == "_namei":
-            assert not live and len(released) == 3 and not directory and marks[-1][0] == 340
-            assert string(word(a)) == b"/dev/a8hx" and integer(a + 8) == 2
+        if name == "_snprintf":
+            assert b == 48 and string(c) == b"%s (%d)"
+            sp = mu.reg_read(UC_ARM64_REG_SP)
+            label = string(c) % (string(word(sp)), integer(sp + 8))
+            assert len(label) < b
+            mu.mem_write(a, label + b"\0")
+            result = len(label)
+        elif name == "_namei":
+            assert not live and len(released) == 3 and not directory
+            assert marks[-1][0] == (342 if paging else 340)
+            assert string(word(a)) == (b"a8hx" if paging else b"/dev/a8hx") and integer(a + 8) == 2
+            if paging:
+                assert word(a + 48) == parent_vp and refs == [parent_vp]
             comp = a + 336
             assert (integer(comp), integer(comp + 4), word(comp + 8), word(comp + 16)) == (
-                1, 0x80008, ctx, a)  # CREATE, WILLBEDIR | LOCKPARENT
+                1, 0x480008 if paging else 0x80008, ctx, a)  # v50 adds USEDVP
             if outcome == "namei-failed":
                 result = 2
             else:
                 existing = child_vp if outcome == "path-exists" else 0
                 mu.mem_write(a + 40, struct.pack("<QQ", existing, parent_vp))
-                mu.mem_write(comp + 40, struct.pack("<QII", word(a) + 5, 4, 123))
-                refs.extend([child_vp, parent_vp] if existing else [parent_vp])
+                mu.mem_write(comp + 40, struct.pack("<QII", word(a) + (0 if paging else 5), 4, 123))
+                refs[:0] = [child_vp, parent_vp] if existing else [parent_vp]
                 directory.update(nd=a, done=False, ready=False)
         elif name == "_vfs_name":
             assert a == mp and refs == [parent_vp]
             mu.mem_write(b, b"mockfs\0" if outcome == "wrong-parent" else b"devfs\0")
         elif name == "_vn_authorize_mkdir":
-            assert refs == [parent_vp] and not directory["done"]
+            assert refs == [parent_vp] * (2 if paging else 1) and not directory["done"]
             assert (a, b, d, e) == (parent_vp, directory["nd"] + 336, ctx, 0)
             assert (integer(c + 76) & 0xffff, integer(c + 224)) == (0o500, 2)
             if outcome == "mkdir-denied":
@@ -221,7 +258,7 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
                 refs.insert(0, child_vp)
         elif name == "_vnode_update_identity":
             assert (a, b, string(c), d, e, f) == (child_vp, parent_vp, b"a8hx", 4, 123, 3)
-            assert refs == [child_vp, parent_vp] and not directory["done"]
+            assert refs == [child_vp] + [parent_vp] * (2 if paging else 1) and not directory["done"]
             directory["ready"] = True
         elif name == "_nameidone":
             assert a == directory["nd"] and not directory["done"] and refs
@@ -235,6 +272,86 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
                 result = 16 if outcome == "unmount-busy" else 0
             else:
                 result = {"_vfs_statfs": stat, "_vfs_iskernelmount": 1, "_vfs_flags": flags}[name]
+        elif name == "_ubc_getsize":
+            assert a == max(live) and mounted and marks[-1][0] == 335
+            result = 541600
+        elif name == "_vnode_getalways_from_pager":
+            assert a == max(live) and mounted and not upl and len(stream) == 541600
+            assert marks[-1][0] == 344 + len(cache)
+            upl["state"] = "held"
+        elif name == "_UBCINFOEXISTS":
+            assert a == max(live) and upl["state"] == "held"
+            result = 1
+        elif name == "_ubc_create_upl_kernel":
+            assert (a, b, c, f) == (max(live), offsets[len(cache)], 4096, 0x08000100)
+            upl.update(offset=b, state="new")
+            mu.mem_write(d, struct.pack("<Q", pl))
+            mu.mem_write(e, struct.pack("<Q", pl + 16))
+        elif name == "_ubc_upl_range_needed":
+            assert (a, b, c) == (pl, 0, 1)
+        elif name in ("_upl_page_present", "_upl_valid_page"):
+            assert (a, b) == (pl + 16, 0) and upl["state"] == "new"
+            result = int(name == "_upl_page_present")
+        elif name == "_vfs_context_current":
+            result = ctx
+        elif name in ("_current_thread", "_thread_tid", "_set_thread_pagein_error", "_ktriage_record"):
+            assert upl["state"] == "aborted"
+            if name == "_set_thread_pagein_error":
+                assert b == 5
+            result = 1
+        elif name == "_vnode_put_from_pager":
+            assert a == max(live) and upl["state"] in ("committed", "aborted")
+            upl.clear()
+        elif name == "_ubc_upl_map":
+            assert a == pl and upl["state"] == "new"
+            if outcome == "map-failed":
+                result = 5
+            else:
+                mu.mem_write(page, b"\xa5" * 4096)
+                mu.mem_write(b, struct.pack("<Q", page))
+                upl["state"] = "mapped"
+        elif name == "_ubc_upl_unmap":
+            assert a == pl and upl["state"] == "mapped"
+            upl["state"] = "unmapped"
+        elif name == "_ubc_upl_commit_range":
+            assert (a, b, c, d) == (pl, 0, 4096, 3) and upl["state"] == "unmapped"
+            pos = upl["offset"]
+            data = bytes(mu.mem_read(page, 4096))
+            assert data == bytes(stream[pos:pos + 4096]).ljust(4096, b"\0")
+            if outcome == "bad-padding" and pos == offsets[-1]:
+                data = data[:-1] + b"\x01"
+            cache[pos] = data
+            upl["state"] = "committed"
+        elif name == "_ubc_upl_abort_range":
+            assert (a, b, c, d) == (pl, 0, 4096, 12)
+            assert (outcome, upl["state"]) in (("map-failed", "new"), ("page-io", "unmapped"))
+            if outcome == "page-io":
+                assert not any(mu.mem_read(page, 4096))
+            upl["state"] = "aborted"
+        elif name == "_uio_create":
+            assert (a, c, d) == (1, 2, 0) and b in cache and not upl and not io.get("allocated")
+            io.update(allocated=True, count=0, offset=b)
+            mu.mem_write(uio + 24, struct.pack("<QI", b, c))
+            result = uio
+        elif name == "_uio_addiov":
+            assert a == uio and c == 4096 and io["allocated"] and not io["count"]
+            io.update(buf=b, count=c)
+        elif name == "_ubc_getobject":
+            assert a == max(live) and not b and io["allocated"]
+            result = pl + 64
+        elif name == "_memory_object_control_uiomove":
+            # Run the linked cluster_copy_ubc_data, including the physical
+            # segment conversion and residual accounting on a short copy.
+            assert (a, b, c, d, e, f, g) == (pl + 64, io["offset"], uio, 0, 4096, 0, 1)
+            assert integer(uio + 32) == 4
+            assert io["count"] == 4096 and io["allocated"]
+            count = 4095 if outcome == "cache-short" else 4096
+            mu.mem_write(io["buf"], cache[io["offset"]][:count])
+            io["offset"] += count
+            io["count"] -= count
+            mu.mem_write(uio + 24, struct.pack("<Q", io["offset"]))
+        elif name == "_uio_free":
+            assert a == uio and io.pop("allocated") and integer(uio + 32) == 2
         elif name == "_vnode_close":
             assert mounted and (a, b, c) == (max(live), 1, ctx)
             live.clear()
@@ -250,6 +367,8 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
             assert word(c + 64) == (541600 if file else 0)
             vp = scratch + 1024 + 256 * len(live)
             live[vp] = word(c + 32)
+            if paging:
+                mu.mem_write(vp + 0xd0, struct.pack("<QQ", ops, word(c)))
             mu.mem_write(d, struct.pack("<Q", vp))
         elif name == "_vnode_fsnode":
             result = live[a]
@@ -290,7 +409,8 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
             assert a in live
             recycled.append(a)
         elif name == "_vnode_put" and a in refs:
-            assert directory["done"] and refs.pop(0) == a
+            assert directory.get("done") or (paging and not directory and outcome in ("wrong-parent", "namei-failed"))
+            assert refs.pop(0) == a
         elif name == "_vnode_put":
             assert recycled[-1] == a
             released.append(live.pop(a))
@@ -299,7 +419,16 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
         mu.reg_write(UC_ARM64_REG_X0, result)
         mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
 
-    if mount == b"v49":
+    if paging:
+        for name in ("_snprintf", "_ubc_getsize", "_ubc_upl_map", "_ubc_upl_unmap",
+                     "_vnode_getalways_from_pager", "_vnode_put_from_pager", "_UBCINFOEXISTS",
+                     "_ubc_create_upl_kernel", "_ubc_upl_range_needed", "_upl_page_present",
+                     "_upl_valid_page", "_vfs_context_current", "_current_thread", "_thread_tid",
+                     "_set_thread_pagein_error", "_ktriage_record",
+                     "_ubc_upl_abort_range", "_ubc_upl_commit_range", "_uio_create", "_uio_addiov",
+                     "_ubc_getobject", "_memory_object_control_uiomove", "_uio_free"):
+            cpu.hook_add(UC_HOOK_CODE, hook, name, begin=symbols[name], end=symbols[name])
+    if mkdir:
         for name in ("_namei", "_vfs_name", "_vn_authorize_mkdir", "_vn_create",
                      "_vnode_update_identity", "_nameidone"):
             cpu.hook_add(UC_HOOK_CODE, hook, name, begin=symbols[name], end=symbols[name])
@@ -317,6 +446,8 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
     call("_jackpotlte_vnode_probe")
     assert not live and not refs and integer(symbols["_a8_nruns"]) == 0
     assert not directory or directory["done"]
+    if paging:
+        assert not upl and not io.get("allocated")
     if mount:
         assert not cpu.mem_read(symbols["_a8_hx_active"], 1)[0]
     if outcome == "skip":
@@ -337,11 +468,30 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False):
                 "bad-stream": ([330, 331, 332, 333, 334, 336, 337], b"full read or EOF failed"),
                 "unmount-busy": (list(range(330, 337)), b"unmount failed"),
             }
-            if mount == b"v49":
-                stages += [340] if outcome in mkdir_errors else [340, 341]
+            if mkdir:
+                stages.append(340)
+                if paging and outcome not in ("dev-lookup-failed", "wrong-parent"):
+                    stages.append(342)
+                    if outcome not in ("namei-failed", "path-exists"):
+                        stages.append(343)
+                if outcome not in mkdir_errors:
+                    stages.append(341)
                 failures.update({case: ([], reason) for case, reason in mkdir_errors.items()})
-            extra, detail = failures.get(outcome, (list(range(330, 338)), b"mounted file read PASS"))
+            page_failures = {"map-failed": 344, "page-io": 345, "bad-padding": 346, "cache-short": 344}
+            if paging:
+                failures.update({case: (list(range(330, 338)), b"UBC page check failed") for case in page_failures})
+            passed = b"mounted read and UBC PASS" if paging else b"mounted file read PASS"
+            extra, detail = failures.get(outcome, (list(range(330, 338)), passed))
+            if paging and 335 in extra:
+                extra[6:6] = range(344, page_failures.get(outcome, 347) + 1)
+                if 347 in extra:
+                    assert tuple(cache) == offsets
             stage = 338 if outcome == "valid" else 339
+            if paging and stage == 339:
+                errors = {"mount-refused": 1, "open-failed": 13, "unmount-busy": 16,
+                          "dev-lookup-failed": 2, "namei-failed": 2, "wrong-parent": 19,
+                          "path-exists": 17, "mkdir-denied": 13}
+                detail += b" (%d)" % errors.get(outcome, 5)
             assert marks[-2] == (stage, mount + b" " + detail), marks
             assert not pending and bool(mounted) == (outcome == "unmount-busy")
             if 334 in extra:

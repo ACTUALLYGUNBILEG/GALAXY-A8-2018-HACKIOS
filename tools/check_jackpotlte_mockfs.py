@@ -130,6 +130,10 @@ def exercise(kernel, diag, boot=None, reference_tools=None):
             assert (a, b, d, e) == (dev, 0x4018645a, 0, 0)  # DKIOCGETMEMDEVINFO
             # IOFindBSDRoot registers a virtual RAM disk, size in 4 KiB pages.
             mu.mem_write(c, struct.pack("<III4xQ", 1, 0, 0x1234, mapped >> 12))
+        elif name == "_vfs_context_proc":
+            result = ARGS + 0xb00
+        elif name in ("_lck_mtx_lock", "_lck_mtx_unlock"):
+            assert a
         elif name == "_lck_mtx_init":
             assert a == mount_data
         elif name == "_mockfs_fsnode_vnode":
@@ -147,7 +151,8 @@ def exercise(kernel, diag, boot=None, reference_tools=None):
 
     for name in ("_buf_meta_bread", "_buf_dataptr", "_buf_markinvalid", "_buf_brelse",
                  "_kalloc_type_impl_internal", "_VNOP_IOCTL", "_lck_mtx_init",
-                 "_mockfs_fsnode_vnode", "_cluster_read", "_cluster_pagein"):
+                 "_mockfs_fsnode_vnode", "_cluster_read", "_cluster_pagein",
+                 "_vfs_context_proc", "_lck_mtx_lock", "_lck_mtx_unlock"):
         cpu.hook_add(UC_HOOK_CODE, hook, name, begin=symbols[name], end=symbols[name])
 
     def run(symbol):
@@ -186,7 +191,8 @@ def exercise(kernel, diag, boot=None, reference_tools=None):
     cpu.mem_write(ARGS, struct.pack("<4Q", 0, parent, output, component))
     cpu.mem_write(parent + 0xe0, struct.pack("<Q", directory))  # v_data
 
-    def lookup(name):
+    def lookup(name, operation=0):
+        cpu.mem_write(component, struct.pack("<I", operation))
         cpu.mem_write(component + 40, struct.pack("<QI", PATH, len(name)))
         cpu.mem_write(output, bytes(8))
         cpu.mem_write(PATH, name + b"/rest\0")
@@ -201,7 +207,11 @@ def exercise(kernel, diag, boot=None, reference_tools=None):
     for name, target in ((b"sbin", directory), (b"dev", devdir), (b"launchd", program),
                          (b"Launchd", 0), (b"launchd.extra", 0), (b"launch", 0), (b"bin", 0)):
         assert lookup(name) == (0 if target else 2, target), name
-    print("Linked MockFS lookup passed seven component and case checks")
+    # v49 traversed the MockFS root with CREATE. v50 first resolves /dev
+    # with LOOKUP, then performs a relative CREATE within devfs.
+    assert lookup(b"dev", 1) == (2, 0)
+    assert lookup(b"dev") == (0, devdir)
+    print("Linked MockFS passed seven component checks and dev CREATE=ENOENT, LOOKUP=OK")
 
     # A successful lookup does not imply the file can be opened by PID 1.
     table = symbols["_mockfs_vnodeop_entries"]
@@ -227,6 +237,23 @@ def exercise(kernel, diag, boot=None, reference_tools=None):
             return lookup(name)[0]
 
         run_pid1(diag, boot[:4096], "linked lookup", b"BOOT 4K PASS", access=exists)
+
+    # Model the crossing at /dev only. Run the linked devfs_lookup and
+    # dev_findname on a blank DEV_DIR, including a non-final CREATE control.
+    empty = ARGS + 0xb80
+    cpu.mem_write(empty, bytes(128))
+    cpu.mem_write(parent + 0xe0, struct.pack("<Q", empty))
+    cpu.mem_write(PATH, b"a8hx/rest\0")
+    cpu.mem_write(component + 40, struct.pack("<QI", PATH, 4))
+    last = 0x8000  # ISLASTCN
+    for op, flags, status in ((0, last, 2), (1, 8, 2), (1, 0x480008 | last, -2)):
+        cpu.mem_write(component, struct.pack("<IIQ", op, flags, ARGS + 0xa80))
+        cpu.mem_write(output, struct.pack("<Q", devdir))
+        pc, result = run("_devfs_lookup")
+        assert pc == stop and (result & 0xffffffff) == (status & 0xffffffff) and not word(output)
+        assert calls == ["_vfs_context_proc", "_lck_mtx_lock", "_lck_mtx_unlock"]
+        assert cpu.mem_read(PATH, 10) == b"a8hx/rest\0"
+    print("Linked devfs returned EJUSTRETURN only for the final CREATE on an empty directory")
 
     cpu.mem_write(file_vp + 0x70, struct.pack("<H", 1))  # VREG
     cpu.mem_write(file_vp + 0xd8, struct.pack("<QQ", ARGS, program))
