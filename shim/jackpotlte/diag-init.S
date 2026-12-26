@@ -19,6 +19,7 @@
 #define SYS_getpid	20
 #define SYS_access	33
 #define F_OK		0
+#define SYS_pread	153
 #define SYS_munmap	73
 #define SYS_mmap	197
 #define SYS_select	93
@@ -454,10 +455,269 @@ ios_report:
 	adr	x9, launch_ok
 	cmp	x27, x9
 	b.eq	ios_dyld
+	adr	x9, dyld_ok
+	cmp	x27, x9
+	b.eq	cache_begin
+ios_return:
 	add	sp, sp, #1024
 	add	sp, sp, #4096
 	ldp	x29, x30, [sp], #16
 	ret
+
+/* Reuse the 1 KiB CRC table. x28 points at one 4 KiB page. Below
+ * the table reserve 4 KiB for the 42 descriptors, one copy of the
+ * current header's mapping list, a path and a report. Never execute
+ * cache contents. No individual read or mapping exceeds 4096 bytes. */
+cache_begin:
+	sub	sp, sp, #4096
+	mov	x22, #0			/* 0 main, 1..42 subcaches */
+	mov	w25, #-1		/* rolling CRC over both ends of all ranges */
+	mov	x26, #0			/* ranges verified */
+	adr	x1, cache_start
+	mov	x2, #8
+	bl	write_console
+cache_next:
+	mov	x27, #1			/* open */
+	add	x0, sp, #3072
+	mov	x9, x0
+	adr	x10, cache_path
+cache_copy:
+	ldrb	w11, [x10], #1
+	strb	w11, [x9], #1
+	cbnz	w11, cache_copy
+	cbz	x22, cache_open
+	/* The descriptor table was checked against the 20H392 CRC before
+	 * using any of its names. Bound the suffix even on malformed input. */
+	sub	x11, x22, #1
+	mov	x10, #56
+	mov	x12, sp
+	madd	x12, x11, x10, x12
+	ldp	x10, x11, [x12, #24]
+	sub	x9, x9, #1
+	stp	x10, x11, [x9]
+	ldp	x10, x11, [x12, #40]
+	stp	x10, x11, [x9, #16]
+	strb	wzr, [x9, #32]
+cache_open:
+	mov	x1, #O_RDONLY
+	mov	x2, #0
+	mov	x16, #SYS_open
+	svc	#0x80
+	b.cs	cache_error
+	mov	x20, x0
+	mov	x27, #2			/* read header and check descriptors */
+	mov	x1, x28
+	mov	x2, #4096
+	mov	x3, #0
+	mov	x16, #SYS_pread		/* pread */
+	svc	#0x80
+	b.cs	cache_close
+	cmp	x0, #4096
+	b.ne	cache_close
+	adr	x9, cache_magic
+	ldp	x10, x11, [x9]
+	ldp	x12, x13, [x28]
+	cmp	x10, x12
+	ccmp	x11, x13, #0, eq
+	b.ne	cache_close
+	ldp	w9, w24, [x28, #16]
+	cmp	w9, #512
+	b.ne	cache_close
+	sub	w9, w24, #1
+	cmp	w9, #3
+	b.hi	cache_close
+	add	x23, sp, #2560
+	add	x9, x28, #512
+	mov	x10, #0
+cache_ranges:
+	ldp	x11, x12, [x9], #16
+	stp	x11, x12, [x23], #16
+	add	x10, x10, #1
+	cmp	x10, #8
+	b.ne	cache_ranges
+	sub	x23, x23, #128
+	cbnz	x22, cache_uuid
+	ldr	w9, [x28, #392]
+	ldr	w10, [x28, #396]
+	mov	w11, #0xa7f0
+	movk	w11, #2, lsl #16
+	cmp	w9, w11
+	b.ne	cache_close
+	cmp	w10, #42
+	b.ne	cache_close
+	mov	x0, x20
+	mov	x1, sp
+	mov	x2, #2352
+	mov	x3, x11
+	mov	x16, #SYS_pread
+	svc	#0x80
+	b.cs	cache_close
+	cmp	x0, #2352
+	b.ne	cache_close
+	mov	x9, sp
+	mov	x10, #2352
+	bl	cache_crc
+	mvn	w9, w25
+	mov	w10, #0xd14b
+	movk	w10, #0xf588, lsl #16
+	cmp	w9, w10
+	b.ne	cache_close
+	mov	w25, #-1
+	adr	x1, cache_table_ok
+	mov	x2, #8
+	bl	write_console
+	b	cache_range
+cache_uuid:
+	sub	x9, x22, #1
+	mov	x10, #56
+	mov	x11, sp
+	madd	x9, x9, x10, x11
+	ldp	x10, x11, [x9]
+	ldp	x12, x13, [x28, #88]
+	cmp	x10, x12
+	ccmp	x11, x13, #0, eq
+	b.ne	cache_close
+cache_range:
+	ldp	x9, x10, [x23, #8]	/* size, position */
+	cbz	x9, cache_close
+	orr	x11, x9, x10
+	tst	x11, #4095
+	b.ne	cache_close
+	lsr	x11, x11, #29
+	cbnz	x11, cache_close
+	add	x11, x9, x10
+	mov	x12, #0x14000000
+	cmp	x11, x12
+	b.hi	cache_close
+	sub	x11, x11, #4096
+	add	x12, sp, #2720
+	stp	x10, x11, [x12]
+	mov	x12, #0
+	str	x12, [sp, #2736]
+cache_page:
+	mov	x27, #3			/* independent page read */
+	ldr	x12, [sp, #2736]
+	add	x9, sp, #2720
+	ldr	x3, [x9, x12, lsl #3]
+	mov	x0, x20
+	mov	x1, x28
+	mov	x2, #4096
+	mov	x16, #SYS_pread
+	svc	#0x80
+	b.cs	cache_close
+	cmp	x0, #4096
+	b.ne	cache_close
+	mov	x27, #4			/* map one page at this file offset */
+	ldr	x12, [sp, #2736]
+	add	x9, sp, #2720
+	ldr	x5, [x9, x12, lsl #3]
+	mov	x0, #0
+	mov	x1, #4096
+	mov	x2, #1
+	mov	x3, #2
+	mov	x4, x20
+	mov	x16, #SYS_mmap
+	svc	#0x80
+	b.cs	cache_close
+	mov	x27, #5			/* mismatch */
+	mov	x9, #0
+cache_compare:
+	ldr	x10, [x28, x9]
+	ldr	x11, [x0, x9]
+	cmp	x10, x11
+	b.ne	cache_unmap
+	add	x9, x9, #8
+	cmp	x9, #4096
+	b.ne	cache_compare
+	mov	x27, #0
+cache_unmap:
+	mov	x1, #4096
+	mov	x16, #SYS_munmap
+	svc	#0x80
+	b.cc	cache_unmapped
+	mov	x27, #6
+cache_unmapped:
+	cbnz	x27, cache_close
+	mov	x9, x28
+	mov	x10, #4096
+	bl	cache_crc
+	ldr	x12, [sp, #2736]
+	add	x12, x12, #1
+	str	x12, [sp, #2736]
+	cmp	x12, #2
+	b.lo	cache_page
+	add	x26, x26, #1
+	add	x23, x23, #32
+	mov	x27, #2
+	subs	x24, x24, #1
+	b.ne	cache_range
+	mov	x27, #0
+cache_close:
+	mov	x0, x20
+	mov	x16, #SYS_close
+	svc	#0x80
+	b.cc	cache_closed
+	mov	x27, #7
+cache_closed:
+	cbnz	x27, cache_error
+	add	x22, x22, #1
+	cmp	x22, #29
+	b.ne	cache_continue
+	adr	x1, cache_first_ok
+	mov	x2, #8
+	bl	write_console
+cache_continue:
+	cmp	x22, #43
+	b.lo	cache_next
+	mov	x27, #8
+	cmp	x26, #51
+	b.ne	cache_error
+	mvn	w9, w25
+	mov	w10, #0x508c
+	movk	w10, #0x0551, lsl #16
+	cmp	w9, w10
+	b.ne	cache_error
+	adr	x1, cache_done
+	b	cache_emit
+cache_error:
+	add	x1, sp, #3328
+	adr	x9, cache_failure
+	ldr	x10, [x9]
+	str	x10, [x1]
+	mov	w9, #10
+	udiv	w10, w22, w9
+	msub	w11, w10, w9, w22
+	add	w10, w10, #'0'
+	add	w11, w11, #'0'
+	add	w12, w27, #'0'
+	strb	w10, [x1, #4]
+	strb	w11, [x1, #5]
+	strb	w12, [x1, #6]
+cache_emit:
+	mov	x2, #8
+	bl	write_console
+	add	sp, sp, #4096
+	b	ios_return
+
+cache_crc:
+	add	x13, sp, #4096
+cache_crc_byte:
+	ldrb	w11, [x9], #1
+	eor	w11, w11, w25
+	and	w11, w11, #255
+	ldr	w12, [x13, x11, lsl #2]
+	eor	w25, w12, w25, lsr #8
+	subs	x10, x10, #1
+	b.ne	cache_crc_byte
+	ret
+
+cache_path:	.asciz	"/dev/a8hx/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64"
+cache_magic:	.asciz	"dyld_v1   arm64"
+cache_start:	.ascii	"A8HX 05\n"
+cache_table_ok:	.ascii	"A8HX 06\n"
+cache_first_ok:	.ascii	"A8HX 07\n"
+cache_done:	.ascii	"A8HX 08\n"
+cache_failure:	.ascii	"A8C 000\n"
 
 launch_path:	.asciz	"/dev/a8hx/sbin/launchd"
 dyld_path:	.asciz	"/dev/a8hx/usr/lib/dyld"

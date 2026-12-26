@@ -187,6 +187,36 @@ a8_hx_lookup(uint32_t root, uint32_t parent, const char *name, size_t length,
 	return EINVAL;
 }
 
+/* Consume the alias before reusing the shared catalog node buffer. */
+static int
+a8_hx_resolve_link(uint32_t root, const uint8_t **record)
+{
+	const uint8_t *rec = *record;
+	static const char dir[] = "\0\0\0\0HFS+ Private Data";
+	uint32_t ino = a8_be32(rec + 44);
+	if (memcmp(rec + 48, "hlnkhfs+", 8) || !ino) {
+		return EINVAL;
+	}
+	int err = a8_hx_lookup(root, 2, dir, sizeof(dir) - 1, 1, &rec);
+	if (err) {
+		return err;
+	}
+	char name[15]; /* iNode plus at most ten decimal digits */
+	size_t start = sizeof(name);
+	do {
+		name[--start] = (char)('0' + ino % 10);
+		ino /= 10;
+	} while (ino);
+	start -= 5;
+	memcpy(name + start, "iNode", 5);
+	err = a8_hx_lookup(root, a8_be32(rec + 8), name + start, sizeof(name) - start, 2, &rec);
+	if (err) {
+		return err;
+	}
+	*record = rec;
+	return 0;
+}
+
 static int
 a8_hx_file(uint32_t root, const char *path, bool link, uint32_t size, uint32_t expected)
 {
@@ -209,24 +239,7 @@ a8_hx_file(uint32_t root, const char *path, bool link, uint32_t size, uint32_t e
 		path = end + 1;
 	}
 	if (link) {
-		static const char dir[] = "\0\0\0\0HFS+ Private Data";
-		uint32_t ino = a8_be32(rec + 44);
-		if (memcmp(rec + 48, "hlnkhfs+", 8) || !ino) {
-			return EINVAL;
-		}
-		int err = a8_hx_lookup(root, 2, dir, sizeof(dir) - 1, 1, &rec);
-		if (err) {
-			return err;
-		}
-		char name[15]; /* iNode plus at most ten decimal digits */
-		size_t start = sizeof(name);
-		do {
-			name[--start] = (char)('0' + ino % 10);
-			ino /= 10;
-		} while (ino);
-		start -= 5;
-		memcpy(name + start, "iNode", 5);
-		err = a8_hx_lookup(root, a8_be32(rec + 8), name + start, sizeof(name) - start, 2, &rec);
+		int err = a8_hx_resolve_link(root, &rec);
 		if (err) {
 			return err;
 		}
