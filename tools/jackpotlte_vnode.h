@@ -3,12 +3,16 @@
  * No executable mapping, block mapping, mutation or userspace I/O. */
 #include <sys/fcntl.h>
 #include <sys/mount_internal.h>
+#include <sys/ubc.h>
 #include <sys/vnode_internal.h>
 #include <vfs/vfs_support.h>
+#include <vm/vm_protos.h>
 
 static int (**a8_hx_ops)(void *);
 static mount_t a8_hx_mp;
 static bool a8_hx_active;
+static vnode_t a8_hx_paging;
+static unsigned int a8_hx_pageins;
 static struct a8_hx_entry {
 	uint32_t cnid;
 	uint8_t fork[80];
@@ -97,6 +101,54 @@ a8_hx_vread(struct vnop_read_args *ap)
 	return 0;
 }
 
+/* The diagnostic faults one previously unread page at a time. The pager
+ * supplies a UPL. Do not export an eMMC strategy or map file slack. */
+static int
+a8_hx_pagein(struct vnop_pagein_args *ap)
+{
+	upl_t pl = ap->a_pl;
+	vm_offset_t addr;
+	int err = EIO;
+	if (!pl) {
+		return EINVAL;
+	}
+	if (ap->a_vp == a8_hx_paging && a8_hx_paging && a8_hx_active &&
+	    vnode_mount(ap->a_vp) == a8_hx_mp && a8_hx_mp &&
+	    vnode_fsnode(ap->a_vp) == &a8_hx_entries[2] &&
+	    ap->a_size == 4096 && !ap->a_pl_offset && ap->a_f_offset >= 0 &&
+	    ap->a_f_offset < 541600 && !(ap->a_f_offset & 4095) &&
+	    ubc_upl_map(pl, &addr) == KERN_SUCCESS) {
+		size_t done = 0;
+		size_t n = MIN((size_t)(541600 - ap->a_f_offset), (size_t)4096);
+		uint8_t *page = (uint8_t *)addr;
+		lck_mtx_lock(&jackpotlte_emmc_lock);
+		err = a8_hx_read(a8_hx_entries[2].fork, ap->a_f_offset, page, n, &done);
+		lck_mtx_unlock(&jackpotlte_emmc_lock);
+		if (err || done != n) {
+			memset(page, 0, 4096);
+			err = EIO;
+		} else {
+			memset(page + n, 0, 4096 - n);
+		}
+		if (ubc_upl_unmap(pl) != KERN_SUCCESS) {
+			err = EIO;
+		}
+	}
+	if (!(ap->a_flags & UPL_NOCOMMIT)) {
+		if (err) {
+			ubc_upl_abort_range(pl, ap->a_pl_offset, (upl_size_t)ap->a_size,
+			    UPL_ABORT_FREE_ON_EMPTY | UPL_ABORT_ERROR);
+		} else if (ubc_upl_commit_range(pl, 0, 4096,
+		    UPL_COMMIT_FREE_ON_EMPTY | UPL_COMMIT_CLEAR_DIRTY) != KERN_SUCCESS) {
+			err = EIO;
+		}
+	}
+	if (!err) {
+		a8_hx_pageins++;
+	}
+	return err;
+}
+
 static int
 a8_hx_vopen(struct vnop_open_args *ap)
 {
@@ -141,6 +193,7 @@ static const struct vnodeopv_entry_desc a8_hx_operations[] = {
 	A8_OP(open, a8_hx_vopen),
 	A8_OP(close, nop_close),
 	A8_OP(read, a8_hx_vread),
+	A8_OP(pagein, a8_hx_pagein),
 	A8_OP(fsync, nop_fsync),
 	A8_OP(inactive, nop_inactive),
 	A8_OP(reclaim, a8_hx_reclaim),
@@ -295,6 +348,63 @@ a8_hx_stream(vnode_t vp, vfs_context_t ctx)
 	return a8_hx_sample(vp, 541600, 64, 0, 0);
 }
 
+/* Ask the vnode pager to fill an absent page and read it back from UBC.
+ * Never fall back to the streaming read if a page is missing. */
+static int
+a8_hx_check_page(vnode_t vp, off_t offset, uint32_t expected)
+{
+	static uint8_t page[4096];
+	int status = -1, remaining = sizeof(page);
+	unsigned int before = a8_hx_pageins;
+	a8_hx_paging = vp;
+	int err = vnode_pagein(vp, NULL, 0, offset, sizeof(page), UPL_IOSYNC, &status);
+	a8_hx_paging = NULLVP;
+	if (err || status || a8_hx_pageins != before + 1) {
+		return EIO;
+	}
+	uio_t uio = uio_create(1, offset, UIO_SYSSPACE, UIO_READ);
+	if (!uio) {
+		return ENOMEM;
+	}
+	memset(page, 0xa5, sizeof(page));
+	err = uio_addiov(uio, CAST_USER_ADDR_T(page), sizeof(page));
+	if (!err) {
+		err = cluster_copy_ubc_data(vp, uio, &remaining, 0);
+	}
+	if (!err && (remaining || uio_resid(uio) ||
+	    (emmc_crc32(~0u, page, sizeof(page)) ^ ~0u) != expected)) {
+		err = EIO;
+	}
+	uio_free(uio);
+	if (offset == 540672) {
+		for (size_t i = 928; i < sizeof(page); i++) {
+			if (page[i]) {
+				return EIO;
+			}
+		}
+	}
+	return err;
+}
+
+static int
+a8_hx_pages(vnode_t vp)
+{
+	if (PAGE_SIZE != 4096 || ubc_getsize(vp) != 541600) {
+		return EINVAL;
+	}
+	sweet_early_mark(344, "v50 UBC first page");
+	int err = a8_hx_check_page(vp, 0, 0xad73af8eu);
+	if (!err) {
+		sweet_early_mark(345, "v50 UBC middle page");
+		err = a8_hx_check_page(vp, 270336, 0xb1b6ca06u);
+	}
+	if (!err) {
+		sweet_early_mark(346, "v50 UBC last page");
+		err = a8_hx_check_page(vp, 540672, 0xc71c0011u);
+	}
+	return err;
+}
+
 /* Only after devfs_kernel_mount succeeds. Creating a link in the devfs
  * template before its first mount can overflow the zero-sized event log.
  * Follow mkdir1at's non-compound path for one empty, in-memory directory. */
@@ -304,34 +414,46 @@ a8_hx_mountpoint(vfs_context_t ctx)
 	struct nameidata nd;
 	struct vnode_attr va;
 	char fsname[MFSNAMELEN];
-	NDINIT(&nd, CREATE, OP_MKDIR, LOCKPARENT | WILLBEDIR, UIO_SYSSPACE,
-	    CAST_USER_ADDR_T(A8_HX_PATH), ctx);
-	emmc_mount_detail = "v49 devfs lookup failed";
-	int err = namei(&nd);
+	vnode_t dev = NULLVP;
+	/* MockFS only resolves LOOKUP. A CREATE starting at / cannot
+	 * traverse its dev component. Anchor just the leaf in live devfs. */
+	emmc_mount_detail = "v50 /dev lookup failed";
+	int err = vnode_lookup("/dev", VNODE_LOOKUP_NOFOLLOW, &dev, ctx);
 	if (err) {
 		return err;
 	}
+	vfs_name(vnode_mount(dev), fsname);
+	if (strncmp(fsname, "devfs", sizeof(fsname)) != 0) {
+		emmc_mount_detail = "v50 parent is not devfs";
+		vnode_put(dev);
+		return ENODEV;
+	}
+	sweet_early_mark(342, "v50 devfs root verified");
+	NDINIT(&nd, CREATE, OP_MKDIR, USEDVP | LOCKPARENT | WILLBEDIR,
+	    UIO_SYSSPACE, CAST_USER_ADDR_T("a8hx"), ctx);
+	nd.ni_dvp = dev;
+	emmc_mount_detail = "v50 devfs leaf lookup failed";
+	err = namei(&nd);
+	if (err) {
+		vnode_put(dev);
+		return err;
+	}
 	vnode_t parent = nd.ni_dvp, child = nd.ni_vp;
-	if (child || !parent) {
-		emmc_mount_detail = "v49 mountpoint unavailable";
+	if (child || parent != dev) {
+		emmc_mount_detail = "v50 mountpoint unavailable";
 		err = EEXIST;
 		goto out;
 	}
-	vfs_name(vnode_mount(parent), fsname);
-	if (strncmp(fsname, "devfs", sizeof(fsname)) != 0) {
-		emmc_mount_detail = "v49 parent is not devfs";
-		err = ENODEV;
-		goto out;
-	}
+	sweet_early_mark(343, "v50 new devfs leaf verified");
 	VATTR_INIT(&va);
 	VATTR_SET(&va, va_type, VDIR);
 	VATTR_SET(&va, va_mode, 0500);
-	emmc_mount_detail = "v49 mkdir authorization failed";
+	emmc_mount_detail = "v50 mkdir authorization failed";
 	err = vn_authorize_mkdir(parent, &nd.ni_cnd, &va, ctx, NULL);
 	if (err) {
 		goto out;
 	}
-	emmc_mount_detail = "v49 devfs mkdir failed";
+	emmc_mount_detail = "v50 devfs mkdir failed";
 	err = vn_create(parent, &child, &nd, &va, 0, 0, NULL, ctx);
 	if (!err && !child) {
 		err = EIO;
@@ -352,7 +474,16 @@ out:
 	if (parent) {
 		vnode_put(parent);
 	}
+	vnode_put(dev);
 	return err;
+}
+
+static void
+a8_hx_error(int err)
+{
+	static char label[48];
+	snprintf(label, sizeof(label), "%s (%d)", emmc_mount_detail, err);
+	emmc_mount_detail = label;
 }
 
 static void
@@ -361,65 +492,77 @@ a8_hx_mount_probe(void)
 	vfs_context_t ctx = vfs_context_kernel();
 	vnode_t vp = NULLVP;
 	bool ok = false;
+	int unmount_err;
 	emmc_mount_stage = 339;
-	sweet_early_mark(340, "v49 creating devfs mountpoint");
+	sweet_early_mark(340, "v50 creating devfs mountpoint");
 	int err = a8_hx_mountpoint(ctx);
 	if (err) {
-		printf("A8: %s (error %d)\n", emmc_mount_detail, err);
+		a8_hx_error(err);
 		return;
 	}
-	sweet_early_mark(341, "v49 empty mountpoint ready");
-	sweet_early_mark(330, "v49 mounting a8hx read-only");
-	emmc_mount_detail = "v49 kernel_mount failed";
+	sweet_early_mark(341, "v50 empty mountpoint ready");
+	sweet_early_mark(330, "v50 mounting a8hx read-only");
+	emmc_mount_detail = "v50 kernel_mount failed";
 	err = kernel_mount("a8hx", NULLVP, NULLVP, A8_HX_PATH, NULL, 0, A8_HX_FLAGS, 0, ctx);
 	if (err || !a8_hx_mp) {
-		printf("A8: kernel_mount error %d\n", err);
+		a8_hx_error(err ? err : EIO);
 		return;
 	}
-	sweet_early_mark(331, "v49 a8hx mounted");
-	emmc_mount_detail = "v49 path case check failed";
+	sweet_early_mark(331, "v50 a8hx mounted");
+	emmc_mount_detail = "v50 path case check failed";
 	err = vnode_lookup(A8_HX_PATH "/sbin/Launchd", VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
 	if (!err) {
 		vnode_put(vp);
+		err = EEXIST;
 		goto out;
 	}
 	if (err != ENOENT) {
 		goto out;
 	}
-	sweet_early_mark(332, "v49 wrong case ENOENT");
-	emmc_mount_detail = "v49 open failed";
+	sweet_early_mark(332, "v50 wrong case ENOENT");
+	emmc_mount_detail = "v50 open failed";
 	err = vnode_open(A8_HX_PATH "/sbin/launchd", FREAD, 0, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
 	if (err) {
 		goto out;
 	}
-	sweet_early_mark(333, "v49 mounted file open OK");
-	emmc_mount_detail = "v49 mounted vnode mismatch";
+	sweet_early_mark(333, "v50 mounted file open OK");
+	emmc_mount_detail = "v50 mounted vnode mismatch";
+	err = EIO;
 	if (vnode_mount(vp) == a8_hx_mp && vnode_fsnode(vp) == &a8_hx_entries[2]) {
-		sweet_early_mark(334, "v49 mounted vnode verified");
-		emmc_mount_detail = "v49 full read or EOF failed";
+		sweet_early_mark(334, "v50 mounted vnode verified");
+		emmc_mount_detail = "v50 full read or EOF failed";
 		err = a8_hx_stream(vp, ctx);
 		if (!err) {
-			sweet_early_mark(335, "v49 all 541600 bytes and EOF OK");
-			ok = true;
+			sweet_early_mark(335, "v50 all 541600 bytes and EOF OK");
+			emmc_mount_detail = "v50 UBC page check failed";
+			err = a8_hx_pages(vp);
+			if (!err) {
+				sweet_early_mark(347, "v50 UBC pages and EOF PASS");
+				ok = true;
+			}
 		}
 	}
-	if (vnode_close(vp, FREAD, ctx)) {
-		emmc_mount_detail = "v49 close failed";
+	int close_err = vnode_close(vp, FREAD, ctx);
+	if (close_err) {
+		err = close_err;
+		emmc_mount_detail = "v50 close failed";
 		ok = false;
 	} else {
-		sweet_early_mark(336, "v49 file closed");
+		sweet_early_mark(336, "v50 file closed");
 	}
 out:
-	if (vfs_unmountbyfsid(&a8_hx_fsid, 0, ctx) || a8_hx_mp) {
-		emmc_mount_detail = "v49 unmount failed";
+	unmount_err = vfs_unmountbyfsid(&a8_hx_fsid, 0, ctx);
+	if (unmount_err || a8_hx_mp) {
+		emmc_mount_detail = "v50 unmount failed";
+		a8_hx_error(unmount_err ? unmount_err : EIO);
 		return;
 	}
-	sweet_early_mark(337, "v49 a8hx unmounted");
+	sweet_early_mark(337, "v50 a8hx unmounted");
 	if (ok) {
 		emmc_mount_stage = 338;
-		emmc_mount_detail = "v49 mounted file read PASS";
+		emmc_mount_detail = "v50 mounted read and UBC PASS";
 	} else {
-		printf("A8: %s (error %d)\n", emmc_mount_detail, err);
+		a8_hx_error(err);
 	}
 }
 
