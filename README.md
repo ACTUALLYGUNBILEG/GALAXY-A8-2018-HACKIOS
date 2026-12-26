@@ -4,11 +4,13 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
+**[v51 is installed](docs/bringup-plan.md#v51-installation) on the SM-A530N.** The BOOT readback matched. The [new test](docs/bringup-plan.md#v51-pid-1-reads-and-dyld-mapping) asks our diagnostic PID 1 to read launchd and compare all 922,912 bytes of dyld with a read-only mapping. The phone result is pending. Look for stages 352 and 270.
+
 **[v50 passed on the SM-A530N](docs/bringup-plan.md#v50-device-result).** XNU mounted the secondary volume, verified 541,600 bytes of launchd and three cached pages, then unmounted it. The diagnostic PID 1 on md0 resumed its heartbeat. Apple launchd has yet to run.
 
 **[v49 passed the panic site](docs/bringup-plan.md#v49-device-result) on the SM-A530N.** The file tests passed at 320 and 328 and the diagnostic heartbeat resumed at 270. Stage 339 reported a devfs lookup failure before the secondary mount. Apple launchd has yet to run.
 
-**[v48 panicked after stage 264](docs/bringup-plan.md#v48-device-result).** The four file checks passed, then early devfs link creation overflowed its event log. The PC simulation missed this failure. Use v47 for rollback.
+**[v48 panicked after stage 264](docs/bringup-plan.md#v48-device-result).** The four file checks passed, then early devfs link creation overflowed its event log. The PC simulation missed this failure. The v50 and v47 backups are available for rollback.
 
 **[v47 passed on the SM-A530N](docs/bringup-plan.md#v47-device-result).** The phone confirmed the four catalog checks (320), private vnode reads (328), the bounded BOOT read (269) and the diagnostic heartbeat (270). XNU read bytes from Apple's launchd. The project's own PID 1 still runs from the RAM disk.
 
@@ -99,7 +101,7 @@ The target is a working iOS 16.7.16 boot by December 31, 2026. A separate [16 Gi
 - [A8 XNU override script](tools/apply_jackpotlte_xnu.py): sets A530N CPU/framebuffer/timer values and enables the bundled pthread provider for the A5XELTE-derived build.
 - [GitHub Actions XNU build](.github/workflows/jackpotlte-xnu.yml) and [build notes](docs/build-on-github-actions.md): pull request, `main` push, or manual macOS/Xcode build of the diagnostic kernel and HFS+ root disk; it does not package Samsung BOOT or flash the phone.
 - Files under `outputs/` are local build and device artifacts and are excluded from Git. This directory includes the TWRP BOOT readback, experimental BOOT images, linked kernels, raw handoff payloads, and ADTs; do not publish device backups or proprietary firmware.
-- Current BOOT readback (`outputs/jackpotlte-current-boot-twrp.img`): read from `BOOT` in TWRP; preserves the current experimental state, not stock firmware.
+- Early BOOT readback (`outputs/jackpotlte-current-boot-twrp.img`): read from `BOOT` in TWRP; preserves an early experimental state. See the installation log for the latest readback.
 - Unsigned probe BOOT candidate (`outputs/jackpotlte-probe-twrp-candidate.img`): image used for the first live run; it halts on the diagnostic screen. Before a new BOOT write, make and verify a TWRP backup of the current BOOT partition to removable storage; this is not a stock restore.
 - Probe v2 RAM-map candidate (`outputs/jackpotlte-probe-v2-rammap.img`): ran successfully and displayed three `/memory` banks from the live FDT.
 - Probe v3.1 reservation diagnostic (`outputs/jackpotlte-probe-v3.1-fdt-diagnostic.img`): built from the same stock BOOT ramdisk and DTBH as v2; completed FDT parsing on-device and contains no storage writes.

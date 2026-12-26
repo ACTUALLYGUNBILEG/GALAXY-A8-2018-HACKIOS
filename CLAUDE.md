@@ -12,11 +12,25 @@ There is no device evidence of Apple services or SpringBoard running.
 
 ### Current test
 
+[v51 installation](docs/bringup-plan.md#v51-installation) used
+[build #86](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51935195472).
+The full BOOT readback starts with `08228abd9ee33895`. Awaiting the
+phone display. The v50 fallback is
+`outputs/jackpotlte-v50-boot-32MiB-readback.img` with SHA-256
+`4b2b94f9bc34ba249771e8dad2d96287f31fa45d5aa167a8aa737d0de8edf033`.
+
+[v51 stage guide](docs/bringup-plan.md#v51-pid-1-reads-and-dyld-mapping).
+PID 1 on md0 reads launchd, then compares the dyld read stream with a
+read-only mapping. Look for **348, 349, 350, 351, 352 and 270**. On
+failure record the full 339 or 353 line, the preceding stage and any
+panic. A stop after 351 puts the first mapping accesses in scope.
+The probe keeps a8hx mounted after the kernel checks.
+
 [v50 passed on the A8](docs/bringup-plan.md#v50-device-result).
 The iPhoneOS kernel mounted a8hx, rejected the wrong case, read all
 541,600 launchd bytes, checked three UBC pages and EOF, closed the file
 and unmounted. The photos show both 338 and 270. This was a kernel
-read before the diagnostic started. Next test access from userspace.
+read before the diagnostic started. v51 adds userspace access.
 Use the verified v50 BOOT backup for rollback.
 
 The owner reported **320 HFSX four files PASS and 270 heartbeat** on
@@ -33,7 +47,7 @@ then shows 271, 269 and 270. XNU exercised private vnodes for
 [v48 panicked after 264](docs/bringup-plan.md#v48-device-result).
 The catalog passed at 320. The early hard link could overflow the
 devfs event log before any devfs mount. The simulator missed that
-failure. Use v47 for rollback.
+failure. The v47 backup also predates that panic.
 
 [v49 device result](docs/bringup-plan.md#v49-device-result) on December 26
 confirmed 254, 320, 328 and 270. The phone reached 340 then 339
@@ -105,7 +119,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
   at `74ae7a1`. Panicked before 265. Do not use for recovery.
   The BOOT image SHA-256 starts `93c28e3573f97e24`. The full
   partition backup `outputs/jackpotlte-v48-boot-32MiB-readback.img`
-  starts `b76aa7ccf6ad6541`. Retain v47 as the last confirmed phone pass.
+  starts `b76aa7ccf6ad6541`. Retain v47 as an additional fallback behind v50.
   The [build and test record](docs/bringup-plan.md#v48-build-and-verification)
   separates simulator results from device observations.
 
@@ -123,7 +137,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
 - **The existing 16 GiB test copy has a modified launch cache.** The
   [read-only comparison](docs/bringup-plan.md#launch-configuration-comparison)
   found two omitted jobs and seven changed entries relative to OS.dmg.
-  v46 through v50 inspect its catalog during the md0 test. These
+  v46 through v51 inspect its catalog during the md0 test. These
   diagnostics do not use the launch configuration.
 - **PC only.** `ios16-root-original-launch.img` (SHA-256
   `49ec179382565256769f6d07d017dab006fbb64eaf2309f6eeb195684effbb0b`)
@@ -152,7 +166,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
   `--verify` checks the complete file. [Layout verification](tools/check_jackpotlte_layout.py)
   samples the map with the linked kernel on the PC. Its default mode
   models unmount in memory. `--unmounted` requires real clean metadata.
-  The file-root and v46 through v50 installers verify the file.
+  The file-root and v46 through v51 installers verify the file.
   The v45 control does not use it.
 - Keep firmware, images, Apple binaries, backups, photos and device
   identifiers outside Git. Do not reinstall v44. Confirm owner

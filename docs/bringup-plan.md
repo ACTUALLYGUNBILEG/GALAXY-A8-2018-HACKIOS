@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -2231,6 +2231,131 @@ pages through UBC. The file closed and a8hx unmounted. The repeated
 338 is a status replay. After the first md0 attempt returned ENOENT,
 another returned zero at 310, 311 and 312. Stages 251, 271, 269 and 270
 show the project's diagnostic running. Apple launchd remained data.
+
+### v51 PID 1 reads and dyld mapping
+
+The [static diagnostic](../shim/jackpotlte/diag-init.S) still starts
+from MockFS on md0. After the v50 kernel checks, the [driver](../tools/jackpotlte_vnode.h)
+closes the kernel file and keeps the read-only secondary mount and
+extent map for PID 1. On failure it drops the map and attempts to unmount
+if mounted. The BOOT node still exposes just its first 4 KiB. The file
+image never becomes a block device. There is no executable mapping or
+Apple process in this test.
+
+The only regular files exposed are `/dev/a8hx/sbin/launchd` and
+`/dev/a8hx/usr/lib/dyld`. Each component resolves through the 20H392
+catalog. The kernel validates the file type, mode, owner, link count
+and size. Open and read use the caller's VFS context. The pager
+handles page-aligned subranges of the page list and zeroes the last
+partial page after the file data. The test requests a private read-only
+mapping of dyld. It compares every byte with a separate read stream,
+checks the expected CRC32 and EOF, and inspects the remaining 2,784
+bytes in the last 4 KiB page. A mapping fault can still kill PID 1
+before it can print an error.
+
+| Stage | Evidence |
+| --- | --- |
+| 335, 347, 336 | Kernel read, three cached pages and close passed |
+| 348 | Secondary view retained after the checks. Replayed at first console write |
+| 339 | Kernel probe stopped. Record the full detail and errno. A following 353 may be a consequence |
+| 349 | PID 1 read 541,600 bytes of launchd, checked EOF and CRC32 `0dfa29ee`, then closed it |
+| 350 | PID 1 opened dyld |
+| 351 | mmap returned. File pages may still fault |
+| 352 | PID 1 compared 922,912 dyld bytes, checked CRC32 `7ee75892`, EOF, padding, munmap and close |
+| 353 | One operation failed. Record the full message and the previous stage |
+| 270 | Heartbeat resumed. Check for both 352 and 270 |
+
+The expected success path skips 337 and 338. Stage 337 now indicates
+cleanup after an earlier failure. The first md0 execution attempt may
+still report ENOENT at stage 310. Use the subsequent result and the
+PID 1 markers. Capture both ends of the display because the text wraps.
+
+#### Host cache coverage
+
+[The cache test](../tools/check_jackpotlte_cache_reads.py) calls the
+linked ARM64 catalog lookup and file reader in Unicorn. It supplies
+the local HFSX image through an identity extent and simulated sector
+reads. Python resolves the inodes and interprets the mapping tables
+and Mach-O load commands. The test checks both HFSX aliases, the
+runtime member UUIDs, the main cache CRC, and the first and final
+4 KiB of each runtime file. It excludes the separate symbols file.
+
+The v50 and v51 readers reached the main cache and all 42 subcaches. The
+two direct imports of launchd are libSystem.B.dylib and libobjc.A.dylib.
+The load commands of those two and the 34 indirect required libraries
+are in subcaches 01, 03, 05, 09, 11, 13, 19, 21, 25, 33 and 37.
+This locates headers only. Binding, slide information, data and linkedit
+can require other members. The A8 has yet to map the shared cache.
+A follow-up can exercise read-only on-device cache lookups and bounded
+page reads using these results. Full root authentication and platform
+protection services remain separate requirements.
+
+#### v51 build and verification
+
+[Build #86](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51935195472)
+used source `5971dad1c79c5d5b98d4003edf9c29c801ffb660`. The
+[host tests](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/306638cc1a5f91fa87ca3e4e83d0e2dfd189b6ff)
+also cover this build. The CI artifact matched GitHub's digest and the
+diagnostic matched a separate ARM64 build byte for byte. Use the v34 loader
+and v28 eMMC ADT with the kernel and raw diagnostic from #86.
+The boot arguments were `debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT a8catalog=1`.
+
+Use the [v46 packaging sequence](#build-and-verification) with the
+source above, run ID `51935195472` and the following variables. ZIP
+timestamps can differ.
+
+```sh
+ci=outputs/jackpotlte-ci86
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+out=outputs/jackpotlte-xnu-v51-iphoneos-dyld
+name='v51 A530N iPhoneOS 16 dyld probe'
+```
+
+After packaging, run the additional userspace and cache checks
+with the same local 20H392 reference in `image`.
+
+```sh
+python3 tools/check_jackpotlte_diag.py "$init" "$out.img" --root "$image"
+python3 tools/check_jackpotlte_cache_reads.py "$kernel" "$image"
+```
+
+| Component | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI artifact 17908105457 | 14,641,426 | `23e2a46cfe77eab7e610f2abef8cefccae7fff9b8f74200b21eb2b1311b7bc6f` |
+| iPhoneOS kernel | 16,369,472 | `7a870eb441b23926ed6cde28eadd6a7dd2c8655e2a0200cfd592518f8d53360e` |
+| Static PID 1 | 16,635 | `3b9b03380b6b76febf805e2be800ead8d667fffda7a104c14560fc2fe8ffe44d` |
+| Payload | 15,768,784 | `1caa832647f03560275f03055ca273ea5245c51cf1e8c7ab5e754e85e39470bc` |
+| BOOT image | 16,693,264 | `400c07f5a543734531eb57982a2d3ec25e5261b4348e18361f8889b14d456819` |
+| TWRP ZIP | 6,207,034 | `d6a29f548658254be3a708e4374126afa60c1153416687d4e3a2cf8d70d4a6f8` |
+
+Local package `outputs/jackpotlte-xnu-v51-iphoneos-dyld-twrp.zip`.
+The package verifier compared the embedded components against the
+build. The installer simulation and 35 unit tests passed. The
+[PID 1 test](../tools/check_jackpotlte_diag.py) with `--root` exercised
+the actual diagnostic in an emulator using both reference files and
+11 injected failures. The [layout test](../tools/check_jackpotlte_layout.py)
+sampled 529 p25 blocks from the A8 and ran the linked kernel functions
+with simulated I/O, including a changed launchd sector, a bad vnode
+range and 14 mount and paging failures. The first run modeled clean
+unmount in RAM. The [cache test](../tools/check_jackpotlte_cache_reads.py)
+also passed with #86. None of these PC checks establishes phone execution.
+
+#### v51 installation
+
+On December 26, 2026, TWRP on the SM-A530N verified the existing
+17,179,869,184-byte `/data/a8ios16.img` (SHA-256
+`8d6c7cc54a795e6b730bd58a1b056948a0edd6869cf73522332ba29153deec32`).
+The original BOOT partition matched the [v50 backup](#v50-device-result).
+The updater wrote only BOOT, verified the image prefix and returned zero.
+The full 32 MiB partition matched the new image followed by the old tail.
+The PC read it again after cleanly unmounting /data and saved
+`outputs/jackpotlte-v51-boot-32MiB-readback.img` with SHA-256
+`08228abd9ee33895d8b196915e66b057b988345da16b6575ecf5f7dd3da7ae87`.
+The second layout test passed with p25 cleanly unmounted, using
+529 sampled blocks and unchanged on-disk metadata. After a final BOOT
+comparison, the PC sent the reboot request and recovery ADB disconnected.
+The display result is pending. Keep the v50 backup for rollback.
 
 ### iOS 20H392 root-image preparation
 
