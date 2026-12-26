@@ -1,6 +1,6 @@
-/* One boot-only, kernel-only HFSX path. Exercise private operations first,
- * then mount and traverse the same path through XNU before starting PID 1.
- * No executable mapping, block mapping, mutation or userspace I/O. */
+/* Boot-only, read-only HFSX diagnostic. Keep the two-path secondary
+ * mount for the static md0 PID 1 only if the kernel self-test succeeds.
+ * No mountroot, executable mapping, block mapping or mutation. */
 #include <sys/fcntl.h>
 #include <sys/mount_internal.h>
 #include <sys/ubc.h>
@@ -10,18 +10,34 @@
 
 static int (**a8_hx_ops)(void *);
 static mount_t a8_hx_mp;
-static bool a8_hx_active;
+static bool a8_hx_active, a8_hx_user;
 static vnode_t a8_hx_paging;
 static unsigned int a8_hx_pageins;
 static struct a8_hx_entry {
 	uint32_t cnid;
 	uint8_t fork[80];
-} a8_hx_entries[3];
+} a8_hx_entries[6];
+
+static bool
+a8_hx_file(struct a8_hx_entry *entry)
+{
+	return entry == &a8_hx_entries[2] || entry == &a8_hx_entries[5];
+}
+
+static bool
+a8_hx_pid1(vfs_context_t ctx)
+{
+	if (!a8_hx_user || !a8_hx_mp || !ctx) {
+		return false;
+	}
+	proc_t p = vfs_context_proc(ctx);
+	return p && proc_pid(p) == 1;
+}
 
 static int
 a8_hx_create(mount_t mp, struct a8_hx_entry *entry, vnode_t *out)
 {
-	bool file = entry == &a8_hx_entries[2];
+	bool file = a8_hx_file(entry);
 	struct vnode_fsparam p = {
 		.vnfs_mp = mp, .vnfs_vtype = file ? VREG : VDIR,
 		.vnfs_str = "a8hx", .vnfs_fsnode = entry,
@@ -32,37 +48,56 @@ a8_hx_create(mount_t mp, struct a8_hx_entry *entry, vnode_t *out)
 	return vnode_create(VNCREATE_FLAVOR, VCREATESIZE, &p, out);
 }
 
-/* The three static entries are reserved for this single boot probe.
- * Never hold the controller lock across vnode_create or uiomove. */
+/* The only paths are sbin/launchd and usr/lib/dyld. Check each catalog
+ * record under the controller lock and keep published records immutable. */
 static int
 a8_hx_vlookup(struct vnop_lookup_args *ap)
 {
 	struct a8_hx_entry *dir = vnode_fsnode(ap->a_dvp);
 	struct componentname *cn = ap->a_cnp;
 	const uint8_t *rec = NULL;
-	bool file = dir == &a8_hx_entries[1];
 	*ap->a_vpp = NULLVP;
-	if (!a8_hx_active || cn->cn_nameiop != LOOKUP || !vfs_context_iskernel(ap->a_context) ||
-	    (!file && dir != &a8_hx_entries[0]) || cn->cn_namelen <= 0 || cn->cn_namelen > 255) {
+	if (!a8_hx_active || cn->cn_nameiop != LOOKUP ||
+	    (!vfs_context_iskernel(ap->a_context) && !a8_hx_pid1(ap->a_context)) ||
+	    cn->cn_namelen <= 0 || cn->cn_namelen > 255) {
 		return EINVAL;
 	}
-	if (file ? (cn->cn_namelen != 7 ||
-	    (memcmp(cn->cn_nameptr, "launchd", 7) && memcmp(cn->cn_nameptr, "Launchd", 7))) :
-	    (cn->cn_namelen != 4 || memcmp(cn->cn_nameptr, "sbin", 4))) {
+	unsigned index;
+#define A8_CHILD(parent, name) (dir == &a8_hx_entries[parent] && \
+	cn->cn_namelen == (int)sizeof(name) - 1 && !memcmp(cn->cn_nameptr, name, sizeof(name) - 1))
+	if (A8_CHILD(0, "sbin")) {
+		index = 1;
+	} else if (A8_CHILD(1, "launchd") || A8_CHILD(1, "Launchd")) {
+		index = 2;
+	} else if (a8_hx_user && A8_CHILD(0, "usr")) {
+		index = 3;
+	} else if (a8_hx_user && A8_CHILD(3, "lib")) {
+		index = 4;
+	} else if (a8_hx_user && A8_CHILD(4, "dyld")) {
+		index = 5;
+	} else {
 		return ENOENT;
 	}
-	struct a8_hx_entry *child = file ? &a8_hx_entries[2] : &a8_hx_entries[1];
+#undef A8_CHILD
+	struct a8_hx_entry *child = &a8_hx_entries[index];
+	bool file = a8_hx_file(child);
 	lck_mtx_lock(&jackpotlte_emmc_lock);
 	int err = a8_hx_lookup(a8_hx.root, dir->cnid, cn->cn_nameptr,
 	    (size_t)cn->cn_namelen, file ? 2 : 1, &rec);
-	if (!err && file && cn->cn_nameptr[0] != 'l') {
+	if (!err && index == 2 && cn->cn_nameptr[0] != 'l') {
 		err = EINVAL;
 	}
 	if (!err && file && (a8_be32(rec + 32) || a8_be16(rec + 42) != 0100755 ||
-	    a8_be32(rec + 44) != 1 || a8_be32(rec + 88) || a8_be32(rec + 92) != 541600)) {
+	    a8_be32(rec + 44) != 1 || a8_be32(rec + 88) ||
+	    a8_be32(rec + 92) != (index == 2 ? 541600u : 922912u))) {
 		err = EINVAL;
 	}
-	if (!err) {
+	if (!err && child->cnid) {
+		if (child->cnid != a8_be32(rec + 8) ||
+		    (file && memcmp(child->fork, rec + 88, sizeof(child->fork)))) {
+			err = EIO;
+		}
+	} else if (!err) {
 		child->cnid = a8_be32(rec + 8);
 		if (file) {
 			memcpy(child->fork, rec + 88, sizeof(child->fork));
@@ -81,8 +116,9 @@ a8_hx_vread(struct vnop_read_args *ap)
 	struct a8_hx_entry *file = vnode_fsnode(ap->a_vp);
 	uio_t uio = ap->a_uio;
 	uint8_t buf[512];
-	if (!a8_hx_active || file != &a8_hx_entries[2] || uio_rw(uio) != UIO_READ ||
-	    uio_isuserspace(uio) || uio_resid(uio) < 0 || uio_resid(uio) > 4096) {
+	if (!a8_hx_active || !a8_hx_file(file) || uio_rw(uio) != UIO_READ ||
+	    (uio_isuserspace(uio) && !a8_hx_pid1(ap->a_context)) ||
+	    uio_resid(uio) < 0 || uio_resid(uio) > 4096) {
 		return EINVAL;
 	}
 	while (uio_resid(uio)) {
@@ -101,8 +137,8 @@ a8_hx_vread(struct vnop_read_args *ap)
 	return 0;
 }
 
-/* The diagnostic faults one previously unread page at a time. The pager
- * supplies a UPL. Do not export an eMMC strategy or map file slack. */
+/* The kernel samples one launchd page. The user mapping of dyld can
+ * fault clustered runs, including subranges of a larger page list. */
 static int
 a8_hx_pagein(struct vnop_pagein_args *ap)
 {
@@ -112,25 +148,28 @@ a8_hx_pagein(struct vnop_pagein_args *ap)
 	if (!pl) {
 		return EINVAL;
 	}
-	if (ap->a_vp == a8_hx_paging && a8_hx_paging && a8_hx_active &&
-	    vnode_mount(ap->a_vp) == a8_hx_mp && a8_hx_mp &&
-	    vnode_fsnode(ap->a_vp) == &a8_hx_entries[2] &&
-	    ap->a_size == 4096 && !ap->a_pl_offset && ap->a_f_offset >= 0 &&
-	    ap->a_f_offset < 541600 && !(ap->a_f_offset & 4095) &&
-	    ubc_upl_map(pl, &addr) == KERN_SUCCESS) {
+	struct a8_hx_entry *file = vnode_fsnode(ap->a_vp);
+	bool sample = a8_hx_paging && ap->a_vp == a8_hx_paging &&
+	    file == &a8_hx_entries[2] && ap->a_size == 4096 && !ap->a_pl_offset;
+	bool dyld = a8_hx_user && file == &a8_hx_entries[5];
+	if ((sample || dyld) && a8_hx_active && a8_hx_mp && vnode_mount(ap->a_vp) == a8_hx_mp &&
+	    ap->a_f_offset >= 0 && ap->a_f_offset < a8_be32(file->fork + 4) &&
+	    !(ap->a_f_offset & 4095) && !(ap->a_pl_offset & 4095) &&
+	    ap->a_size && ap->a_size <= 1048576 && !(ap->a_size & 4095) &&
+	    ubc_upl_map_range(pl, ap->a_pl_offset, ap->a_size, VM_PROT_DEFAULT, &addr) == KERN_SUCCESS) {
 		size_t done = 0;
-		size_t n = MIN((size_t)(541600 - ap->a_f_offset), (size_t)4096);
+		size_t n = MIN((size_t)(a8_be32(file->fork + 4) - ap->a_f_offset), ap->a_size);
 		uint8_t *page = (uint8_t *)addr;
 		lck_mtx_lock(&jackpotlte_emmc_lock);
-		err = a8_hx_read(a8_hx_entries[2].fork, ap->a_f_offset, page, n, &done);
+		err = a8_hx_read(file->fork, ap->a_f_offset, page, n, &done);
 		lck_mtx_unlock(&jackpotlte_emmc_lock);
 		if (err || done != n) {
-			memset(page, 0, 4096);
+			memset(page, 0, ap->a_size);
 			err = EIO;
 		} else {
-			memset(page + n, 0, 4096 - n);
+			memset(page + n, 0, ap->a_size - n);
 		}
-		if (ubc_upl_unmap(pl) != KERN_SUCCESS) {
+		if (ubc_upl_unmap_range(pl, ap->a_pl_offset, ap->a_size) != KERN_SUCCESS) {
 			err = EIO;
 		}
 	}
@@ -138,12 +177,12 @@ a8_hx_pagein(struct vnop_pagein_args *ap)
 		if (err) {
 			ubc_upl_abort_range(pl, ap->a_pl_offset, (upl_size_t)ap->a_size,
 			    UPL_ABORT_FREE_ON_EMPTY | UPL_ABORT_ERROR);
-		} else if (ubc_upl_commit_range(pl, 0, 4096,
+		} else if (ubc_upl_commit_range(pl, ap->a_pl_offset, (upl_size_t)ap->a_size,
 		    UPL_COMMIT_FREE_ON_EMPTY | UPL_COMMIT_CLEAR_DIRTY) != KERN_SUCCESS) {
 			err = EIO;
 		}
 	}
-	if (!err) {
+	if (!err && sample) {
 		a8_hx_pageins++;
 	}
 	return err;
@@ -152,11 +191,19 @@ a8_hx_pagein(struct vnop_pagein_args *ap)
 static int
 a8_hx_vopen(struct vnop_open_args *ap)
 {
-	if (!a8_hx_active || !vfs_context_iskernel(ap->a_context) ||
-	    vnode_mount(ap->a_vp) != a8_hx_mp || vnode_fsnode(ap->a_vp) != &a8_hx_entries[2]) {
+	if (!a8_hx_active || (!vfs_context_iskernel(ap->a_context) && !a8_hx_pid1(ap->a_context)) ||
+	    vnode_mount(ap->a_vp) != a8_hx_mp || !a8_hx_file(vnode_fsnode(ap->a_vp))) {
 		return EACCES;
 	}
-	return ap->a_mode == FREAD ? 0 : EROFS;
+	return (ap->a_mode & (FREAD | FWRITE)) == FREAD ? 0 : EROFS;
+}
+
+static int
+a8_hx_mmap_check(struct vnop_mmap_check_args *ap)
+{
+	return a8_hx_pid1(ap->a_context) && ap->a_flags == VM_PROT_READ &&
+	    vnode_mount(ap->a_vp) == a8_hx_mp && vnode_fsnode(ap->a_vp) == &a8_hx_entries[5] ?
+	    0 : EACCES;
 }
 
 static int
@@ -164,7 +211,7 @@ a8_hx_vgetattr(struct vnop_getattr_args *ap)
 {
 	struct vnode_attr *va = ap->a_vap;
 	struct a8_hx_entry *entry = vnode_fsnode(ap->a_vp);
-	bool file = entry == &a8_hx_entries[2];
+	bool file = a8_hx_file(entry);
 	if (!a8_hx_active || !entry) {
 		return ENXIO;
 	}
@@ -194,6 +241,8 @@ static const struct vnodeopv_entry_desc a8_hx_operations[] = {
 	A8_OP(close, nop_close),
 	A8_OP(read, a8_hx_vread),
 	A8_OP(pagein, a8_hx_pagein),
+	A8_OP(mmap_check, a8_hx_mmap_check),
+	A8_OP(mmap, nop_mmap),
 	A8_OP(fsync, nop_fsync),
 	A8_OP(inactive, nop_inactive),
 	A8_OP(reclaim, a8_hx_reclaim),
@@ -271,7 +320,7 @@ static int
 a8_hx_root(mount_t mp, vnode_t *out, vfs_context_t ctx)
 {
 	*out = NULLVP;
-	if (!a8_hx_active || mp != a8_hx_mp || !vfs_context_iskernel(ctx)) {
+	if (!a8_hx_active || mp != a8_hx_mp || (!vfs_context_iskernel(ctx) && !a8_hx_pid1(ctx))) {
 		return ENXIO;
 	}
 	return a8_hx_create(mp, &a8_hx_entries[0], out);
@@ -285,6 +334,7 @@ a8_hx_unmount(mount_t mp, __unused int flags, __unused vfs_context_t ctx)
 	}
 	int err = vflush(mp, NULLVP, 0);
 	if (!err) {
+		a8_hx_user = false;
 		a8_hx_mp = NULL;
 	}
 	return err;
@@ -301,7 +351,7 @@ a8_hx_stats(mount_t mp, struct vfs_attr *va, __unused vfs_context_t ctx)
 	VFSATTR_RETURN(va, f_blocks, A8_FILE_BLOCKS);
 	VFSATTR_RETURN(va, f_bfree, 0);
 	VFSATTR_RETURN(va, f_bavail, 0);
-	VFSATTR_RETURN(va, f_files, 3);
+	VFSATTR_RETURN(va, f_files, 6);
 	VFSATTR_RETURN(va, f_ffree, 0);
 	VFSATTR_RETURN(va, f_fsid, a8_hx_fsid);
 	return 0;
@@ -392,14 +442,14 @@ a8_hx_pages(vnode_t vp)
 	if (PAGE_SIZE != 4096 || ubc_getsize(vp) != 541600) {
 		return EINVAL;
 	}
-	sweet_early_mark(344, "v50 UBC first page");
+	sweet_early_mark(344, "v51 UBC first page");
 	int err = a8_hx_check_page(vp, 0, 0xad73af8eu);
 	if (!err) {
-		sweet_early_mark(345, "v50 UBC middle page");
+		sweet_early_mark(345, "v51 UBC middle page");
 		err = a8_hx_check_page(vp, 270336, 0xb1b6ca06u);
 	}
 	if (!err) {
-		sweet_early_mark(346, "v50 UBC last page");
+		sweet_early_mark(346, "v51 UBC last page");
 		err = a8_hx_check_page(vp, 540672, 0xc71c0011u);
 	}
 	return err;
@@ -417,22 +467,22 @@ a8_hx_mountpoint(vfs_context_t ctx)
 	vnode_t dev = NULLVP;
 	/* MockFS only resolves LOOKUP. A CREATE starting at / cannot
 	 * traverse its dev component. Anchor just the leaf in live devfs. */
-	emmc_mount_detail = "v50 /dev lookup failed";
+	emmc_mount_detail = "v51 /dev lookup failed";
 	int err = vnode_lookup("/dev", VNODE_LOOKUP_NOFOLLOW, &dev, ctx);
 	if (err) {
 		return err;
 	}
 	vfs_name(vnode_mount(dev), fsname);
 	if (strncmp(fsname, "devfs", sizeof(fsname)) != 0) {
-		emmc_mount_detail = "v50 parent is not devfs";
+		emmc_mount_detail = "v51 parent is not devfs";
 		vnode_put(dev);
 		return ENODEV;
 	}
-	sweet_early_mark(342, "v50 devfs root verified");
+	sweet_early_mark(342, "v51 devfs root verified");
 	NDINIT(&nd, CREATE, OP_MKDIR, USEDVP | LOCKPARENT | WILLBEDIR,
 	    UIO_SYSSPACE, CAST_USER_ADDR_T("a8hx"), ctx);
 	nd.ni_dvp = dev;
-	emmc_mount_detail = "v50 devfs leaf lookup failed";
+	emmc_mount_detail = "v51 devfs leaf lookup failed";
 	err = namei(&nd);
 	if (err) {
 		vnode_put(dev);
@@ -440,20 +490,20 @@ a8_hx_mountpoint(vfs_context_t ctx)
 	}
 	vnode_t parent = nd.ni_dvp, child = nd.ni_vp;
 	if (child || parent != dev) {
-		emmc_mount_detail = "v50 mountpoint unavailable";
+		emmc_mount_detail = "v51 mountpoint unavailable";
 		err = EEXIST;
 		goto out;
 	}
-	sweet_early_mark(343, "v50 new devfs leaf verified");
+	sweet_early_mark(343, "v51 new devfs leaf verified");
 	VATTR_INIT(&va);
 	VATTR_SET(&va, va_type, VDIR);
 	VATTR_SET(&va, va_mode, 0500);
-	emmc_mount_detail = "v50 mkdir authorization failed";
+	emmc_mount_detail = "v51 mkdir authorization failed";
 	err = vn_authorize_mkdir(parent, &nd.ni_cnd, &va, ctx, NULL);
 	if (err) {
 		goto out;
 	}
-	emmc_mount_detail = "v50 devfs mkdir failed";
+	emmc_mount_detail = "v51 devfs mkdir failed";
 	err = vn_create(parent, &child, &nd, &va, 0, 0, NULL, ctx);
 	if (!err && !child) {
 		err = EIO;
@@ -494,22 +544,22 @@ a8_hx_mount_probe(void)
 	bool ok = false;
 	int unmount_err;
 	emmc_mount_stage = 339;
-	sweet_early_mark(340, "v50 creating devfs mountpoint");
+	sweet_early_mark(340, "v51 creating devfs mountpoint");
 	int err = a8_hx_mountpoint(ctx);
 	if (err) {
 		a8_hx_error(err);
 		return;
 	}
-	sweet_early_mark(341, "v50 empty mountpoint ready");
-	sweet_early_mark(330, "v50 mounting a8hx read-only");
-	emmc_mount_detail = "v50 kernel_mount failed";
+	sweet_early_mark(341, "v51 empty mountpoint ready");
+	sweet_early_mark(330, "v51 mounting a8hx read-only");
+	emmc_mount_detail = "v51 kernel_mount failed";
 	err = kernel_mount("a8hx", NULLVP, NULLVP, A8_HX_PATH, NULL, 0, A8_HX_FLAGS, 0, ctx);
 	if (err || !a8_hx_mp) {
 		a8_hx_error(err ? err : EIO);
 		return;
 	}
-	sweet_early_mark(331, "v50 a8hx mounted");
-	emmc_mount_detail = "v50 path case check failed";
+	sweet_early_mark(331, "v51 a8hx mounted");
+	emmc_mount_detail = "v51 path case check failed";
 	err = vnode_lookup(A8_HX_PATH "/sbin/Launchd", VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
 	if (!err) {
 		vnode_put(vp);
@@ -519,25 +569,25 @@ a8_hx_mount_probe(void)
 	if (err != ENOENT) {
 		goto out;
 	}
-	sweet_early_mark(332, "v50 wrong case ENOENT");
-	emmc_mount_detail = "v50 open failed";
+	sweet_early_mark(332, "v51 wrong case ENOENT");
+	emmc_mount_detail = "v51 open failed";
 	err = vnode_open(A8_HX_PATH "/sbin/launchd", FREAD, 0, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
 	if (err) {
 		goto out;
 	}
-	sweet_early_mark(333, "v50 mounted file open OK");
-	emmc_mount_detail = "v50 mounted vnode mismatch";
+	sweet_early_mark(333, "v51 mounted file open OK");
+	emmc_mount_detail = "v51 mounted vnode mismatch";
 	err = EIO;
 	if (vnode_mount(vp) == a8_hx_mp && vnode_fsnode(vp) == &a8_hx_entries[2]) {
-		sweet_early_mark(334, "v50 mounted vnode verified");
-		emmc_mount_detail = "v50 full read or EOF failed";
+		sweet_early_mark(334, "v51 mounted vnode verified");
+		emmc_mount_detail = "v51 full read or EOF failed";
 		err = a8_hx_stream(vp, ctx);
 		if (!err) {
-			sweet_early_mark(335, "v50 all 541600 bytes and EOF OK");
-			emmc_mount_detail = "v50 UBC page check failed";
+			sweet_early_mark(335, "v51 all 541600 bytes and EOF OK");
+			emmc_mount_detail = "v51 UBC page check failed";
 			err = a8_hx_pages(vp);
 			if (!err) {
-				sweet_early_mark(347, "v50 UBC pages and EOF PASS");
+				sweet_early_mark(347, "v51 UBC pages and EOF PASS");
 				ok = true;
 			}
 		}
@@ -545,25 +595,26 @@ a8_hx_mount_probe(void)
 	int close_err = vnode_close(vp, FREAD, ctx);
 	if (close_err) {
 		err = close_err;
-		emmc_mount_detail = "v50 close failed";
+		emmc_mount_detail = "v51 close failed";
 		ok = false;
 	} else {
-		sweet_early_mark(336, "v50 file closed");
+		sweet_early_mark(336, "v51 file closed");
 	}
 out:
+	if (ok) {
+		a8_hx_user = true;
+		emmc_mount_stage = 348;
+		emmc_mount_detail = "v51 a8hx ready for PID 1";
+		return;
+	}
 	unmount_err = vfs_unmountbyfsid(&a8_hx_fsid, 0, ctx);
 	if (unmount_err || a8_hx_mp) {
-		emmc_mount_detail = "v50 unmount failed";
+		emmc_mount_detail = "v51 unmount failed";
 		a8_hx_error(unmount_err ? unmount_err : EIO);
 		return;
 	}
-	sweet_early_mark(337, "v50 a8hx unmounted");
-	if (ok) {
-		emmc_mount_stage = 338;
-		emmc_mount_detail = "v50 mounted read and UBC PASS";
-	} else {
-		a8_hx_error(err);
-	}
+	sweet_early_mark(337, "v51 a8hx unmounted");
+	a8_hx_error(err);
 }
 
 void jackpotlte_vnode_probe(vnode_t);
@@ -614,7 +665,9 @@ out:
 	if (emmc_vnode_stage == 328) {
 		a8_hx_mount_probe();
 	}
-	a8_hx_active = false;
-	a8_nruns = 0;
+	if (!a8_hx_user) {
+		a8_hx_active = false;
+		a8_nruns = 0;
+	}
 	jackpotlte_emmc_report_probe();
 }

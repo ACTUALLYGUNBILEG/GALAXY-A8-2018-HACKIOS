@@ -694,7 +694,8 @@ sweet_early_map_final(void)
 	char message[32], rd[16] = { 0 };
 	int first = 0, tick = 0, child_fork = 0;
 	const char *status = NULL;
-	const char *lookup = NULL, *child = NULL;
+	const char *lookup = NULL, *child = NULL, *hx = NULL;
+	unsigned int hx_stage = 0;
 	if (!finished && seen < 64 && p && proc_pid(p) == 1 &&
 	    PE_parse_boot_argn("rd", rd, sizeof(rd)) &&
 	    (!strcmp(rd, "md0") || !strcmp(rd, "a8hfsx"))) {
@@ -724,6 +725,19 @@ sweet_early_map_final(void)
 				if (A8_MATCH("A8 VFS READ FAIL\n")) status = "PID 1 root file read failed";
 				if (A8_MATCH("A8 VFS DATA MISMATCH\n")) status = "PID 1 root file mismatch";
 			} else {
+				if (A8_MATCH("A8HX 01\n")) { hx_stage = 349; hx = "v51 PID 1 launchd read PASS"; }
+				if (A8_MATCH("A8HX 02\n")) { hx_stage = 350; hx = "v51 PID 1 dyld open OK"; }
+				if (A8_MATCH("A8HX 03\n")) { hx_stage = 351; hx = "v51 PID 1 dyld mapped read-only"; }
+				if (A8_MATCH("A8HX 04\n")) { hx_stage = 352; hx = "v51 dyld read and mmap PASS"; }
+				if (A8_MATCH("A8HX E1\n")) { hx_stage = 353; hx = "v51 launchd open failed"; }
+				if (A8_MATCH("A8HX E2\n")) { hx_stage = 353; hx = "v51 launchd read or EOF failed"; }
+				if (A8_MATCH("A8HX E3\n")) { hx_stage = 353; hx = "v51 dyld open failed"; }
+				if (A8_MATCH("A8HX E4\n")) { hx_stage = 353; hx = "v51 dyld mmap failed"; }
+				if (A8_MATCH("A8HX E5\n")) { hx_stage = 353; hx = "v51 dyld read or EOF failed"; }
+				if (A8_MATCH("A8HX E6\n")) { hx_stage = 353; hx = "v51 CRC, mapping or tail mismatch"; }
+				if (A8_MATCH("A8HX E7\n")) { hx_stage = 353; hx = "v51 dyld munmap failed"; }
+				if (A8_MATCH("A8HX E8\n")) { hx_stage = 353; hx = "v51 file close failed"; }
+
 				if (A8_MATCH("A8 eMMC BOOT 4K PASS\n")) status = "PID 1 BOOT 4K PASS";
 				if (A8_MATCH("A8 eMMC OPEN FAIL\n")) status = "PID 1 eMMC OPEN FAIL";
 				if (A8_MATCH("A8 eMMC READ FAIL\n")) status = "PID 1 eMMC READ FAIL";
@@ -751,6 +765,8 @@ sweet_early_map_final(void)
 	}
 	if (lookup) sweet_early_mark(271, ok ? lookup :
 	    !strcmp(rd, "a8hfsx") ? "v41 lookup report write failed" : "v39 lookup report write failed");
+	if (hx) sweet_early_mark(ok ? hx_stage : 353, ok ? hx : "v51 PID 1 report write failed");
+
 	if (status && !result) {
 		sweet_early_mark(!strcmp(rd, "a8hfsx") ? 280 : 269, ok ? status : "PID 1 result write failed");
 		result = 1;

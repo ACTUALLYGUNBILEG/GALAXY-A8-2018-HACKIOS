@@ -19,6 +19,8 @@
 #define SYS_getpid	20
 #define SYS_access	33
 #define F_OK		0
+#define SYS_munmap	73
+#define SYS_mmap	197
 #define SYS_select	93
 #define O_RDONLY	0
 #define O_RDWR		2
@@ -88,6 +90,9 @@ tick:
 	mov	x21, #0
 	bl	case_test
 	bl	emmc_read_test
+#ifdef A8_MOCKFS
+	bl	ios_test
+#endif
 #ifdef A8_EMMC_ROOT
 	cmp	x25, #3
 	b.ne	tick
@@ -298,6 +303,180 @@ emmc_open_fail:
 	adr	x2, emmc_end
 	sub	x2, x2, x1
 	b	write_console
+
+#ifdef A8_MOCKFS
+/* Read both complete files, checking size, EOF and a reference CRC. For
+ * dyld independently fault the read-only mapping and compare every byte.
+ * This is a leaf of _start apart from console writes. Preserve x19, x21.
+ * x20 fd, x22 map, x23 offset, x24 size, w25 CRC, w26 reference,
+ * x27 report string, x28 buffer. */
+ios_test:
+	stp	x29, x30, [sp, #-16]!
+	sub	sp, sp, #4096
+	sub	sp, sp, #1024
+	add	x28, sp, #1024
+	mov	x20, #-1
+	mov	x22, #0
+	/* Make a 256-entry CRC32 table without requiring CPU extensions. */
+	mov	w9, #0
+	mov	w10, #0x8320
+	movk	w10, #0xedb8, lsl #16
+crc_table:
+	mov	w11, w9
+	mov	w12, #8
+crc_bit:
+	ands	w13, w11, #1
+	lsr	w11, w11, #1
+	eor	w14, w11, w10
+	csel	w11, w11, w14, eq
+	subs	w12, w12, #1
+	b.ne	crc_bit
+	str	w11, [sp, x9, lsl #2]
+	add	w9, w9, #1
+	cmp	w9, #256
+	b.ne	crc_table
+
+	adr	x27, fail_launch_open
+	adr	x0, launch_path
+	mov	x1, #O_RDONLY
+	mov	x2, #0
+	mov	x16, #SYS_open
+	svc	#0x80
+	b.cs	ios_report
+	mov	x20, x0
+	mov	x24, #(541600 & 65535)
+	movk	x24, #(541600 >> 16), lsl #16
+	mov	w26, #0x29ee
+	movk	w26, #0x0dfa, lsl #16
+	adr	x27, fail_launch_read
+	b	ios_stream
+
+ios_dyld:
+	adr	x27, fail_dyld_open
+	adr	x0, dyld_path
+	mov	x1, #O_RDONLY
+	mov	x2, #0
+	mov	x16, #SYS_open
+	svc	#0x80
+	b.cs	ios_report
+	mov	x20, x0
+	adr	x1, dyld_open
+	mov	x2, #8
+	bl	write_console
+	mov	x24, #(922912 & 65535)
+	movk	x24, #(922912 >> 16), lsl #16
+	mov	w26, #0x5892
+	movk	w26, #0x7ee7, lsl #16
+	adr	x27, fail_map
+	mov	x0, #0
+	mov	x1, x24
+	mov	x2, #1			/* PROT_READ */
+	mov	x3, #2			/* MAP_PRIVATE */
+	mov	x4, x20
+	mov	x5, #0
+	mov	x16, #SYS_mmap
+	svc	#0x80
+	b.cs	ios_close
+	mov	x22, x0
+	adr	x1, dyld_mapped
+	mov	x2, #8
+	bl	write_console
+	adr	x27, fail_dyld_read
+
+ios_stream:
+	mov	x23, #0
+	mov	w25, #-1
+ios_read:
+	mov	x0, x20
+	mov	x1, x28
+	mov	x2, #4096
+	mov	x16, #SYS_read
+	svc	#0x80
+	b.cs	ios_finish
+	sub	x9, x24, x23
+	mov	x10, #4096
+	cmp	x9, x10
+	csel	x9, x9, x10, lo
+	cmp	x0, x9
+	b.ne	ios_finish
+	cbz	x0, ios_eof
+	mov	x10, #0
+ios_bytes:
+	ldrb	w11, [x28, x10]
+	cbz	x22, ios_crc
+	ldrb	w12, [x22, x23]
+	cmp	w12, w11
+	b.ne	ios_mismatch
+ios_crc:
+	eor	w11, w11, w25
+	and	w11, w11, #255
+	ldr	w12, [sp, x11, lsl #2]
+	eor	w25, w12, w25, lsr #8
+	add	x23, x23, #1
+	add	x10, x10, #1
+	cmp	x10, x0
+	b.lo	ios_bytes
+	b	ios_read
+ios_eof:
+	mvn	w25, w25
+	cmp	w25, w26
+	b.ne	ios_mismatch
+	adr	x27, launch_ok
+	cbz	x22, ios_close
+ios_tail:
+	ldrb	w11, [x22, x23]
+	cbnz	w11, ios_mismatch
+	add	x23, x23, #1
+	tst	x23, #4095
+	b.ne	ios_tail
+	adr	x27, dyld_ok
+	b	ios_finish
+ios_mismatch:
+	adr	x27, fail_data
+ios_finish:
+	cbz	x22, ios_close
+	mov	x0, x22
+	mov	x1, x24
+	mov	x16, #SYS_munmap
+	svc	#0x80
+	b.cc	ios_close
+	adr	x27, fail_unmap
+ios_close:
+	mov	x0, x20
+	mov	x16, #SYS_close
+	svc	#0x80
+	b.cc	ios_report
+	adr	x27, fail_close
+ios_report:
+	mov	x1, x27
+	mov	x2, #8
+	bl	write_console
+	adr	x9, launch_ok
+	cmp	x27, x9
+	b.eq	ios_dyld
+	add	sp, sp, #1024
+	add	sp, sp, #4096
+	ldp	x29, x30, [sp], #16
+	ret
+
+launch_path:	.asciz	"/dev/a8hx/sbin/launchd"
+dyld_path:	.asciz	"/dev/a8hx/usr/lib/dyld"
+/* Eight-byte reports, decoded by the md0 console trace. */
+launch_ok:	.ascii	"A8HX 01\n"
+dyld_open:	.ascii	"A8HX 02\n"
+dyld_mapped:	.ascii	"A8HX 03\n"
+dyld_ok:	.ascii	"A8HX 04\n"
+fail_launch_open:	.ascii	"A8HX E1\n"
+fail_launch_read:	.ascii	"A8HX E2\n"
+fail_dyld_open:	.ascii	"A8HX E3\n"
+fail_map:	.ascii	"A8HX E4\n"
+fail_dyld_read:	.ascii	"A8HX E5\n"
+fail_data:	.ascii	"A8HX E6\n"
+fail_unmap:	.ascii	"A8HX E7\n"
+fail_close:	.ascii	"A8HX E8\n"
+	.p2align 2
+#endif
+
 
 /* write(x19, x1, x2) */
 write_console:

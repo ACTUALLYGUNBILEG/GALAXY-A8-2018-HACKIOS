@@ -5,7 +5,7 @@
  * its clocks and pads. Do not reset that state or send any write command.
  * Probe mode 3 exports only the first 4 KiB of BOOT to diagnostic md0.
  * a8catalog=1 adds HFSX checks before publishing BOOT and private
- * vnode reads followed by a temporary non-executable mount after devfs.
+ * vnode reads followed by a non-executable mount after devfs for PID 1.
  * The md0 diagnostic remains the only init.
  * A8HFSX selects only a fixed, validated 8 MiB filesystem in BOOT.
  * A8FILE maps a single existing 16 GiB image in ext4 on USERDATA.
