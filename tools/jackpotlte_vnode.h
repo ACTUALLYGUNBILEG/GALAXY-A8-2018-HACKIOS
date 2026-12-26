@@ -19,7 +19,7 @@ static struct a8_hx_entry {
 } a8_hx_entries[6];
 
 static bool
-a8_hx_file(struct a8_hx_entry *entry)
+a8_hx_isfile(struct a8_hx_entry *entry)
 {
 	return entry == &a8_hx_entries[2] || entry == &a8_hx_entries[5];
 }
@@ -37,7 +37,7 @@ a8_hx_pid1(vfs_context_t ctx)
 static int
 a8_hx_create(mount_t mp, struct a8_hx_entry *entry, vnode_t *out)
 {
-	bool file = a8_hx_file(entry);
+	bool file = a8_hx_isfile(entry);
 	struct vnode_fsparam p = {
 		.vnfs_mp = mp, .vnfs_vtype = file ? VREG : VDIR,
 		.vnfs_str = "a8hx", .vnfs_fsnode = entry,
@@ -80,7 +80,7 @@ a8_hx_vlookup(struct vnop_lookup_args *ap)
 	}
 #undef A8_CHILD
 	struct a8_hx_entry *child = &a8_hx_entries[index];
-	bool file = a8_hx_file(child);
+	bool file = a8_hx_isfile(child);
 	lck_mtx_lock(&jackpotlte_emmc_lock);
 	int err = a8_hx_lookup(a8_hx.root, dir->cnid, cn->cn_nameptr,
 	    (size_t)cn->cn_namelen, file ? 2 : 1, &rec);
@@ -116,7 +116,7 @@ a8_hx_vread(struct vnop_read_args *ap)
 	struct a8_hx_entry *file = vnode_fsnode(ap->a_vp);
 	uio_t uio = ap->a_uio;
 	uint8_t buf[512];
-	if (!a8_hx_active || !a8_hx_file(file) || uio_rw(uio) != UIO_READ ||
+	if (!a8_hx_active || !a8_hx_isfile(file) || uio_rw(uio) != UIO_READ ||
 	    (uio_isuserspace(uio) && !a8_hx_pid1(ap->a_context)) ||
 	    uio_resid(uio) < 0 || uio_resid(uio) > 4096) {
 		return EINVAL;
@@ -192,7 +192,7 @@ static int
 a8_hx_vopen(struct vnop_open_args *ap)
 {
 	if (!a8_hx_active || (!vfs_context_iskernel(ap->a_context) && !a8_hx_pid1(ap->a_context)) ||
-	    vnode_mount(ap->a_vp) != a8_hx_mp || !a8_hx_file(vnode_fsnode(ap->a_vp))) {
+	    vnode_mount(ap->a_vp) != a8_hx_mp || !a8_hx_isfile(vnode_fsnode(ap->a_vp))) {
 		return EACCES;
 	}
 	return (ap->a_mode & (FREAD | FWRITE)) == FREAD ? 0 : EROFS;
@@ -211,7 +211,7 @@ a8_hx_vgetattr(struct vnop_getattr_args *ap)
 {
 	struct vnode_attr *va = ap->a_vap;
 	struct a8_hx_entry *entry = vnode_fsnode(ap->a_vp);
-	bool file = a8_hx_file(entry);
+	bool file = a8_hx_isfile(entry);
 	if (!a8_hx_active || !entry) {
 		return ENXIO;
 	}
