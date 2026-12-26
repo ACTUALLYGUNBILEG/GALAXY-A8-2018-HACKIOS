@@ -2355,7 +2355,20 @@ The PC read it again after cleanly unmounting /data and saved
 The second layout test passed with p25 cleanly unmounted, using
 529 sampled blocks and unchanged on-disk metadata. After a final BOOT
 comparison, the PC sent the reboot request and recovery ADB disconnected.
-The display result is pending. Keep the v50 backup for rollback.
+Keep the v50 backup as an additional fallback.
+
+#### v51 device result
+
+IMG_1628 on December 26 confirms **352 v51 dyld read and mmap PASS**
+followed by **270 PID 1 heartbeat resumed**. The photo shows 334, 335,
+344–347 and 336, then 320, 328 and 348. After the initial ENOENT the
+second md0 activation returned zero, as did stages 311 and 312. The
+static diagnostic reached 271 and 269. Stage 349 confirms a complete
+launchd read through the mounted filesystem. Stages 350–352 confirm
+dyld open, private read-only mapping and comparison with all 922,912
+bytes, including the separate EOF and zero-padding checks. The full
+BOOT digest matched again in TWRP. Apple launchd and dyld were read
+as data. The system has yet to start Apple services.
 
 ### iOS 20H392 root-image preparation
 

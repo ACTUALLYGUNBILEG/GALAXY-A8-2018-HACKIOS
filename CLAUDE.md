@@ -14,8 +14,10 @@ There is no device evidence of Apple services or SpringBoard running.
 
 [v51 installation](docs/bringup-plan.md#v51-installation) used
 [build #86](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/51935195472).
-The full BOOT readback starts with `08228abd9ee33895`. Awaiting the
-phone display. The v50 fallback is
+The full BOOT readback starts with `08228abd9ee33895`. [IMG_1628](docs/bringup-plan.md#v51-device-result)
+shows 348, 349, 350, 351, 352 and 270 on the A8. Use the confirmed
+v51 BOOT backup at `outputs/jackpotlte-v51-boot-32MiB-readback.img`
+for rollback. The v50 fallback is
 `outputs/jackpotlte-v50-boot-32MiB-readback.img` with SHA-256
 `4b2b94f9bc34ba249771e8dad2d96287f31fa45d5aa167a8aa737d0de8edf033`.
 

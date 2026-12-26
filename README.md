@@ -4,7 +4,7 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
-**[v51 is installed](docs/bringup-plan.md#v51-installation) on the SM-A530N.** The BOOT readback matched. The [new test](docs/bringup-plan.md#v51-pid-1-reads-and-dyld-mapping) asks our diagnostic PID 1 to read launchd and compare all 922,912 bytes of dyld with a read-only mapping. The phone result is pending. Look for stages 352 and 270.
+**[v51 passed on the SM-A530N](docs/bringup-plan.md#v51-device-result).** The diagnostic PID 1 read all 541,600 bytes of launchd and matched 922,912 bytes of dyld against a read-only mapping. The heartbeat resumed. Apple launchd, shared-region startup and SpringBoard remain unverified.
 
 **[v50 passed on the SM-A530N](docs/bringup-plan.md#v50-device-result).** XNU mounted the secondary volume, verified 541,600 bytes of launchd and three cached pages, then unmounted it. The diagnostic PID 1 on md0 resumed its heartbeat. Apple launchd has yet to run.
 
