@@ -12,6 +12,29 @@ There is no device evidence of Apple services or SpringBoard running.
 
 ### Current test
 
+**[v54 installed and rebooted](docs/bringup-plan.md#v54-installation).**
+The screen result is pending. Keep the verified v53 rollback below.
+The full v54 BOOT readback starts `9f5502b92472b19a`.
+Use [build #90](docs/bringup-plan.md#v54-build-and-verification)
+at `a3a598c` and the local ZIP
+`outputs/jackpotlte-xnu-v54-iphoneos-private-cache-twrp.zip`.
+
+[Read the wrapped console](docs/bringup-plan.md#v54-screen-guide)
+after 359. Look for 377, one of 361–363, 365–370 and 270. Capture
+the first failure and the query even if the heartbeat resumes. Stage
+361 can mean an empty region. Stage 370 requires post-close range
+and segment checks plus an unchanged query result. A successful
+test still leaves the actual system shared region to bring up.
+
+[The dyld trace](docs/bringup-plan.md#early-ios-16-dyld-trace)
+reaches a Sandbox call on the **PC** using simulated replies. The
+kernel contains the syscall handler. Check for a registered policy
+provider before drawing conclusions about its response. Also see
+[the remaining root requirements](docs/bringup-plan.md#what-remains-for-system-startup).
+Keep the original protection checks and the 16 GiB file intact.
+
+### Confirmed v53 baseline
+
 **[v53 passed on the SM-A530N](docs/bringup-plan.md#v53-device-result).**
 IMG_1646 shows 355, 358, 356, 357, 359 and 270 after the display wrapped.
 Keep `outputs/jackpotlte-v53-boot-32MiB-readback.img` for rollback.

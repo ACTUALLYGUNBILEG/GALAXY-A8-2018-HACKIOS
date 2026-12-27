@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -2677,6 +2677,138 @@ heartbeat. This clears the v52 failure on hardware. These were separate
 short-lived mappings made by the static diagnostic. Stage 313 identifies
 the md0 control. The complete 32 MiB BOOT partition still matched the
 saved v53 readback after returning to TWRP. Preserve v53 for rollback.
+
+### v54 private cache mappings
+
+**Installed and rebooted on December 27, 2026. Screen result pending.**
+The last confirmed hardware result is [v53](#v53-device-result).
+The project’s static PID 1 still runs on md0. The iOS image is a
+read-only, noexec secondary mount. The test neither runs Apple programs
+nor installs a system shared cache.
+
+#### v54 screen guide
+
+Read from the bottom back to the top if the console wraps. After
+[v53's checks](#v53-screen-guide) with v54 labels, watch for **359 →
+377 → one of 361–363 → 365 → 366 → 367 → 368 → 369 → 370 → 270**.
+Capture the query and any error even when the heartbeat resumes.
+
+| Stage | Interpretation |
+| --- | --- |
+| 377 | PID 1 finished the library header test and started the private layout test. |
+| 361 | Region query returned ENOMEM. An empty region can give this result. It does not by itself diagnose low RAM. |
+| 362 | Region query returned EINVAL. XNU found no region for the task. |
+| 363 | The query returned a nonzero start address. |
+| 364 | Unexpected query result or zero address. The probe stops here. |
+| 365 | Reserved a private inaccessible address range. |
+| 366 | All 51 mappings coexist and the 43 file descriptors have closed. |
+| 367 | Both 4 KiB ends of every range matched the expected combined CRC. |
+| 368 | The 119 distinct 16 KiB boundary windows for 173 library segments matched the expected combined CRC. |
+| 369 | PID 1 released the reservation. This also happens after partial failure. |
+| 370 | The second region query matched the first in status and address after both CRC checks passed. An empty region can stay empty. |
+| 371–372 | Reservation failed or the layout was invalid. |
+| 373–374 | Range or segment CRC mismatch. |
+| 375–376 | Release failed or the second query differed. |
+| 400–442 | Subtract 400 for the member number. Record the operation and whether 377 appeared first. |
+| 270 | Diagnostic heartbeat resumed. Check for 370 separately. |
+
+#### v54 build and verification
+
+[Run #90](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52062870095) built
+[a3a598c](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/a3a598c91fb29bed5adef503113e88c0f96c148e). Use the [v46 packaging sequence](#build-and-verification)
+with the [v52 boot arguments](#v52-build-and-verification), the v34
+loader and v28 eMMC ADT. The [host tests](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/110afe3eaf244275ba738ead51e989c4efb44e7b)
+and [dyld trace](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/2d6cf8263d00dbc359cd8f7c290c424ae95dd982)
+are separate from the built kernel.
+
+```sh
+ci=outputs/jackpotlte-ci90
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+out=outputs/jackpotlte-xnu-v54-iphoneos-private-cache
+name='v54 A530N iPhoneOS 16 private cache probe'
+```
+
+| Component | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI artifact 17957926905 | 14,651,227 | `1389bd75e89c796d9d83836c92d25475435e6ba357a2325b5365351745db4308` |
+| iPhoneOS kernel | 16,369,600 | `d399aa1a1e1bd3343be46193d6d3ccf2265766d634f6d8fe86d46055cf38478a` |
+| Static PID 1 | 16,635 | `a5c0c3abde683f50f82de4b809427c257ffa8521a7225a3bbdc4849e18fddb8d` |
+| Payload | 15,768,912 | `b14cf86421550dbc1ec4a8cd3dfb945c4d98f911b3087ac0cfec4157949859fe` |
+| BOOT image | 16,693,264 | `8ea32bc8f01c0802f2769a8cf4a064a8585b30f48a13f1fb421b6f147cd7fa6b` |
+| TWRP ZIP | 6,211,615 | `e1b47a9eed03ad37ffb596fd96b624afe23835bd554cab494fec770c9dc5281d` |
+
+Local ZIP `outputs/jackpotlte-xnu-v54-iphoneos-private-cache-twrp.zip`.
+The downloaded archive and its internal checksums matched, and a
+separate assembly of PID 1 matched the CI executable. The package,
+39 unit tests, 17 simulated installer cases, catalog sanitizer,
+root device, console, MockFS and 246 slide-page checks passed.
+
+The [assembly](../shim/jackpotlte/diag-init.S) uses a private
+`0xaade4000`-byte virtual reservation, excluding the 16 KiB dynamic
+configuration area. This does not allocate the entire span in RAM.
+Each MAP_FIXED target is a static offset from the returned base,
+checked for alignment, ordering and bounds. Gaps keep PROT_NONE.
+Only read access is requested. The [host harness](../tools/check_jackpotlte_private.py)
+derives the 51 rows and 119 offsets independently from 20H392 and
+compares them with the assembled tables. It exposes only the sampled
+windows in Unicorn after all descriptors have closed. The combined
+CRCs are `0551508c` and `a8016026`. Tests cover both page sizes and
+13 additional cases including partial mapping, corruption and release
+errors. The host simulates VM allocation and file descriptor lifetimes.
+
+Both queries pass a non-null output pointer. Tests run the linked
+[BSD handler](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/bsd/vm/vm_unix.c#L2081-L2176)
+and [VM lookup](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/osfmk/vm/vm_shared_region.c#L991-L1054)
+with synthetic task and region state. Absent, empty, populated and
+failed copyout returned 22, 12, 0 with the expected address, and 14.
+
+#### v54 installation
+
+The 32 MiB [v53 backup](#v53-installation) matched p12 before installation.
+The existing 16 GiB file on p25 matched the 20H392 digest before installation
+and again in the TWRP installer. The host verified the ZIP hash in TWRP
+temporary storage. The installer wrote only BOOT and returned RC=0. The host
+verified the entire 32 MiB against the new image plus the unchanged v53
+tail, cleanly unmounted /data and saved
+`outputs/jackpotlte-v54-boot-32MiB-readback.img` with SHA-256
+`9f5502b92472b19a80d3d2c880b08d2afdf92d91dc1ea0eb6d68aba9527f8067`.
+The final BOOT readback matched immediately before reboot.
+
+The [linked layout test](../tools/check_jackpotlte_layout.py)
+sampled 1,397 blocks in each pass, first modeling clean shutdown in PC
+memory and then reading the unmounted partition with unchanged metadata.
+It verified 140 reads and 16 KiB page-ins, then 102 edge and 119 segment
+samples through the compiled vnode page-in callback after close.
+These are PC executions with actual A8 storage reads. The A8's VM,
+page faults and screen result require separate confirmation.
+
+#### Early iOS 16 dyld trace
+
+Run `python3 tools/check_jackpotlte_dyld.py work/v41 --kernel "$kernel"`
+with the two local 20H392 executables. [The harness](../tools/check_jackpotlte_dyld.py)
+requires their original hashes. It maps both commpages with 4 KiB
+kernel and 16 KiB user page shifts. It stops before answering the first
+policy request. No guest syscall reaches the host OS.
+
+Across two slides, two executable names, two region results and three
+path outcomes, **24 PC traces** reached the same request at dyld offset
+`0x1011c`. The sequence on the normal path was `mprotect`, task and
+reply ports, thread ID, ARM thread setup, `shared_region_check_np`,
+a VM allocation and guard page, `getpid`, read-only executable reopen,
+`F_GETPATH`, close and `__mac_syscall("Sandbox", 2, …)`. An ENOENT path
+result still reached the request. With ENOTSUP on reopen, dyld tried
+`/sbin` with O_DIRECTORY. Returning ENOTSUP there also reached the
+request. The stack, ports, VM and syscall replies are synthetic.
+
+The linked A8 build has the eight BSD and four Mach dispatch entries
+and the ARM thread handlers. A literal search found no NUL-terminated
+`Sandbox` name. This cannot establish which policies are registered
+at runtime. [XNU's dispatcher](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/security/mac_base.c#L1567-L1621)
+needs a matching policy callback. Verify its availability and actual
+return along with [the root and platform requirements](#what-remains-for-system-startup).
+Keep the policy request unanswered in simulation. A private layout pass
+cannot establish that Apple launchd ran.
 
 ### iOS 20H392 root-image preparation
 

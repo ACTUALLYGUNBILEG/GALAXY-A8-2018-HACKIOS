@@ -4,6 +4,8 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
+**[v54 is installed on the SM-A530N](docs/bringup-plan.md#v54-installation).** The full BOOT readback matched and the A8 was rebooted. The [screen result](docs/bringup-plan.md#v54-screen-guide) is pending. The test checks 51 simultaneous private cache mappings after close. The [PC dyld trace](docs/bringup-plan.md#early-ios-16-dyld-trace) reaches a Sandbox policy request with simulated replies. The phone still uses the project's static PID 1.
+
 **[v53 passed on the SM-A530N](docs/bringup-plan.md#v53-device-result).** The 16 KiB alignment fix cleared the v52 unmap failure. The static diagnostic checked 51 ranges across 43 files and 38 header pages for 36 required libraries, then resumed its heartbeat. Apple launchd, system shared-cache startup and SpringBoard remain unverified.
 
 **[v52 reached the cache table on the SM-A530N](docs/bringup-plan.md#v52-device-result).** The 42 descriptors passed at 355. The main file reported a munmap failure at 400 and PID 1 resumed at 270. The PC reproduced this sequence with a 16 KiB user map.
