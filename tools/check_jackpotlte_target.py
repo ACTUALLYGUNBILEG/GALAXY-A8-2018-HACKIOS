@@ -46,6 +46,29 @@ SERVICE_LABELS = {
 }
 
 
+IPC_LABELS = {n: b"v56" + text[3:] for n, text in SERVICE_LABELS.items()}
+IPC_LABELS.update({
+    445: b"v56 VM and temporary rights released",
+    446: b"v56 reply receive release failed",
+    455: b"v56 SpringBoard read CRC and EOF PASS",
+    456: b"v56 SpringBoard open failed",
+    457: b"v56 SpringBoard read or CRC failed",
+    458: b"v56 SpringBoard close failed",
+    459: b"v56 task send reference balanced",
+    460: b"v56 task reference mismatch",
+    461: b"v56 task send release failed",
+    462: b"v56 Mach task_info PID 1 PASS",
+    463: b"v56 Mach task_info transport failed",
+    464: b"v56 Mach task_info reply invalid",
+    465: b"v56 Mach task_info PID mismatch",
+    466: b"v56 Mach VM released",
+    467: b"v56 reply receive released",
+    468: b"v56 Mach task_info request",
+    469: b"v56 task send release invalid capability",
+    470: b"v56 reply release invalid right",
+})
+SPRING_PATH = b"/dev/a8hx/System/Library/CoreServices/SpringBoard.app/SpringBoard\0"
+
 PRIVATE_LABELS = {
     361: b"v54 region query ENOMEM",
     362: b"v54 region query EINVAL",
@@ -83,13 +106,21 @@ def check_lookup(data):
 def check_secondary(kernel, diag):
     """Reject mixtures of the userspace a8hx test and the kernel-only probe."""
     cache_path = b"/dev/a8hx/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64\0"
-    versions = [v for v in (b"v51", b"v52", b"v53", b"v54", b"v55") if v + b" a8hx ready for PID 1\0" in kernel]
+    versions = [v for v in (b"v51", b"v52", b"v53", b"v54", b"v55", b"v56") if v + b" a8hx ready for PID 1\0" in kernel]
     if len(versions) > 1:
         raise ValueError("mixed a8hx kernel versions")
     version = versions[0] if versions else b"v51"
     reports55 = tuple(b"A8D %03d\n" % i for i in SERVICE_LABELS if i not in (379, 380))
     labels55 = tuple(label + b"\0" for label in SERVICE_LABELS.values())
-    if version == b"v55":
+    if version == b"v56":
+        reports = tuple(b"A8D %03d\n" % i for i in IPC_LABELS if i not in (379, 380))
+        if (not all(diag.count(s) == 1 for s in (*reports, SPRING_PATH)) or
+                not all(s + b"\0" in kernel for s in IPC_LABELS.values()) or
+                any(s in kernel for s in labels55)):
+            raise ValueError("incomplete or mixed v56 IPC and SpringBoard read test")
+    elif SPRING_PATH in diag or b"A8D 455\n" in diag or any(s + b"\0" in kernel for s in IPC_LABELS.values()):
+        raise ValueError("v56 IPC test needs its matching kernel and diagnostic")
+    elif version == b"v55":
         if not all(diag.count(s) == 1 for s in reports55) or not all(s in kernel for s in labels55):
             raise ValueError("incomplete v55 startup probe or missing MAC framework")
         if any(s + b"\0" in kernel for s in PRIVATE_LABELS.values()):
@@ -98,7 +129,7 @@ def check_secondary(kernel, diag):
         raise ValueError("startup probe needs the matching kernel and diagnostic")
     reports54 = tuple(b"A8V %03d\n" % i for i in PRIVATE_LABELS)
     labels54 = tuple(label + b"\0" for label in PRIVATE_LABELS.values())
-    if version in (b"v54", b"v55"):
+    if version in (b"v54", b"v55", b"v56"):
         labels54 = tuple(version + s[3:] for s in labels54)
         if not all(diag.count(s) == 1 for s in reports54) or not all(s in kernel for s in labels54):
             raise ValueError("incomplete private cache test")
@@ -107,22 +138,22 @@ def check_secondary(kernel, diag):
     reports53 = tuple(b"A8HX %02d\n" % i for i in range(9, 12))
     labels53 = (b"v53 main cache unmapped and closed\0", b"v53 36 library headers 38 pages PASS\0",
                 b"v53 cache munmap EINVAL\0", b"v53 library count or CRC failed\0")
-    if version in (b"v54", b"v55"):
+    if version in (b"v54", b"v55", b"v56"):
         if any(s in kernel for s in labels53):
             raise ValueError("mixed library labels")
         labels53 = tuple(version + s[3:] for s in labels53)
-    if version in (b"v53", b"v54", b"v55"):
+    if version in (b"v53", b"v54", b"v55", b"v56"):
         if not all(diag.count(s) == 1 for s in reports53) or not all(s in kernel for s in labels53):
             raise ValueError("incomplete library test")
     elif any(s in diag for s in reports53) or any(s in kernel for s in labels53):
         raise ValueError("library test needs the matching kernel and diagnostic")
     markers = (version + b" a8hx ready for PID 1\0", version + b" dyld read and mmap PASS\0")
     extras = (cache_path, b"A8C 000\n") + tuple(b"A8HX %02d\n" % i for i in range(5, 9))
-    if version in (b"v52", b"v53", b"v54", b"v55"):
+    if version in (b"v52", b"v53", b"v54", b"v55", b"v56"):
         if (not all(diag.count(s) == 1 for s in extras) or
                 version + b" 43 files 51 ranges PASS\0" not in kernel):
             raise ValueError("incomplete cache test")
-    elif any(s in diag for s in extras) or any(v + b" 43 files" in kernel for v in (b"v52", b"v53", b"v54", b"v55")):
+    elif any(s in diag for s in extras) or any(v + b" 43 files" in kernel for v in (b"v52", b"v53", b"v54", b"v55", b"v56")):
         raise ValueError("cache test needs the matching kernel and diagnostic")
     paths = (b"/dev/a8hx/sbin/launchd\0", b"/dev/a8hx/usr/lib/dyld\0")
     reports = tuple(f"A8HX {prefix}{i}\n".encode()

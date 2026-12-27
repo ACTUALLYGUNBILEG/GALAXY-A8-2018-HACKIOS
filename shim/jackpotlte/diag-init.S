@@ -953,6 +953,58 @@ ds_pages:
 	cset	w27, eq
 	bl	vm_report
 
+	/* Prove the mounted bundle path works for PID 1, including the
+	 * last partial page and EOF. Leave the noexec mount unchanged. */
+	adr	x0, spring_path
+	mov	x1, #O_RDONLY
+	mov	x2, #0
+	mov	x16, #SYS_open
+	svc	#0x80
+	adr	x1, ds456
+	b.cs	ds_sb_result
+	mov	x20, x0
+	mov	x24, #(112960 & 65535)
+	movk	x24, #(112960 >> 16), lsl #16
+	mov	w25, #-1
+	adr	x26, ds457
+ds_sb_next:
+	mov	x0, x20
+	add	x1, sp, #4096
+	add	x1, x1, #1024
+	mov	x2, #4096
+	mov	x16, #SYS_read
+	svc	#0x80
+	b.cs	ds_sb_close
+	mov	x10, #4096
+	cmp	x24, x10
+	csel	x10, x24, x10, lo
+	cmp	x0, x10
+	b.ne	ds_sb_close
+	cbz	x0, ds_sb_eof
+	sub	x24, x24, x10
+	add	x9, sp, #4096
+	add	x9, x9, #1024
+	bl	cache_crc
+	b	ds_sb_next
+ds_sb_eof:
+	mvn	w25, w25
+	mov	w9, #0x144f
+	movk	w9, #0x5935, lsl #16
+	cmp	w25, w9
+	adr	x9, ds455
+	csel	x26, x9, x26, eq
+ds_sb_close:
+	mov	x0, x20
+	mov	x16, #SYS_close
+	svc	#0x80
+	adr	x9, ds458
+	csel	x1, x9, x26, cs
+ds_sb_result:
+	adr	x9, ds455
+	cmp	x1, x9
+	csinc	w27, w27, wzr, eq
+	bl	vm_report
+
 	/* Change only an owned scratch mapping. */
 	mov	x0, #0
 	mov	x1, #0x4000
@@ -1000,7 +1052,7 @@ ds_unmap:
 	svc	#0x80
 	mov	w23, w0
 	adr	x25, ds391
-	cbz	w23, ds_drop_task
+	cbz	w23, ds_first_error
 	adr	x1, ds390
 	bl	vm_report
 	mov	x16, #372		/* thread_selfid */
@@ -1028,6 +1080,70 @@ ds_unmap:
 	adr	x1, ds392
 	bl	vm_report
 
+	/* Keep the initial task-self send right for process lifetime.
+	 * Drop only a verified extra reference to the same live name. */
+	mov	x16, #-28
+	svc	#0x80
+	adr	x25, ds460
+	cmp	w0, w22
+	b.ne	ds_drop_ports
+	mov	w1, w22
+	mov	x16, #-18
+	svc	#0x80
+	adr	x25, ds461
+	adr	x9, ds469
+	cmp	w0, #20			/* KERN_INVALID_CAPABILITY */
+	csel	x25, x9, x25, eq
+	cbnz	w0, ds_drop_ports
+	adr	x1, ds459
+	bl	vm_report
+
+	/* task.defs task_info(3405), TASK_AUDIT_TOKEN. mach_msg2 uses
+	 * packed header fields in x2..x4, then reads the inline body.
+	 * Bound both waits and check the kernel's PID independently. */
+	adr	x1, ds468
+	bl	vm_report
+	mov	x0, sp
+	mov	x1, #0x113		/* send + receive, both timeouts */
+	movk	x1, #2, lsl #32		/* MACH64_SEND_KOBJECT_CALL */
+	mov	x2, #0x1513		/* COPY_SEND, MAKE_SEND_ONCE */
+	movk	x2, #40, lsl #32
+	orr	x3, x22, x23, lsl #32
+	mov	x4, #3405
+	lsl	x4, x4, #32
+	lsl	x5, x23, #32
+	mov	x6, #256
+	mov	x7, #1000
+	stp	x2, x3, [sp]
+	mov	x9, #0x100000000	/* NDR, little-endian */
+	stp	x4, x9, [sp, #16]
+	mov	x9, #15
+	movk	x9, #8, lsl #32
+	str	x9, [sp, #32]
+	mov	x16, #-47
+	svc	#0x80
+	adr	x25, ds463
+	cbnz	w0, ds_drop_ports
+	adr	x25, ds464
+	ldr	w9, [sp]
+	tbnz	w9, #31, ds_drop_ports
+	ldr	w9, [sp, #20]
+	cmp	w9, #3505
+	b.ne	ds_drop_ports
+	ldr	w9, [sp, #4]
+	cmp	w9, #72
+	b.ne	ds_drop_ports
+	ldr	w9, [sp, #32]
+	cbnz	w9, ds_drop_ports
+	ldr	w9, [sp, #36]
+	cmp	w9, #8
+	b.ne	ds_drop_ports
+	adr	x25, ds465
+	ldr	w9, [sp, #60]		/* audit_token.val[5] */
+	cmp	w9, #1
+	b.ne	ds_drop_ports
+	adr	x1, ds462
+	bl	vm_report
 	str	xzr, [sp, #2048]
 	mov	w0, w22
 	add	x1, sp, #2048
@@ -1070,29 +1186,42 @@ ds_free:
 	movk	x2, #4, lsl #16
 	mov	x16, #-12		/* mach_vm_deallocate */
 	svc	#0x80
-	cbz	w0, ds_drop_ports
-	adr	x25, ds399
+	adr	x1, ds399
+	cbnz	w0, ds_vm_status
+	adr	x1, ds466
+ds_vm_status:
+	adr	x9, ds466
+	cmp	x1, x9
+	csinc	w27, w27, wzr, eq
+	bl	vm_report
 ds_drop_ports:
+	cbz	x25, ds_receive
+	mov	x1, x25
+	bl	vm_report
+	mov	w27, #1
+ds_receive:
 	mov	w0, w22
 	mov	w1, w23
 	mov	w2, #1			/* MACH_PORT_RIGHT_RECEIVE */
 	mov	w3, #-1
-	mov	x16, #-19		/* mach_port_mod_refs */
+	mov	x16, #-19
 	svc	#0x80
-	cbz	w0, ds_drop_task
 	adr	x25, ds446
-ds_drop_task:
-	mov	w0, w22
-	mov	w1, w22
-	mov	x16, #-18		/* mach_port_deallocate send reference */
-	svc	#0x80
-	adr	x1, ds446
-	cbnz	w0, cache_emit
-	mov	x1, x25
-	cbnz	x25, cache_emit
+	adr	x9, ds470
+	cmp	w0, #17			/* KERN_INVALID_RIGHT */
+	csel	x25, x9, x25, eq
+	cbnz	w0, ds_first_error
+	adr	x1, ds467
+	bl	vm_report
+	cbnz	w27, ds_getpath
 	adr	x1, ds445
 	bl	vm_report
-
+	b	ds_getpath
+ds_first_error:
+	mov	x1, x25
+	bl	vm_report
+	mov	w27, #1
+ds_getpath:
 	mov	x16, #SYS_getpid
 	svc	#0x80
 	adr	x1, ds454
@@ -1395,6 +1524,22 @@ ds451:	.ascii	"A8D 451\n"
 ds452:	.ascii	"A8D 452\n"
 ds453:	.ascii	"A8D 453\n"
 ds454:	.ascii	"A8D 454\n"
+ds455:	.ascii	"A8D 455\n"
+ds456:	.ascii	"A8D 456\n"
+ds457:	.ascii	"A8D 457\n"
+ds458:	.ascii	"A8D 458\n"
+ds459:	.ascii	"A8D 459\n"
+ds460:	.ascii	"A8D 460\n"
+ds461:	.ascii	"A8D 461\n"
+ds462:	.ascii	"A8D 462\n"
+ds463:	.ascii	"A8D 463\n"
+ds464:	.ascii	"A8D 464\n"
+ds465:	.ascii	"A8D 465\n"
+ds466:	.ascii	"A8D 466\n"
+ds467:	.ascii	"A8D 467\n"
+ds468:	.ascii	"A8D 468\n"
+ds469:	.ascii	"A8D 469\n"
+ds470:	.ascii	"A8D 470\n"
 cache_main_ok:	.ascii	"A8HX 09\n"
 cache_libraries_ok: .ascii "A8HX 10\n"
 cache_invalid:	.ascii	"A8HX 11\n"
@@ -1406,6 +1551,7 @@ cache_first_ok:	.ascii	"A8HX 07\n"
 cache_done:	.ascii	"A8HX 08\n"
 cache_failure:	.ascii	"A8C 000\n"
 
+spring_path:	.asciz	"/dev/a8hx/System/Library/CoreServices/SpringBoard.app/SpringBoard"
 launch_path:	.asciz	"/dev/a8hx/sbin/launchd"
 dyld_path:	.asciz	"/dev/a8hx/usr/lib/dyld"
 /* Eight-byte reports, decoded by the md0 console trace. */

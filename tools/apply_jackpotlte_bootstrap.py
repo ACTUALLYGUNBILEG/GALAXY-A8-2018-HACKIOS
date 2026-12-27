@@ -698,7 +698,7 @@ sweet_early_map_final(void)
 	const char *status = NULL;
 	const char *lookup = NULL, *child = NULL, *hx = NULL;
 	unsigned int hx_stage = 0;
-	if (!finished && seen < 64 && p && proc_pid(p) == 1 &&
+	if (!finished && seen < 96 && p && proc_pid(p) == 1 &&
 	    PE_parse_boot_argn("rd", rd, sizeof(rd)) &&
 	    (!strcmp(rd, "md0") || !strcmp(rd, "a8hfsx"))) {
 		first = ++seen == 1;
@@ -727,82 +727,98 @@ sweet_early_map_final(void)
 				if (A8_MATCH("A8 VFS READ FAIL\n")) status = "PID 1 root file read failed";
 				if (A8_MATCH("A8 VFS DATA MISMATCH\n")) status = "PID 1 root file mismatch";
 			} else {
-				if (A8_MATCH("A8HX 01\n")) { hx_stage = 349; hx = "v55 PID 1 launchd read PASS"; }
-				if (A8_MATCH("A8HX 02\n")) { hx_stage = 350; hx = "v55 PID 1 dyld open OK"; }
-				if (A8_MATCH("A8HX 03\n")) { hx_stage = 351; hx = "v55 PID 1 dyld mapped read-only"; }
-				if (A8_MATCH("A8HX 04\n")) { hx_stage = 352; hx = "v55 dyld read and mmap PASS"; }
-				if (A8_MATCH("A8HX 05\n")) { hx_stage = 354; hx = "v55 cache survey started"; }
-				if (A8_MATCH("A8HX 06\n")) { hx_stage = 355; hx = "v55 cache table 42 entries OK"; }
-				if (A8_MATCH("A8HX 07\n")) { hx_stage = 356; hx = "v55 cache through 28 OK"; }
-				if (A8_MATCH("A8HX 08\n")) { hx_stage = 357; hx = "v55 43 files 51 ranges PASS"; }
-				if (A8_MATCH("A8HX 09\n")) { hx_stage = 358; hx = "v55 main cache unmapped and closed"; }
-				if (A8_MATCH("A8HX 10\n")) { hx_stage = 359; hx = "v55 36 library headers 38 pages PASS"; }
-				if (A8_MATCH("A8HX 11\n")) { hx_stage = 360; hx = "v55 cache munmap EINVAL"; }
-				if (A8_MATCH("A8V 361\n")) { hx_stage = 361; hx = "v55 region query ENOMEM"; }
-				if (A8_MATCH("A8V 362\n")) { hx_stage = 362; hx = "v55 region query EINVAL"; }
-				if (A8_MATCH("A8V 363\n")) { hx_stage = 363; hx = "v55 region query returned address"; }
-				if (A8_MATCH("A8V 364\n")) { hx_stage = 364; hx = "v55 region query unexpected result"; }
-				if (A8_MATCH("A8V 365\n")) { hx_stage = 365; hx = "v55 private cache space reserved"; }
-				if (A8_MATCH("A8V 366\n")) { hx_stage = 366; hx = "v55 51 ranges live after close"; }
-				if (A8_MATCH("A8V 367\n")) { hx_stage = 367; hx = "v55 102 range edges PASS"; }
-				if (A8_MATCH("A8V 368\n")) { hx_stage = 368; hx = "v55 173 segments 119 windows PASS"; }
-				if (A8_MATCH("A8V 369\n")) { hx_stage = 369; hx = "v55 private cache released"; }
-				if (A8_MATCH("A8V 370\n")) { hx_stage = 370; hx = "v55 region state stable PASS"; }
-				if (A8_MATCH("A8V 371\n")) { hx_stage = 371; hx = "v55 cache reservation failed"; }
-				if (A8_MATCH("A8V 372\n")) { hx_stage = 372; hx = "v55 invalid private layout"; }
-				if (A8_MATCH("A8V 373\n")) { hx_stage = 373; hx = "v55 range CRC failed"; }
-				if (A8_MATCH("A8V 374\n")) { hx_stage = 374; hx = "v55 segment CRC failed"; }
-				if (A8_MATCH("A8V 375\n")) { hx_stage = 375; hx = "v55 private release failed"; }
-				if (A8_MATCH("A8V 376\n")) { hx_stage = 376; hx = "v55 region state changed"; }
-				if (A8_MATCH("A8V 377\n")) { hx_stage = 377; hx = "v55 private layout starting"; }
+				if (A8_MATCH("A8HX 01\n")) { hx_stage = 349; hx = "v56 PID 1 launchd read PASS"; }
+				if (A8_MATCH("A8HX 02\n")) { hx_stage = 350; hx = "v56 PID 1 dyld open OK"; }
+				if (A8_MATCH("A8HX 03\n")) { hx_stage = 351; hx = "v56 PID 1 dyld mapped read-only"; }
+				if (A8_MATCH("A8HX 04\n")) { hx_stage = 352; hx = "v56 dyld read and mmap PASS"; }
+				if (A8_MATCH("A8HX 05\n")) { hx_stage = 354; hx = "v56 cache survey started"; }
+				if (A8_MATCH("A8HX 06\n")) { hx_stage = 355; hx = "v56 cache table 42 entries OK"; }
+				if (A8_MATCH("A8HX 07\n")) { hx_stage = 356; hx = "v56 cache through 28 OK"; }
+				if (A8_MATCH("A8HX 08\n")) { hx_stage = 357; hx = "v56 43 files 51 ranges PASS"; }
+				if (A8_MATCH("A8HX 09\n")) { hx_stage = 358; hx = "v56 main cache unmapped and closed"; }
+				if (A8_MATCH("A8HX 10\n")) { hx_stage = 359; hx = "v56 36 library headers 38 pages PASS"; }
+				if (A8_MATCH("A8HX 11\n")) { hx_stage = 360; hx = "v56 cache munmap EINVAL"; }
+				if (A8_MATCH("A8V 361\n")) { hx_stage = 361; hx = "v56 region query ENOMEM"; }
+				if (A8_MATCH("A8V 362\n")) { hx_stage = 362; hx = "v56 region query EINVAL"; }
+				if (A8_MATCH("A8V 363\n")) { hx_stage = 363; hx = "v56 region query returned address"; }
+				if (A8_MATCH("A8V 364\n")) { hx_stage = 364; hx = "v56 region query unexpected result"; }
+				if (A8_MATCH("A8V 365\n")) { hx_stage = 365; hx = "v56 private cache space reserved"; }
+				if (A8_MATCH("A8V 366\n")) { hx_stage = 366; hx = "v56 51 ranges live after close"; }
+				if (A8_MATCH("A8V 367\n")) { hx_stage = 367; hx = "v56 102 range edges PASS"; }
+				if (A8_MATCH("A8V 368\n")) { hx_stage = 368; hx = "v56 173 segments 119 windows PASS"; }
+				if (A8_MATCH("A8V 369\n")) { hx_stage = 369; hx = "v56 private cache released"; }
+				if (A8_MATCH("A8V 370\n")) { hx_stage = 370; hx = "v56 region state stable PASS"; }
+				if (A8_MATCH("A8V 371\n")) { hx_stage = 371; hx = "v56 cache reservation failed"; }
+				if (A8_MATCH("A8V 372\n")) { hx_stage = 372; hx = "v56 invalid private layout"; }
+				if (A8_MATCH("A8V 373\n")) { hx_stage = 373; hx = "v56 range CRC failed"; }
+				if (A8_MATCH("A8V 374\n")) { hx_stage = 374; hx = "v56 segment CRC failed"; }
+				if (A8_MATCH("A8V 375\n")) { hx_stage = 375; hx = "v56 private release failed"; }
+				if (A8_MATCH("A8V 376\n")) { hx_stage = 376; hx = "v56 region state changed"; }
+				if (A8_MATCH("A8V 377\n")) { hx_stage = 377; hx = "v56 private layout starting"; }
 				if (A8_MATCH("A8D 378\n")) {
 #if CONFIG_MACF
 					hx_stage = 379;
-					hx = "v55 Sandbox policy absent";
+					hx = "v56 Sandbox policy absent";
 					MAC_POLICY_ITERATE({
 						if (strcmp(mpc->mpc_name, "Sandbox") == 0) {
 							if (mpc->mpc_ops->mpo_policy_syscall != NULL) {
 								hx_stage = 378;
-								hx = "v55 Sandbox syscall registered";
+								hx = "v56 Sandbox syscall registered";
 							} else if (hx_stage != 378) {
 								hx_stage = 380;
-								hx = "v55 Sandbox lacks syscall";
+								hx = "v56 Sandbox lacks syscall";
 							}
 						}
 					});
 #else
 					hx_stage = 381;
-					hx = "v55 MAC framework unavailable";
+					hx = "v56 MAC framework unavailable";
 #endif
 				}
-				if (A8_MATCH("A8D 382\n")) { hx_stage = 382; hx = "v55 startup checks entered"; }
-				if (A8_MATCH("A8D 383\n")) { hx_stage = 383; hx = "v55 commpage 4K kernel 16K user"; }
-				if (A8_MATCH("A8D 384\n")) { hx_stage = 384; hx = "v55 commpage 16K kernel 16K user"; }
-				if (A8_MATCH("A8D 385\n")) { hx_stage = 385; hx = "v55 commpage unexpected shifts"; }
-				if (A8_MATCH("A8D 386\n")) { hx_stage = 386; hx = "v55 mprotect and release PASS"; }
-				if (A8_MATCH("A8D 387\n")) { hx_stage = 387; hx = "v55 scratch mmap failed"; }
-				if (A8_MATCH("A8D 388\n")) { hx_stage = 388; hx = "v55 scratch mprotect or data failed"; }
-				if (A8_MATCH("A8D 389\n")) { hx_stage = 389; hx = "v55 scratch release failed"; }
-				if (A8_MATCH("A8D 390\n")) { hx_stage = 390; hx = "v55 task and reply ports OK"; }
-				if (A8_MATCH("A8D 391\n")) { hx_stage = 391; hx = "v55 Mach port acquisition failed"; }
-				if (A8_MATCH("A8D 392\n")) { hx_stage = 392; hx = "v55 thread ID and TLS restore PASS"; }
-				if (A8_MATCH("A8D 393\n")) { hx_stage = 393; hx = "v55 thread ID failed"; }
-				if (A8_MATCH("A8D 394\n")) { hx_stage = 394; hx = "v55 thread TLS round trip failed"; }
-				if (A8_MATCH("A8D 395\n")) { hx_stage = 395; hx = "v55 Mach VM allocation OK"; }
-				if (A8_MATCH("A8D 396\n")) { hx_stage = 396; hx = "v55 Mach VM allocation failed"; }
-				if (A8_MATCH("A8D 397\n")) { hx_stage = 397; hx = "v55 guard and data PASS"; }
-				if (A8_MATCH("A8D 398\n")) { hx_stage = 398; hx = "v55 guard or data failed"; }
-				if (A8_MATCH("A8D 399\n")) { hx_stage = 399; hx = "v55 Mach VM release failed"; }
-				if (A8_MATCH("A8D 445\n")) { hx_stage = 445; hx = "v55 Mach VM and ports released"; }
-				if (A8_MATCH("A8D 446\n")) { hx_stage = 446; hx = "v55 port release failed"; }
-				if (A8_MATCH("A8D 447\n")) { hx_stage = 447; hx = "v55 launchd F_GETPATH PASS"; }
-				if (A8_MATCH("A8D 448\n")) { hx_stage = 448; hx = "v55 launchd reopen failed"; }
-				if (A8_MATCH("A8D 449\n")) { hx_stage = 449; hx = "v55 launchd F_GETPATH ENOENT"; }
-				if (A8_MATCH("A8D 450\n")) { hx_stage = 450; hx = "v55 launchd F_GETPATH error"; }
-				if (A8_MATCH("A8D 451\n")) { hx_stage = 451; hx = "v55 launchd path mismatch"; }
-				if (A8_MATCH("A8D 452\n")) { hx_stage = 452; hx = "v55 launchd close failed"; }
-				if (A8_MATCH("A8D 453\n")) { hx_stage = 453; hx = "v55 startup checks PASS"; }
-				if (A8_MATCH("A8D 454\n")) { hx_stage = 454; hx = "v55 PID 1 check failed"; }
+				if (A8_MATCH("A8D 382\n")) { hx_stage = 382; hx = "v56 startup checks entered"; }
+				if (A8_MATCH("A8D 383\n")) { hx_stage = 383; hx = "v56 commpage 4K kernel 16K user"; }
+				if (A8_MATCH("A8D 384\n")) { hx_stage = 384; hx = "v56 commpage 16K kernel 16K user"; }
+				if (A8_MATCH("A8D 385\n")) { hx_stage = 385; hx = "v56 commpage unexpected shifts"; }
+				if (A8_MATCH("A8D 386\n")) { hx_stage = 386; hx = "v56 mprotect and release PASS"; }
+				if (A8_MATCH("A8D 387\n")) { hx_stage = 387; hx = "v56 scratch mmap failed"; }
+				if (A8_MATCH("A8D 388\n")) { hx_stage = 388; hx = "v56 scratch mprotect or data failed"; }
+				if (A8_MATCH("A8D 389\n")) { hx_stage = 389; hx = "v56 scratch release failed"; }
+				if (A8_MATCH("A8D 390\n")) { hx_stage = 390; hx = "v56 task and reply ports OK"; }
+				if (A8_MATCH("A8D 391\n")) { hx_stage = 391; hx = "v56 Mach port acquisition failed"; }
+				if (A8_MATCH("A8D 392\n")) { hx_stage = 392; hx = "v56 thread ID and TLS restore PASS"; }
+				if (A8_MATCH("A8D 393\n")) { hx_stage = 393; hx = "v56 thread ID failed"; }
+				if (A8_MATCH("A8D 394\n")) { hx_stage = 394; hx = "v56 thread TLS round trip failed"; }
+				if (A8_MATCH("A8D 395\n")) { hx_stage = 395; hx = "v56 Mach VM allocation OK"; }
+				if (A8_MATCH("A8D 396\n")) { hx_stage = 396; hx = "v56 Mach VM allocation failed"; }
+				if (A8_MATCH("A8D 397\n")) { hx_stage = 397; hx = "v56 guard and data PASS"; }
+				if (A8_MATCH("A8D 398\n")) { hx_stage = 398; hx = "v56 guard or data failed"; }
+				if (A8_MATCH("A8D 399\n")) { hx_stage = 399; hx = "v56 Mach VM release failed"; }
+				if (A8_MATCH("A8D 445\n")) { hx_stage = 445; hx = "v56 VM and temporary rights released"; }
+				if (A8_MATCH("A8D 446\n")) { hx_stage = 446; hx = "v56 reply receive release failed"; }
+				if (A8_MATCH("A8D 447\n")) { hx_stage = 447; hx = "v56 launchd F_GETPATH PASS"; }
+				if (A8_MATCH("A8D 448\n")) { hx_stage = 448; hx = "v56 launchd reopen failed"; }
+				if (A8_MATCH("A8D 449\n")) { hx_stage = 449; hx = "v56 launchd F_GETPATH ENOENT"; }
+				if (A8_MATCH("A8D 450\n")) { hx_stage = 450; hx = "v56 launchd F_GETPATH error"; }
+				if (A8_MATCH("A8D 451\n")) { hx_stage = 451; hx = "v56 launchd path mismatch"; }
+				if (A8_MATCH("A8D 452\n")) { hx_stage = 452; hx = "v56 launchd close failed"; }
+				if (A8_MATCH("A8D 453\n")) { hx_stage = 453; hx = "v56 startup checks PASS"; }
+				if (A8_MATCH("A8D 454\n")) { hx_stage = 454; hx = "v56 PID 1 check failed"; }
+				if (A8_MATCH("A8D 455\n")) { hx_stage = 455; hx = "v56 SpringBoard read CRC and EOF PASS"; }
+				if (A8_MATCH("A8D 456\n")) { hx_stage = 456; hx = "v56 SpringBoard open failed"; }
+				if (A8_MATCH("A8D 457\n")) { hx_stage = 457; hx = "v56 SpringBoard read or CRC failed"; }
+				if (A8_MATCH("A8D 458\n")) { hx_stage = 458; hx = "v56 SpringBoard close failed"; }
+				if (A8_MATCH("A8D 459\n")) { hx_stage = 459; hx = "v56 task send reference balanced"; }
+				if (A8_MATCH("A8D 460\n")) { hx_stage = 460; hx = "v56 task reference mismatch"; }
+				if (A8_MATCH("A8D 461\n")) { hx_stage = 461; hx = "v56 task send release failed"; }
+				if (A8_MATCH("A8D 462\n")) { hx_stage = 462; hx = "v56 Mach task_info PID 1 PASS"; }
+				if (A8_MATCH("A8D 463\n")) { hx_stage = 463; hx = "v56 Mach task_info transport failed"; }
+				if (A8_MATCH("A8D 464\n")) { hx_stage = 464; hx = "v56 Mach task_info reply invalid"; }
+				if (A8_MATCH("A8D 465\n")) { hx_stage = 465; hx = "v56 Mach task_info PID mismatch"; }
+				if (A8_MATCH("A8D 466\n")) { hx_stage = 466; hx = "v56 Mach VM released"; }
+				if (A8_MATCH("A8D 467\n")) { hx_stage = 467; hx = "v56 reply receive released"; }
+				if (A8_MATCH("A8D 468\n")) { hx_stage = 468; hx = "v56 Mach task_info request"; }
+				if (A8_MATCH("A8D 469\n")) { hx_stage = 469; hx = "v56 task send release invalid capability"; }
+				if (A8_MATCH("A8D 470\n")) { hx_stage = 470; hx = "v56 reply release invalid right"; }
 				/* A8C nnr: 400 + member, 443/444 for sample aggregates. */
 				if (uap->nbyte == 8 && !memcmp(message, "A8C ", 4) &&
 				    message[4] >= '0' && message[4] <= '4' &&
@@ -812,30 +828,30 @@ sweet_early_map_final(void)
 					if (member <= 42) {
 						hx_stage = 400 + member;
 						switch (message[6]) {
-						case '1': hx = "v55 cache open failed"; break;
-						case '2': hx = "v55 cache header or table failed"; break;
-						case '3': hx = "v55 cache pread failed"; break;
-						case '4': hx = "v55 cache mmap failed"; break;
-						case '5': hx = "v55 cache page mismatch"; break;
-						case '6': hx = "v55 cache munmap failed"; break;
-						case '7': hx = "v55 cache close failed"; break;
+						case '1': hx = "v56 cache open failed"; break;
+						case '2': hx = "v56 cache header or table failed"; break;
+						case '3': hx = "v56 cache pread failed"; break;
+						case '4': hx = "v56 cache mmap failed"; break;
+						case '5': hx = "v56 cache page mismatch"; break;
+						case '6': hx = "v56 cache munmap failed"; break;
+						case '7': hx = "v56 cache close failed"; break;
 						}
 					} else if (member == 43 && message[6] == '8') {
 						hx_stage = 443;
-						hx = "v55 cache count or CRC failed";
+						hx = "v56 cache count or CRC failed";
 					} else if (member == 44 && message[6] == '8') {
 						hx_stage = 444;
-						hx = "v55 library count or CRC failed";
+						hx = "v56 library count or CRC failed";
 					}
 				}
-				if (A8_MATCH("A8HX E1\n")) { hx_stage = 353; hx = "v55 launchd open failed"; }
-				if (A8_MATCH("A8HX E2\n")) { hx_stage = 353; hx = "v55 launchd read or EOF failed"; }
-				if (A8_MATCH("A8HX E3\n")) { hx_stage = 353; hx = "v55 dyld open failed"; }
-				if (A8_MATCH("A8HX E4\n")) { hx_stage = 353; hx = "v55 dyld mmap failed"; }
-				if (A8_MATCH("A8HX E5\n")) { hx_stage = 353; hx = "v55 dyld read or EOF failed"; }
-				if (A8_MATCH("A8HX E6\n")) { hx_stage = 353; hx = "v55 CRC, mapping or tail mismatch"; }
-				if (A8_MATCH("A8HX E7\n")) { hx_stage = 353; hx = "v55 dyld munmap failed"; }
-				if (A8_MATCH("A8HX E8\n")) { hx_stage = 353; hx = "v55 file close failed"; }
+				if (A8_MATCH("A8HX E1\n")) { hx_stage = 353; hx = "v56 launchd open failed"; }
+				if (A8_MATCH("A8HX E2\n")) { hx_stage = 353; hx = "v56 launchd read or EOF failed"; }
+				if (A8_MATCH("A8HX E3\n")) { hx_stage = 353; hx = "v56 dyld open failed"; }
+				if (A8_MATCH("A8HX E4\n")) { hx_stage = 353; hx = "v56 dyld mmap failed"; }
+				if (A8_MATCH("A8HX E5\n")) { hx_stage = 353; hx = "v56 dyld read or EOF failed"; }
+				if (A8_MATCH("A8HX E6\n")) { hx_stage = 353; hx = "v56 CRC, mapping or tail mismatch"; }
+				if (A8_MATCH("A8HX E7\n")) { hx_stage = 353; hx = "v56 dyld munmap failed"; }
+				if (A8_MATCH("A8HX E8\n")) { hx_stage = 353; hx = "v56 file close failed"; }
 
 				if (A8_MATCH("A8 eMMC BOOT 4K PASS\n")) status = "PID 1 BOOT 4K PASS";
 				if (A8_MATCH("A8 eMMC OPEN FAIL\n")) status = "PID 1 eMMC OPEN FAIL";
@@ -864,7 +880,7 @@ sweet_early_map_final(void)
 	}
 	if (lookup) sweet_early_mark(271, ok ? lookup :
 	    !strcmp(rd, "a8hfsx") ? "v41 lookup report write failed" : "v39 lookup report write failed");
-	if (hx) sweet_early_mark(ok ? hx_stage : 353, ok ? hx : "v55 PID 1 report write failed");
+	if (hx) sweet_early_mark(ok ? hx_stage : 353, ok ? hx : "v56 PID 1 report write failed");
 
 	if (status && !result) {
 		sweet_early_mark(!strcmp(rd, "a8hfsx") ? 280 : 269, ok ? status : "PID 1 result write failed");
