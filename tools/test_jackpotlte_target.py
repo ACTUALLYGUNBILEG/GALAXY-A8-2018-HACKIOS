@@ -51,6 +51,16 @@ class Target(unittest.TestCase):
         extra = (b"/dev/a8hx/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64\0" +
                  b"".join(b"A8HX %02d\n" % i for i in range(5, 9)) + b"A8C 000\n")
         self.assertTrue(check_secondary(k, d + extra))
+        k53 = (k.replace(b"v52", b"v53") + b"v53 main cache unmapped and closed\0"
+               b"v53 36 library headers 38 pages PASS\0v53 cache munmap EINVAL\0"
+               b"v53 library count or CRC failed\0")
+        d53 = d + extra + b"A8HX 09\nA8HX 10\nA8HX 11\n"
+        self.assertTrue(check_secondary(k53, d53))
+        for kernel_data, diag in ((k53, d + extra), (k, d53), (k53 + k, d53), (k53, d53[:-1]),
+                                  (k53[:-1], d53), (k53, d53 + b"A8HX 10\n"),
+                                  (k53.replace(b"38 pages", b"37 pages"), d53)):
+            with self.assertRaises(ValueError):
+                check_secondary(kernel_data, diag)
         old = k.replace(b"v52", b"v51")
         for kernel_data, diag in ((k, d), (k, d + extra[:-1]), (k, d + extra * 2), (old, d + extra),
                                   (k.replace(b"43 files", b"42 files"), d + extra)):

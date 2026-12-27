@@ -231,6 +231,9 @@ def main():
                             "files": 43, "ranges": 51, "pages": 102, "page_bytes": 4096,
                             "checks": ["descriptor CRC", "subcache UUIDs", "pread vs mmap", "sample CRC"],
                         }
+                        if b"A8HX 10\n" in root:
+                            manifest["secondary_mount"]["cache_probe"].update(
+                                mapping_bytes=16384, required_libraries=36, header_pages=38)
         with args.manifest.open("x", encoding="utf-8") as out:
             json.dump(manifest, out, indent=2)
             out.write("\n")

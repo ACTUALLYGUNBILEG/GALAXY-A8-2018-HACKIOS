@@ -2,7 +2,8 @@
 """Exercise the built diagnostic PID 1 in Unicorn with simulated Darwin syscalls.
 
 Pass the static Mach-O from the diagnostic root and the actual packed BOOT.
-This checks PID 1 control flow and buffer validation, not XNU or the eMMC host.
+Cache tests also run the linked XNU munmap checks with a simulated map
+and deallocation service. They do not exercise the phone's eMMC controller.
 """
 import argparse
 import hashlib
@@ -26,12 +27,69 @@ TICK = b"A530N PID 1: heartbeat\n"
 CACHE_PATH = b"/dev/a8hx/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64"
 
 
-def cache_fixture(kernel, image):
+def linked_munmap(kernel):
+    """Run the kernel's actual alignment, overflow and length checks."""
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm64_const import UC_ARM64_REG_LR, UC_ARM64_REG_PC
+    from check_jackpotlte_console import ARGS, SLIDE, TOP, machine, read_symbols
+    from mkpayload_jackpotlte import parse_macho
+
+    cpu = machine(kernel, parse_macho(kernel)["segments"])
+    syms = {n: a - SLIDE for n, a in read_symbols(kernel)[1].items()}
+    user_map, stop = ARGS + 512, ARGS + 2048
+    deallocated = []
+
+    def service(mu, address, size, name):
+        if name == "_current_map":
+            result = user_map
+        else:
+            assert name == "_mach_vm_deallocate" and mu.reg_read(UC_ARM64_REG_X0) == user_map
+            deallocated.append((mu.reg_read(UC_ARM64_REG_X1), mu.reg_read(UC_ARM64_REG_X2)))
+            result = 0
+        mu.reg_write(UC_ARM64_REG_X0, result)
+        mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
+
+    for name in ("_current_map", "_mach_vm_deallocate"):
+        cpu.hook_add(UC_HOOK_CODE, service, name, begin=syms[name], end=syms[name])
+
+    def invoke(addr, length, granule):
+        deallocated.clear()
+        # DEVELOPMENT ARM64 vm_map header page_shift, read by vm_map_page_mask.
+        cpu.mem_write(user_map + 0x34, struct.pack("<H", {4096: 12, 16384: 14}[granule]))
+        cpu.mem_write(ARGS, struct.pack("<QQ", addr, length))
+        cpu.reg_write(UC_ARM64_REG_SP, TOP)
+        cpu.reg_write(UC_ARM64_REG_LR, stop)
+        cpu.reg_write(UC_ARM64_REG_X0, 0)
+        cpu.reg_write(UC_ARM64_REG_X1, ARGS)
+        cpu.reg_write(UC_ARM64_REG_X2, 0)
+        cpu.emu_start(syms["_munmap"], stop, count=256)
+        assert cpu.reg_read(UC_ARM64_REG_PC) == stop
+        result = cpu.reg_read(UC_ARM64_REG_X0)
+        assert deallocated == ([] if result else [(addr, length)])
+        return result
+
+    base = 0x300000000
+    assert invoke(base + 0x3000, 4096, 16384) == 22
+    assert invoke(base + 0x3000, 4096, 4096) == 0
+    assert invoke(base, 0, 16384) == 22
+    assert invoke(base, 16384, 16384) == 0
+    return invoke
+
+
+class CacheFixture(list):
+    def __init__(self):
+        super().__init__()
+        self.libraries = {}
+        self.windows = {}
+
+
+def cache_fixture(kernel, image, *, libraries=False):
     """Collect only the pages the diagnostic needs, via the linked HFSX reader."""
-    from check_jackpotlte_cache_reads import Catalog, cache_members
+    from check_jackpotlte_cache_reads import Catalog, cache_members, library_pages
     reader = Catalog(kernel, image)
     main, members, forks = cache_members(reader)
-    cache = []
+    cache = CacheFixture()
+    cache.munmap = linked_munmap(kernel)
     table, count = struct.unpack_from("<II", main, 392)
     assert (table, count) == (0x2a7f0, 42)
     for i, ((_, header, size), fork) in enumerate(zip(members, forks)):
@@ -46,11 +104,21 @@ def cache_fixture(kernel, image):
         if i == 0:
             samples[table] = main[table:table+56*count]
         cache.append((CACHE_PATH + suffix, size, samples))
+    if libraries:
+        for i, pos in library_pages(reader, main, members, forks):
+            cache.libraries.setdefault(i, {})[pos] = reader.read(forks[i], pos, 4096)
+    for i, (_, size, samples) in enumerate(cache):
+        for pos in [*samples, *cache.libraries.get(i, {})]:
+            if pos == table:
+                continue
+            base = pos & ~16383
+            assert base + 16384 <= size
+            cache.windows[i, base] = reader.read(forks[i], base, 16384)
     return cache
 
 
 def check(image, page, case, expected, *, access=None, files=None, fault=None,
-          cache=None, cache_error=None):
+          cache=None, cache_error=None, granule=16384):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     cpu.mem_map(BASE, 0x8000)
     cpu.mem_write(BASE, image)
@@ -72,10 +140,15 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
     unmaps = boot_reads = 0
 
     cache_fd, cache_number, mapped_off = False, -1, None
+    aligned = b"A8HX 10\n" in image
+    assert granule in (4096, 16384)
+    members = list(range(43)) + (list(cache.libraries) if cache else [])
+    opened_files = []
+    libraries = False
     page_checks, reads = [], []
 
     def syscall(mu, interrupt, _):
-        nonlocal cache_fd, cache_number, mapped_off
+        nonlocal cache_fd, cache_number, mapped_off, libraries
         nonlocal opened, mapped, pos, unmaps, boot_reads
         assert interrupt == 2, interrupt
         nr = mu.reg_read(UC_ARM64_REG_X16)
@@ -84,15 +157,19 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
         result, failed, errno = 0, False, 5
         if nr == 5 and cache is not None and bytes(mu.mem_read(fd, 17)) == b"/dev/a8hx/System/":
             assert not opened and not mapped and not cache_fd and buf == count == 0
-            cache_number += 1
+            libraries = len(opened_files) >= 43
+            cache_number = members[len(opened_files)]
+            opened_files.append(cache_number)
             path = bytes(mu.mem_read(fd, 112)).split(b"\0")[0]
             assert cache[cache_number][0] == path, (cache_number, path)
-            failed = cache_error == "open" and cache_number == 27
+            failed = (cache_error == "open" and cache_number == 27 or
+                      cache_error == "libopen" and libraries and cache_number == 9)
             cache_fd, result = not failed, 8
         elif nr == 153:
             assert fd == 8 and cache_fd and not mapped
             pos_in_file = mu.reg_read(UC_ARM64_REG_X3)
-            block = cache[cache_number][2][pos_in_file]
+            samples = cache.libraries[cache_number] if libraries else cache[cache_number][2]
+            block = samples[pos_in_file]
             assert count == len(block)
             if count == 2352:
                 assert not cache_number and buf == top - 9232
@@ -106,32 +183,49 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
                     block = block[:520] + bytes(8) + block[528:]
                 if cache_error == "short" and cache_number == 3 and pos_in_file:
                     block = block[:-1]
-                if cache_error == "crc" and cache_number == 42 and pos_in_file:
+                if (cache_error == "crc" and cache_number == 42 and pos_in_file or
+                        cache_error == "libcrc" and libraries and cache_number == 37):
                     block = block[:-1] + bytes([block[-1] ^ 1])
             reads.append((cache_number, pos_in_file))
             mu.mem_write(buf, block)
             result = len(block)
         elif nr == 197 and cache_fd:
-            assert (fd, buf, count) == (0, 4096, 1) and not mapped
+            assert (fd, buf, count) == (0, 16384 if aligned else 4096, 1) and not mapped
             assert (mu.reg_read(UC_ARM64_REG_X3), mu.reg_read(UC_ARM64_REG_X4)) == (2, 8)
             offset = mu.reg_read(UC_ARM64_REG_X5)
-            assert reads[-1] == (cache_number, offset)
-            block = cache[cache_number][2][offset]
-            assert len(block) == 4096 and offset % 4096 == 0
+            member, sample = reads[-1]
+            assert member == cache_number and sample % 4096 == 0
+            assert offset == (sample & ~16383 if aligned else sample)
+            bias = offset % granule
+            length = max(buf, granule)
+            block = cache.windows[member, sample & ~16383]
+            if length == 4096:
+                block = block[sample % 16384:sample % 16384 + length]
+            assert len(block) == length
             failed = cache_error == "map" and cache_number == 1
             if not failed:
-                mapped, result, mapped_off = True, mapping, offset
-                mu.mem_map(mapping, 4096)
+                mapped, result, mapped_off = True, mapping + bias, sample
+                mu.mem_map(mapping, length)
                 if ((cache_error == "diff" and cache_number == 41 and offset) or
-                        (cache_error == "crc" and cache_number == 42 and offset)):
-                    block = block[:-1] + bytes([block[-1] ^ 1])
+                        (cache_error == "crc" and cache_number == 42 and offset) or
+                        (cache_error == "libdiff" and libraries and cache_number == 25) or
+                        (cache_error == "libcrc" and libraries and cache_number == 37)):
+                    at = sample % length + 4095
+                    block = block[:at] + bytes([block[at] ^ 1]) + block[at+1:]
                 mu.mem_write(mapping, block)
         elif nr == 73 and cache_fd:
-            assert mapped and (fd, buf) == (mapping, 4096)
+            assert mapped and buf == (16384 if aligned else 4096)
+            assert fd == (mapping if aligned else mapping + mapped_off % granule)
             page_checks.append((cache_number, mapped_off))
+            status = cache.munmap(fd, buf, granule)
+            assert status == (22 if fd % granule else 0)
+            if status or cache_error == "invalid":
+                failed, errno = True, 22
+            else:
+                failed = cache_error == "unmap" and cache_number == 1
+            if not failed:
+                mu.mem_unmap(mapping, max(buf, granule))
             mapped, mapped_off = False, None
-            failed = cache_error == "unmap" and cache_number == 1
-            mu.mem_unmap(mapping, 4096)
         elif nr == 6 and fd == 8:
             assert not mapped and cache_fd
             cache_fd = False
@@ -310,20 +404,34 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
             sequence.append(b"A8HX 05\n")
             if cache_error != "table":
                 sequence.append(b"A8HX 06\n")
-            if cache_error in (None, "diff", "crc"):
+            if not aligned and granule == 16384:
+                assert not cache_error and page_checks == [(0, 0), (0, 0x5b000)]
+                cache_error = "v52"
+            if aligned and cache_error not in ("table", "invalid"):
+                sequence.append(b"A8HX 09\n")
+            if cache_error in (None, "diff", "crc") or libraries:
                 sequence.append(b"A8HX 07\n")
+            if aligned and cache_error == "invalid":
+                sequence.append(b"A8HX 11\n")
+            if not cache_error or libraries:
+                sequence.append(b"A8HX 08\n")
             if cache_error:
                 expected_code = {"open": 271, "table": 2, "uuid": 22, "size": 12,
                                  "short": 33, "map": 14, "diff": 415, "unmap": 16,
-                                 "close": 287, "crc": 438}[cache_error]
+                                 "close": 287, "crc": 438, "v52": 6, "invalid": 6,
+                                 "libcrc": 448, "libdiff": 255, "libopen": 91}[cache_error]
                 sequence.append(b"A8C %03d\n" % expected_code)
             else:
-                sequence.append(b"A8HX 08\n")
                 wanted = [(i, offset) for i, (_, _, samples) in enumerate(cache)
                           for offset in samples if offset % 4096 == 0]
-                assert page_checks == wanted and len(wanted) == 102
-                assert len(reads) == 146 and cache_number == 42
-            print("PID 1 cache", cache_error or "complete", sequence[-1], len(page_checks))
+                assert len(wanted) == 102
+                if aligned:
+                    wanted += [(i, pos) for i, samples in cache.libraries.items() for pos in samples]
+                    assert len(wanted) == 140 and len(members) == 54
+                    sequence.append(b"A8HX 10\n")
+                assert page_checks == wanted and opened_files == members
+                assert len(reads) == 44 + len(wanted)
+            print("PID 1 cache", granule, cache_error or "complete", sequence[-1], len(page_checks))
         else:
             assert cache_number == -1
         if files:
@@ -391,14 +499,18 @@ def main():
             cache = None
             if CACHE_PATH in image:
                 if not args.kernel:
-                    parser.error("v52 --root also requires --kernel")
-                cache = cache_fixture(args.kernel.read_bytes(), stream)
+                    parser.error("cache --root also requires --kernel")
+                cache = cache_fixture(args.kernel.read_bytes(), stream, libraries=b"A8HX 10\n" in image)
         for fault in (None, "E1", "E2", "E3", "E4", "E5", "E7", "E8", "crc", "mismatch", "eof", "tail"):
             check(image, page, "valid", success, files=files, fault=fault, cache=cache)
         if cache:
-            for failure in ("open", "table", "uuid", "size", "short", "map", "diff",
-                            "unmap", "close", "crc"):
-                check(image, page, "valid", success, files=files, cache=cache, cache_error=failure)
+            check(image, page, "valid", success, files=files, cache=cache, granule=4096)
+            faults = ("open", "table", "uuid", "size", "short", "map", "diff", "unmap", "close", "crc")
+            if cache.libraries:
+                faults += ("invalid", "libopen", "libdiff", "libcrc")
+            for failure in faults:
+                check(image, page, "valid", success, files=files, cache=cache, cache_error=failure,
+                      granule=16384 if cache.libraries else 4096)
     check(image, page, "valid", success)
     if b"/sbin/a8launchd\0" in image:
         for case in ("fork", "exec", "wait", "running", "signal", "interrupt"):

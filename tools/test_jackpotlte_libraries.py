@@ -2,7 +2,7 @@
 import struct
 import unittest
 
-from check_jackpotlte_libraries import dependencies, image_table, read_extent
+from check_jackpotlte_libraries import dependencies, image_table, read_extent, segment_windows, slide_page_v2
 
 
 def command(kind, name):
@@ -51,6 +51,37 @@ class Libraries(unittest.TestCase):
                 image_table(bad)
         with self.assertRaises(ValueError):
             image_table(main[:583])
+
+    def test_slide_v2(self):
+        block = bytearray(4096)
+        struct.pack_into("<QQ", block, 16, (2 << 40) | 0x180001000, 0x180002000)
+        before = bytes(block)
+        self.assertEqual(slide_page_v2(before, 0x4000, 0x4000), before)
+        result = slide_page_v2(before, 4, 0x4000)
+        self.assertEqual(struct.unpack_from("<QQ", result, 16), (0x180005000, 0x180006000))
+        self.assertEqual(slide_page_v2(before, 1023, 0x4000)[-4:], struct.pack("<I", 0x4000))
+        for step in (1, 1020):
+            struct.pack_into("<Q", block, 16, step << 40)
+            with self.assertRaises(ValueError):
+                slide_page_v2(block, 4, 0x4000)
+
+    def test_segment_windows(self):
+        # Identical file offsets can refer to different subcaches.
+        mappings = [(0x10000, 0x18000, 0, 1, 5), (0x20000, 0x24000, 0, 42, 1)]
+        text = (b"__TEXT", 0x10000, 0, 0x5000, 5)
+        link = (b"__LINKEDIT", 0x20000, 0, 0x4000, 1)
+        self.assertEqual(segment_windows([text, link], mappings, 0x10000),
+                         {(1, 0), (1, 0x4000), (42, 0)})
+        for bad in ([text], [text, text, link], [text, (*link[:2], 1, *link[3:])],
+                    [text, (*link[:3], 0x4001, 1)], [text, (*link[:4], 5)]):
+            with self.assertRaises(ValueError):
+                segment_windows(bad, mappings, 0x10000)
+
+    def test_segment_section_bounds(self):
+        for size, count in ((64, 0), (72, 1)):
+            seg = struct.pack("<II16s4Q4I", 25, size, b"__TEXT", 0x10000, 8, 0, 8, 5, 5, count, 0)
+            with self.assertRaisesRegex(ValueError, "cached segment"):
+                dependencies(executable(6, command(0xd, "/a"), seg[:size]), 6, "/a", segments=[])
 
     def test_split_extent(self):
         data = b"....abcd....efgh"

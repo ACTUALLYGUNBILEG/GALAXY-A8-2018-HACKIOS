@@ -27,15 +27,25 @@ def check_lookup(data):
 def check_secondary(kernel, diag):
     """Reject mixtures of the userspace a8hx test and the kernel-only probe."""
     cache_path = b"/dev/a8hx/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64\0"
-    cache = b"v52 a8hx ready for PID 1\0" in kernel
-    version = b"v52" if cache else b"v51"
+    versions = [v for v in (b"v51", b"v52", b"v53") if v + b" a8hx ready for PID 1\0" in kernel]
+    if len(versions) > 1:
+        raise ValueError("mixed a8hx kernel versions")
+    version = versions[0] if versions else b"v51"
+    reports53 = tuple(b"A8HX %02d\n" % i for i in range(9, 12))
+    labels53 = (b"v53 main cache unmapped and closed\0", b"v53 36 library headers 38 pages PASS\0",
+                b"v53 cache munmap EINVAL\0", b"v53 library count or CRC failed\0")
+    if version == b"v53":
+        if not all(diag.count(s) == 1 for s in reports53) or not all(s in kernel for s in labels53):
+            raise ValueError("incomplete v53 library test")
+    elif any(s in diag for s in reports53) or any(s in kernel for s in labels53):
+        raise ValueError("library test needs the matching kernel and diagnostic")
     markers = (version + b" a8hx ready for PID 1\0", version + b" dyld read and mmap PASS\0")
     extras = (cache_path, b"A8C 000\n") + tuple(b"A8HX %02d\n" % i for i in range(5, 9))
-    if cache:
+    if version in (b"v52", b"v53"):
         if (not all(diag.count(s) == 1 for s in extras) or
-                b"v52 43 files 51 ranges PASS\0" not in kernel or b"v51 a8hx ready" in kernel):
-            raise ValueError("incomplete v52 cache test")
-    elif any(s in diag for s in extras) or b"v52 43 files" in kernel:
+                version + b" 43 files 51 ranges PASS\0" not in kernel):
+            raise ValueError("incomplete cache test")
+    elif any(s in diag for s in extras) or any(v + b" 43 files" in kernel for v in (b"v52", b"v53")):
         raise ValueError("cache test needs the matching kernel and diagnostic")
     paths = (b"/dev/a8hx/sbin/launchd\0", b"/dev/a8hx/usr/lib/dyld\0")
     reports = tuple(f"A8HX {prefix}{i}\n".encode()

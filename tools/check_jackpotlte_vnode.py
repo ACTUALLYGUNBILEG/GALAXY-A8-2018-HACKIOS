@@ -1,4 +1,4 @@
-"""Exercise the linked v47 through v52 filesystem callbacks with simulated XNU services.
+"""Exercise the linked v47 through v53 filesystem callbacks with simulated XNU services.
 
 Use the same ARM64 machine and sampled p25 device as the catalog test.
 No host mount or phone write occurs. The simulator substitutes the kernel's
@@ -16,7 +16,7 @@ from inspect_jackpotlte_hfsx import IOS16_FILES
 
 
 def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages=None):
-    users = mount in (b"v51", b"v52")
+    users = mount in (b"v51", b"v52", b"v53")
     paging = users or mount == b"v50"
     retained = users and outcome == "valid"
     user_ctx, other_ctx = ARGS + 160, ARGS + 184
@@ -626,7 +626,7 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
         live.clear()
     print("348 retained, PID 1 launchd and dyld, permissions, clustered dyld page-ins and EOF OK")
 
-    if mount != b"v52":
+    if mount not in (b"v52", b"v53"):
         return
 
     # Exercise every runtime path against p25. Compare both callbacks to
@@ -635,8 +635,14 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
     import zlib
     assert len(cache_pages) == 43
     user_file = "cache"
-    nodes, crc, checks = set(), 0, 0
-    for path, cache_size, pages in cache_pages:
+    nodes = {}
+    requests = list(enumerate(cache_pages))
+    if mount == b"v53":
+        assert len(cache_pages.libraries) == 11
+        requests.extend((i, (*cache_pages[i][:2], samples))
+                        for i, samples in cache_pages.libraries.items())
+    crc, checks = 0, 0
+    for ordinal, (member, (path, cache_size, pages)) in enumerate(requests):
         assert not live and path.startswith(b"/dev/a8hx/System/")
         assert invoke(vfs["root"], secondary, out, user_ctx) == 0
         vp = word(out)
@@ -652,8 +658,11 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
         assert lookup(parts[-1]) == 0
         vp = word(out)
         entry = live[vp]
-        assert integer(entry) and integer(entry) not in nodes
-        nodes.add(integer(entry))
+        if ordinal < 43:
+            assert integer(entry) and integer(entry) not in nodes.values()
+            nodes[member] = integer(entry)
+        else:
+            assert nodes[member] == integer(entry)
         assert op("open", vp, 1, other_ctx) == 13
         assert op("open", vp, 2, user_ctx) == 30
         assert op("open", vp, 1, user_ctx) == 0
@@ -669,9 +678,13 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
                 assert pos == 0x2a7f0 and zlib.crc32(block) == 0xf588d14b
                 continue
             assert len(block) == 4096
-            upl.update(state="new", size=4096, start=0)
-            assert op("pagein", vp, pl, 0, pos, 4096, 0, ctx) == 0
-            assert upl["state"] == "committed" and cpu.mem_read(page, 4096) == block
+            size = 16384 if mount == b"v53" else 4096
+            base = pos & -size
+            expected = cache_pages.windows[member, base] if size == 16384 else block
+            upl.update(state="new", size=size, start=0)
+            assert op("pagein", vp, pl, 0, base, size, 0, ctx) == 0
+            assert upl["state"] == "committed" and cpu.mem_read(page, size) == expected
+            assert cpu.mem_read(page + pos - base, 4096) == block
             upl.clear()
             crc = zlib.crc32(block, crc)
             checks += 1
@@ -680,5 +693,10 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
         assert op("pagein", vp, pl, 0, cache_size, 4096, 2, ctx) == 5 and not upl
         assert op("close", vp, 1, user_ctx) == 0
         live.clear()
-    assert len(nodes) == 43 and checks == 102 and crc == 0x0551508c
-    print("v52 linked cache VFS passed 43 inodes, 102 reads and page-ins, EOF and access controls")
+        if ordinal == 42:
+            assert len(nodes) == 43 and checks == 102 and crc == 0x0551508c
+            crc, checks = 0, 0
+    if mount == b"v53":
+        assert checks == 38 and crc == 0x93383ee4
+    print(f"{mount.decode()} linked cache VFS passed 43 inodes, {102 + checks} reads and "
+          f"{size // 1024} KiB page-ins, EOF and access controls")

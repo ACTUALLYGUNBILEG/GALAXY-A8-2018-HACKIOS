@@ -7,8 +7,8 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def dependencies(data, kind, path):
-    """Return required install names, weak imports, and the dynamic loader."""
+def dependencies(data, kind, path, *, segments=None):
+    """Return required and weak imports. Optionally collect 20H392 cached segments."""
     require(len(data) >= 32, f"short Mach header in {path}")
     magic, cpu, subtype, typ, count, length = struct.unpack_from("<6I", data)
     require((magic, cpu, subtype, typ) == (0xfeedfacf, 0x100000c, 0, kind),
@@ -21,6 +21,14 @@ def dependencies(data, kind, path):
         require(pos + 8 <= end, f"short load command in {path}")
         cmd, size = struct.unpack_from("<II", data, pos)
         require(8 <= size <= end - pos and size % 8 == 0, f"bad command size in {path}")
+        if cmd == 0x19 and segments is not None:  # LC_SEGMENT_64
+            require(kind == 6 and size >= 72, f"short cached segment in {path}")
+            name, addr, span, offset, length, maximum, initial, sections = struct.unpack_from(
+                "<16s4Q3I", data, pos + 8)
+            require(size == 72 + sections * 80 and span == length and length > 0,
+                    f"wrong cached segment size in {path}")
+            require(not (initial & ~maximum or maximum & ~7), f"bad protections in {path}")
+            segments.append((name.rstrip(b"\0"), addr, offset, length, maximum))
         # LC_LOAD_DYLIB, LC_ID_DYLIB, LC_LOAD_DYLINKER, LC_LOAD_WEAK_DYLIB,
         # LC_REEXPORT_DYLIB, LC_LAZY_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB.
         if cmd in (0xc, 0xd, 0xe, 0x80000018, 0x8000001f, 0x20, 0x80000023):
@@ -44,6 +52,49 @@ def dependencies(data, kind, path):
     require(ids == ([path] if kind == 6 else []), f"wrong install name at {path}")
     require(loaders == (["/usr/lib/dyld"] if kind == 2 else []), f"wrong loader at {path}")
     return strong, weak
+
+
+def slide_page_v2(raw, first, slide):
+    """Independent expected bytes for a single 64-bit 20H392 v2 chain."""
+    require(len(raw) == 4096, "unexpected relocation page size")
+    if first == 0x4000:
+        return raw
+    block = bytearray(raw)
+    pos = 4 * first
+    while pos <= 4088:
+        value, = struct.unpack_from("<Q", raw, pos)
+        step = ((value >> 40) & 0xffff) * 4
+        value &= ~0xffff0000000000
+        struct.pack_into("<Q", block, pos, value + slide if value else 0)
+        if not step:
+            return block
+        require(step >= 8, "overlapping fixups")
+        pos += step
+    # For a pointer split across two pages, this page holds its low word.
+    require(pos == 4092, "relocation past page")
+    low, = struct.unpack_from("<I", raw, pos)
+    struct.pack_into("<I", block, pos, (low + slide) & 0xffffffff)
+    return block
+
+
+def segment_windows(segments, mappings, image_address):
+    """Resolve cached library ranges by unslid VM address, then check member file offsets."""
+    windows = set()
+    names = set()
+    for name, address, offset, length, maximum in segments:
+        require(name and name not in names, "missing or duplicate segment name")
+        names.add(name)
+        if name == b"__TEXT":
+            require(image_address == address and maximum & 4, "misplaced library header")
+        matches = [m for m in mappings if m[0] <= address and address + length <= m[1]]
+        require(len(matches) == 1, "segment outside a unique cache mapping")
+        base, _, pos, member, allowed = matches[0]
+        require(offset == pos + address - base and not maximum & ~allowed,
+                "segment file offset or permissions disagree with mapping")
+        for edge in (offset, offset + length - 1):
+            windows.add((member, edge & ~16383))
+    require({b"__TEXT", b"__LINKEDIT"}.issubset(names), "missing text or linkedit")
+    return windows
 
 
 def read_extent(read, extents, bs, pos, size):

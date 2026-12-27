@@ -19,7 +19,7 @@ from unicorn.arm64_const import (
 )
 
 from check_jackpotlte_console import ARGS, SLIDE, TOP, machine
-from check_jackpotlte_libraries import dependencies, image_table
+from check_jackpotlte_libraries import dependencies, image_table, segment_windows, slide_page_v2
 from check_jackpotlte_root import parse_macho, read_symbols
 from inspect_jackpotlte_hfsx import IOS16_FILES, check_cache_layout, require
 
@@ -148,17 +148,16 @@ def cache_members(reader):
     return main, members, forks
 
 
-def check(reader):
-    main, members, forks = cache_members(reader)
+def library_pages(reader, main, members, forks, *, edges=None):
+    """Derive the header pages from the launchd load commands in this image."""
     images = image_table(main)
     require(len(images) == 2710, "wrong image count")
     mappings = []
     for i, (_, header, _) in enumerate(members):
         off, n = struct.unpack_from("<II", header, 16)
         for j in range(n):
-            addr, size, pos, _, prot = struct.unpack_from("<QQQII", header, off + 32*j)
-            if prot & 4:
-                mappings.append((addr, addr + size, pos, i))
+            addr, size, pos, maximum, _ = struct.unpack_from("<QQQII", header, off + 32*j)
+            mappings.append((addr, addr + size, pos, i, maximum))
     rec = reader.lookup(reader.directory([b"sbin"]), b"launchd", 2)
     fork = rec[88:168]
     n, digest = IOS16_FILES["/sbin/a8launchd"]
@@ -167,27 +166,109 @@ def check(reader):
     require(hashlib.sha256(binary).hexdigest() == digest, "wrong launchd")
     strong, _ = dependencies(binary, 2, "/sbin/launchd")
     used, visited, pending = set(), set(), set(strong)
+    segment_count = 0
+    pages = set()
     while pending:
         path = pending.pop()
         require(path in images, f"cache missing {path}")
         addr = images[path]
-        matches = [m for m in mappings if m[0] <= addr < m[1]]
+        matches = [m for m in mappings if m[0] <= addr < m[1] and m[4] & 4]
         require(len(matches) == 1, f"bad executable mapping for {path}")
-        start, end, base, member = matches[0]
+        start, end, base, member, _ = matches[0]
         offset = base + addr - start
         require(addr + 32 <= end, "short header")
         header = reader.read(forks[member], offset, 32)
         length, = struct.unpack_from("<I", header, 20)
         require(0 < length <= 65536 and addr + 32 + length <= end, "bad command size")
+        require(offset % 4096 == 0, "unexpected library alignment")
+        pages.update((member, pos) for pos in range(offset, offset + 32 + length, 4096))
         code = header + reader.read(forks[member], offset + 32, length)
-        imports, _ = dependencies(code, 6, path)
+        segments = []
+        imports, _ = dependencies(code, 6, path, segments=segments)
+        windows = segment_windows(segments, mappings, addr)
+        segment_count += len(segments)
+        if edges is not None:
+            edges.update(windows)
         visited.add(path)
         used.add(member)
         pending.update(imports - visited)
     require((len(strong), len(visited)) == (2, 36), "wrong dependency counts")
     require(used == {1, 3, 5, 9, 11, 13, 19, 21, 25, 33, 37}, "unexpected launchd subcaches")
+    require(len(pages) == 38 and segment_count == 173, "unexpected header page or segment count")
+    return sorted(pages)
+
+
+def check_slide_pages(reader, members, forks, windows):
+    """Test XNU's v2 page relocations on private copies of sampled library data.
+
+    Only the 20H392 arm64 layout is supported. No extras arrays or pointer
+    authentication formats occur here. This never installs a shared region.
+    """
+    cpu = reader.cpu
+    # Keep slide tables away from the catalog reader's scratch area.
+    table, page = ARGS + 0x62000, ARGS + 0x73000
+    cpu.mem_map(table, 0x10000)
+    cpu.mem_map(page, 4096)
+    tables, sampled, changed = 0, 0, 0
+    for member, (_, header, _) in enumerate(members):
+        offset, n = struct.unpack_from("<II", header, 312)
+        for i in range(n):
+            addr, length, start, pos, size = struct.unpack_from("<5Q", header, offset + 56*i)
+            require((addr | length | start) & 16383 == 0, "unaligned 16 KiB runtime mapping")
+            if not size:
+                continue
+            require(member in (27, 41) and 40 <= size <= 65536, "unexpected slide table")
+            info = reader.read(forks[member], pos, size)
+            count = length // 4096
+            require(struct.unpack_from("<6IQQ", info) ==
+                    (2, 4096, 40, count, 0, 0, 0xffff0000000000, 0) and
+                    size == 40 + 2 * count, "unexpected 20H392 slide info")
+            starts = struct.unpack_from(f"<{count}H", info, 40)
+            require(all(s == 0x4000 or s <= 1023 for s in starts), "bad slide start")
+            cpu.mem_write(table, info)
+            tables += 1
+            indices = {0, count - 1}
+            for key, base in windows:
+                if key == member and start <= base < start + length:
+                    indices.update((base - start) // 4096 + j for j in range(4))
+            for index in sorted(indices):
+                raw = reader.read(forks[member], start + 4096 * index, 4096)
+                sampled += 1
+                changed += starts[index] != 0x4000
+                for slide in (0, 0x4000):
+                    expected = slide_page_v2(raw, starts[index], slide)
+                    # Non-arm64e vm_shared_region_slide_info has its entry at +48.
+                    cpu.mem_write(ARGS, struct.pack("<I4x6Q", slide, addr + slide, start,
+                                                    start + length, 0, size, table))
+                    cpu.mem_write(page, raw)
+                    reader.invoke("_vm_shared_region_slide_page", ARGS, page,
+                                  addr + 4096 * index + slide, index, 0)
+                    require(cpu.mem_read(page, 4096) == expected,
+                            f"slide mismatch at member {member} page {index}")
+    require((tables, sampled, changed) == (4, 246, 227), "incomplete 20H392 slide coverage")
+    print(f"Linked XNU slide checks matched {sampled} pages ({changed} with chains) at 0 and 16 KiB")
+
+
+def check(reader):
+    main, members, forks = cache_members(reader)
+    edges = set()
+    pages = library_pages(reader, main, members, forks, edges=edges)
+    used = {i for i, _ in pages}
+    crc = 0
+    for i, offset in pages:
+        crc = zlib.crc32(reader.read(forks[i], offset, 4096), crc)
+    require(crc == 0x93383ee4, "unexpected library header page CRC")
+    require(len(edges) == 119 and {i for i, _ in edges} == used | {27, 41, 42},
+            "wrong segment windows")
+    crc = 0
+    for i, offset in sorted(edges):
+        require(offset + 16384 <= members[i][2], "segment window outside file")
+        crc = zlib.crc32(reader.read(forks[i], offset, 16384), crc)
+    require(crc == 0xa8016026, "unexpected segment sample CRC")
+    check_slide_pages(reader, members, forks, edges)
+    print("173 library segments resolved across 14 members, 119 boundary windows matched")
     print(f"Linked ARM64 catalog reads resolved both aliases for {len(members)} cache files")
-    print(f"launchd requires {sorted(strong)} and {len(visited)-len(strong)} indirect libraries")
+    print(f"launchd's 2 direct and 34 indirect dependencies occupy {len(pages)} header pages")
     print(f"Load commands located in cache members {sorted(used)} using {reader.sectors} sector reads")
 
 
