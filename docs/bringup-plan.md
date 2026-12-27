@@ -2668,9 +2668,15 @@ for recovery.
 
 #### v53 device result
 
-The PC requested a reboot from TWRP and ADB disconnected. The boot
-screen result is pending. Use the [v53 screen guide](#v53-screen-guide)
-to distinguish successful cleanup from a complete library test.
+**Passed on the SM-A530N.** IMG_1646 wraps from the bottom of the
+screen to the top. It shows the v53 launchd and dyld checks at 349–352,
+then 354, 355, **358**, 356, **357**, **359** and **270**. The main
+cache unmapped and closed, all 43 files and 51 ranges passed, the
+38 header pages for 36 libraries passed, and PID 1 resumed its
+heartbeat. This clears the v52 failure on hardware. These were separate
+short-lived mappings made by the static diagnostic. Stage 313 identifies
+the md0 control. The complete 32 MiB BOOT partition still matched the
+saved v53 readback after returning to TWRP. Preserve v53 for rollback.
 
 ### iOS 20H392 root-image preparation
 

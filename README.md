@@ -4,7 +4,7 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
-**[v53 is installed on the SM-A530N](docs/bringup-plan.md#v53-installation).** The BOOT readback matched. The device result is pending. The diagnostic now uses aligned 16 KiB cache mappings and checks 38 header pages for 36 libraries required by launchd. See the [screen guide](docs/bringup-plan.md#v53-screen-guide) and [PC test results](docs/bringup-plan.md#v53-host-checks). The device still starts the project's static PID 1 from MockFS.
+**[v53 passed on the SM-A530N](docs/bringup-plan.md#v53-device-result).** The 16 KiB alignment fix cleared the v52 unmap failure. The static diagnostic checked 51 ranges across 43 files and 38 header pages for 36 required libraries, then resumed its heartbeat. Apple launchd, system shared-cache startup and SpringBoard remain unverified.
 
 **[v52 reached the cache table on the SM-A530N](docs/bringup-plan.md#v52-device-result).** The 42 descriptors passed at 355. The main file reported a munmap failure at 400 and PID 1 resumed at 270. The PC reproduced this sequence with a 16 KiB user map.
 

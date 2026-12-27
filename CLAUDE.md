@@ -12,8 +12,11 @@ There is no device evidence of Apple services or SpringBoard running.
 
 ### Current test
 
-**v53 is installed on the SM-A530N.** The complete [BOOT readback](docs/bringup-plan.md#v53-installation)
-starts `0b50737f0d879e50`. The device result is pending.
+**[v53 passed on the SM-A530N](docs/bringup-plan.md#v53-device-result).**
+IMG_1646 shows 355, 358, 356, 357, 359 and 270 after the display wrapped.
+Keep `outputs/jackpotlte-v53-boot-32MiB-readback.img` for rollback.
+The [full BOOT readback](docs/bringup-plan.md#v53-installation)
+starts `0b50737f0d879e50` and matched again in recovery.
 
 [v53](docs/bringup-plan.md#v53-cache-alignment-and-library-reads)
 aligns cache mappings to 16 KiB and unmaps the returned base.
