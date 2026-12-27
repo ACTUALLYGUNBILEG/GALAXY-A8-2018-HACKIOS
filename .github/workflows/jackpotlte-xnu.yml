@@ -42,6 +42,10 @@ jobs:
           git init -q dxb
           git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"
           git -C dxb checkout -q --detach FETCH_HEAD
+          test "$(git -C dxb rev-parse HEAD)" = "$DXB_SHA"
+          # DXB's optional CoreSymbolication patch edits bsd/vm/vm_unix.c
+          # during its second patch pass. Keep the upstream file intact.
+          mv dxb/patches/kas_info.patch dxb/patches/kas_info.patch.disabled
 
       - name: Prepare the A8 XNU source tree
         run: |
