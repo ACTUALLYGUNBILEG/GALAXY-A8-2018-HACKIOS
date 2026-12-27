@@ -12,6 +12,27 @@ There is no device evidence of Apple services or SpringBoard running.
 
 ### Current test
 
+**v53 is installed on the SM-A530N.** The complete [BOOT readback](docs/bringup-plan.md#v53-installation)
+starts `0b50737f0d879e50`. The device result is pending.
+
+[v53](docs/bringup-plan.md#v53-cache-alignment-and-library-reads)
+aligns cache mappings to 16 KiB and unmaps the returned base.
+The [screen guide](docs/bringup-plan.md#v53-screen-guide) lists
+**358** for main cache cleanup, **356** through member 28, **357**
+for all 43 files, **359** for 38 library header pages and **270** for
+the independent heartbeat. Capture any 339, 353, 360 or 400–444 line
+in full, including the last successful stage.
+
+[Build #89](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52054537289)
+passed at `6451b4a`. Use [the verified package](docs/bringup-plan.md#v53-build-and-verification)
+at `outputs/jackpotlte-xnu-v53-iphoneos-libraries-twrp.zip`.
+The [PC checks](docs/bringup-plan.md#v53-host-checks) exercised the
+compiled XNU munmap path at two page sizes and the page slide routine
+on 246 pages. The phone reads and compares file contents.
+Shared-region setup and Apple launchd execution remain unverified.
+
+### v52 diagnosis
+
 **v52 failed on the main cache.** [IMG_1636](docs/bringup-plan.md#v52-device-result) shows 355, 400 (munmap) and 270. The earlier read and dyld checks passed. The original PC emulator missed the file offset inside a 16 KiB user map. With that behavior it reproduced the device sequence on the second sample.
 
 [v52 installation](docs/bringup-plan.md#v52-installation) used
@@ -111,7 +132,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
 
 - Start with [v45 build and acceptance checks](docs/bringup-plan.md#v45-iphoneos-build).
   Use the matching kernel, build log and `jackpotlte-diag.mach` from the
-  same successful run. Keep one CPU, 4 KiB pages and the 512 MiB window.
+  same successful run. Keep one CPU, 4 KiB kernel pages and the 512 MiB window.
   MockFS exposes the raw diagnostic as `/sbin/launchd`. The HFS+ archive
   and eMMC diagnostic in CI are comparison files only.
 - Use [the target check](tools/check_jackpotlte_target.py) and
@@ -184,7 +205,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
   `--verify` checks the complete file. [Layout verification](tools/check_jackpotlte_layout.py)
   samples the map with the linked kernel on the PC. Its default mode
   models unmount in memory. `--unmounted` requires real clean metadata.
-  The file-root and v46 through v52 installers verify the file.
+  The file-root and v46 through v53 installers verify the file.
   The v45 control does not use it.
 - Keep firmware, images, Apple binaries, backups, photos and device
   identifiers outside Git. Do not reinstall v44. Confirm owner

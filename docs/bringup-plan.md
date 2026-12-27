@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -2524,6 +2524,153 @@ diagnostic passed offset zero, then passed base + `0x3000` to munmap
 for the sample at `0x5b000`. The emulator returned EINVAL and captured
 `A8C 006` followed by a heartbeat, matching the screen. This explains
 the symptom without assuming the phone supplied the unprinted errno.
+
+### v53 cache alignment and library reads
+
+The [v52 device result](#v52-device-result) narrowed the failure to
+cleanup of the main cache file. The [static PID 1](../shim/jackpotlte/diag-init.S)
+now rounds each file offset down to a 16 KiB boundary and requests a
+read-only private mapping of 16 KiB. It compares the requested 4 KiB
+at the correct offset within the mapping, then passes the returned
+base and the full mapped length to munmap. For the second sample,
+the file offset is `0x5b000`, the mapping starts at `0x58000` and
+only the comparison uses the `0x3000` displacement.
+
+The original 43-file survey still checks both ends of 51 mappings.
+After its aggregate CRC passes, PID 1 reopens 11 subcaches and checks
+38 more 4 KiB pages containing Mach-O headers and load commands for
+the two direct and 34 indirect required libraries of launchd. The
+[host reader](../tools/check_jackpotlte_cache_reads.py) derives these
+locations from 20H392. PID 1 uses a fixed, sorted list specific to
+that image. The successful path makes 184 pread calls and compares
+140 pages against private mappings. The two ordered sample CRC32
+values are `0551508c` and `93383ee4`. These detect incorrect reads
+and do not establish authenticity.
+
+#### v53 screen guide
+
+After 352, 354 and 355, look for **358 → 356 → 357 → 359 → 270**.
+The display wraps. Capture both the top and bottom of the screen.
+
+| Stage | Meaning |
+| --- | --- |
+| **358** | Both main file samples compared correctly, both unmapped and the file closed. This clears the v52 failure point. |
+| 356 | The survey finished member 28. |
+| **357** | All 43 files and 51 ranges passed the original test. |
+| **359** | The 38 library header pages passed the count, comparison and CRC checks. |
+| **270** | The diagnostic resumed its heartbeat. This also happens on failure. |
+| 339 or 353 | Capture the mount, launchd or dyld error text. |
+| 360 | munmap returned EINVAL. Keep the following member error as well. |
+| 400–442 | Subtract 400 to get the member number. Record the reason and whether 357 was already visible. |
+| 443 or 444 | Count or CRC failure in the original survey or library pass, respectively. |
+
+The root remains MockFS on md0. The secondary a8hx filesystem remains
+read-only and mounted with noexec. A 359 result would confirm sample
+reads. [System startup](#what-remains-for-system-startup) still requires
+a suitable authenticated root, platform services, shared-region setup
+and separate on-device evidence of Apple process execution.
+
+#### v53 host checks
+
+The [ARM64 harness](../tools/check_jackpotlte_diag.py) models mmap's
+in-page displacement, then invokes the compiled XNU munmap function
+for the actual diagnostic arguments. It supplies a synthetic current
+map and intercepts the final VM deallocation. The kernel runs its
+alignment, overflow and length checks. With a 16 KiB user map the #87
+binary returns the v52 error on sample two. With the new binary both
+4 KiB and 16 KiB user maps complete all 140 comparisons. The fault
+tests exercise eleven launchd and dyld failures and fourteen cache
+failures, including EINVAL, a failed library reopen and a corrupted
+library sample. The linked renderer covers the new messages through 444.
+
+The PC separately resolves 173 segments of the 36 cached libraries
+against the unslid mapping table. A file offset alone can identify
+different bytes in different members. Data and linkedit add members
+27, 41 and 42 to the 11 header files. Reading the two ends of each
+segment covers 119 distinct 16 KiB windows across 14 members, with
+CRC32 `a8016026` in member and offset order.
+
+All 51 runtime mappings in this image are 16 KiB aligned. Four version
+2 relocation tables in members 27 and 41 use 4 KiB pages. These sizes
+serve different purposes. The [linked reader test](../tools/check_jackpotlte_cache_reads.py)
+runs XNU's [page slide routine](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/osfmk/vm/vm_shared_region.c#L3373-L3394)
+on private copies of the selected data pages. It checks both a zero
+slide and a 16 KiB slide against an independent calculation. All 246
+pages matched, including 227 with relocation chains. The PC test
+neither installs a shared region nor runs code from the iOS image.
+
+#### v53 build and verification
+
+[Build #89](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52054537289) passed at
+[6451b4a](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/6451b4a95a776cf156e3119ec9906acbd909f8ff).
+Build #88 stopped at artifact collection. Its log showed the helper
+applying the optional CoreSymbolication patch to a file we now compare
+with upstream. The [workflow](../.github/workflows/jackpotlte-xnu.yml)
+pins the helper and excludes that patch. Both source comparisons
+passed in #89, including `bsd/vm/vm_unix.c`. The [host checks](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/001d9f92525e7ecd4b2158c63210a4b23ff38329)
+are separate from the kernel build. Only #89 was used for packaging.
+Its archive digest, internal checksums and independently assembled
+PID 1 matched.
+
+Use the [v46 packaging sequence](#build-and-verification) with the v34
+loader, v28 eMMC ADT, source commit `6451b4a95a776cf156e3119ec9906acbd909f8ff`,
+run ID `52054537289` and unchanged [v52 boot arguments](#v52-build-and-verification).
+Use these values and run the additional [host checks](#v52-build-and-verification).
+
+```sh
+ci=outputs/jackpotlte-ci89
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+out=outputs/jackpotlte-xnu-v53-iphoneos-libraries
+name='v53 A530N iPhoneOS 16 library probe'
+```
+
+| Component | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI artifact 17954078608 | 14,656,093 | `f2698825b475721dd5124780ad66cff386fb56f700e8f8b43921cd24f990dafc` |
+| iPhoneOS kernel | 16,369,600 | `1b09afce7d45180227f503a4caa1ca5989092834af7aab06e97856b5ce588682` |
+| Static PID 1 | 16,635 | `9fc0af87dda67ea0f0ae146cd918e266b01af34f0c94cfdf79b7970443fbf3ad` |
+| Payload | 15,768,912 | `d3ec7df51680b19f7f49b75794b45b611b0eb24480578f0182b6bf014b1e8245` |
+| BOOT image | 16,693,264 | `a9c02a4899997a5b8656dcc7b892740aa3c8ebace7e8ee890f4684e5eec23963` |
+| TWRP ZIP | 6,209,604 | `2e8a8004560549e8777159eb78a1b9f4d45e5585ed2ffcec1543907bcaf2d3b9` |
+
+Local ZIP `outputs/jackpotlte-xnu-v53-iphoneos-libraries-twrp.zip`. ZIP timestamps
+may change on rebuild. The package verification, 39 unit tests,
+17 simulated installer cases, catalog sanitizer checks, root device,
+console and MockFS tests passed. No Apple files or partition backups
+are included in this repository.
+
+#### v53 installation
+
+On December 27, 2026, the full SM-A530N BOOT partition matched the
+[v52 backup](#v52-installation). Both the PC reference and the root-owned
+0400 file `/data/a8ios16.img` matched the 17,179,869,184-byte 20H392
+image with SHA-256 `8d6c7cc54a795e6b730bd58a1b056948a0edd6869cf73522332ba29153deec32`.
+The [layout test](../tools/check_jackpotlte_layout.py) used 1,085 p25
+blocks read through TWRP. The PC modeled a clean unmount and ran the
+linked filesystem callbacks. The test resolved 43 distinct file IDs,
+reopened 11 members, and matched 140 reads and full 16 KiB page-ins.
+It also exercised EOF and access controls, an altered launchd sector,
+a bad vnode range and 14 mount and paging failures. These are simulated
+faults in PC memory.
+
+The PC checked the ZIP digest in TWRP temporary storage. The installer
+rechecked the entire iOS image before writing only BOOT. It returned
+RC=0. The first 16,693,264 bytes matched the BOOT image above. A
+separate readback of all 32 MiB matched the v53 image plus the
+unchanged tail of v52. After sync and a clean unmount of /data, the
+PC saved and checked `outputs/jackpotlte-v53-boot-32MiB-readback.img`,
+SHA-256 `0b50737f0d879e504932247e322a68c0b843abf171b52cb970393ccd8920e4e1`.
+The unmounted layout test passed all 140 comparisons using 1,085 p25
+blocks with unchanged on-disk metadata. The full BOOT matched again
+immediately before reboot. Keep the [v51 fallback](#v51-installation)
+for recovery.
+
+#### v53 device result
+
+The PC requested a reboot from TWRP and ADB disconnected. The boot
+screen result is pending. Use the [v53 screen guide](#v53-screen-guide)
+to distinguish successful cleanup from a complete library test.
 
 ### iOS 20H392 root-image preparation
 
