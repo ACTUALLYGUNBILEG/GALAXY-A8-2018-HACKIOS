@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v55 screen guide](#v55-screen-guide), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -2820,14 +2820,119 @@ result still reached the request. With ENOTSUP on reopen, dyld tried
 `/sbin` with O_DIRECTORY. Returning ENOTSUP there also reached the
 request. The stack, ports, VM and syscall replies are synthetic.
 
-The linked A8 build has the eight BSD and four Mach dispatch entries
-and the ARM thread handlers. A literal search found no NUL-terminated
-`Sandbox` name. This cannot establish which policies are registered
+The linked v54 A8 build has the eight BSD and four Mach dispatch entries
+used in this trace and the ARM thread handlers. A literal search of v54
+found no NUL-terminated `Sandbox` name. The v55 inventory itself adds
+that name. This cannot establish which policies are registered
 at runtime. [XNU's dispatcher](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/security/mac_base.c#L1567-L1621)
 needs a matching policy callback. Verify its availability and actual
 return along with [the root and platform requirements](#what-remains-for-system-startup).
 Keep the policy request unanswered in simulation. A private layout pass
 cannot establish that Apple launchd ran.
+
+### v55 dyld startup services
+
+The SM-A530N still boots the project’s [static PID 1](../shim/jackpotlte/diag-init.S)
+on md0 with read-only, no-exec a8hx under devfs. After the [v54 private
+cache checks](#v54-device-result), it tests services seen in the [PC dyld
+trace](#early-ios-16-dyld-trace). The diagnostic never executes the iOS
+files, asks the policy to authorize anything or changes the policy list.
+
+#### v55 screen guide
+
+The console wraps. Read on from 370 with the top rows in view. Record
+the policy line separately from the startup result and the heartbeat.
+
+| Stage | What the A8 observed |
+| --- | --- |
+| 378 | A policy named `Sandbox` has a syscall callback. This says nothing about its answer. |
+| 379 | No policy with that exact name was registered at this instant. |
+| 380 | The name was present without a syscall callback. |
+| 381 | The MAC framework was compiled out. The checked #91 build requires it. |
+| 382 → 383 or 384 | Startup checks began. The commpage advertises a 4 KiB or 16 KiB kernel respectively and a 16 KiB user page. 385 means unexpected shifts and suppresses 453. |
+| 386 | An anonymous 16 KiB scratch page preserved its data through read-only protection and was released. 387–389 distinguish allocation, protection or data, and release errors. |
+| 390 → 392 | Task and reply ports, thread ID and thread-local storage round trip passed. Failures are 391, 393 and 394 respectively. |
+| 395 → 397 → 445 | Mach allocated 272 KiB, accepted a final 16 KiB guard and preserved data at both ends of the usable area. Memory and port rights were released. The test avoids touching the guard. Failures are 396, 398, 399 and 446. |
+| 447 | PID 1 reopened launchd read-only and `F_GETPATH` returned exactly `/dev/a8hx/sbin/launchd` including NUL. 448–452 mean open, ENOENT, other fcntl error, mismatch and close respectively. 454 means the PID check failed. |
+| 453 → 270 | The startup checks passed and the diagnostic resumed its heartbeat. 270 alone can follow an error. |
+
+If 379 or 380 appears, check the availability of a compatible policy
+provider before treating a Sandbox request as serviced. The linked XNU
+dispatcher returns `ENOPOLICY` (103) with an empty table, an unrelated
+name or a missing callback in the PC fixtures. This result is conditional
+on completing the preceding checks in the dispatcher. Only actual runtime
+evidence can establish how a request from dyld would return. If 449–451
+appears, inspect name and parent propagation across the devfs mount in
+`lookup_consider_update_cache` and `vn_getpath_ext`. ENOENT alone did
+not prevent the PC trace reaching the policy request.
+
+The remaining [root and shared-region requirements](#what-remains-for-system-startup)
+are independent of 453. The [reference port](https://github.com/oosexgang/hakios-xnu-kernel/blob/HEAD/Documentation/darwin26-boot.md)
+describes a different Qualcomm board, XNU generation and RAM boot path.
+Its reported UI results are separate from evidence for this Exynos phone.
+
+#### v55 build and verification
+
+[Run #91](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52094981717) built
+[b8031a7](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/b8031a7dd71e81367b0d44c688406f4f903baf3d).
+Use the [host checks](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/a8480fecf9617acf42d1caa32188f162a50937b4)
+with the [v46 packaging sequence](#build-and-verification), v34 loader,
+v28 eMMC ADT and unchanged [v52 boot arguments](#v52-build-and-verification).
+
+```sh
+ci=outputs/jackpotlte-ci91
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+out=outputs/jackpotlte-xnu-v55-iphoneos-dyld-services
+name='v55 A530N iPhoneOS 16 dyld services probe'
+```
+
+| Component | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI artifact 17971630174 | 14,422,104 | `0f6c1e81e3527074460aa2b50e55948ab0da54bebbfa7a24de5b61e158082132` |
+| iPhoneOS kernel | 16,353,216 | `b8e2e52b66fbed42d69d3d1f481b29edd446ed98cfdc5b8a46896aa3ce77253d` |
+| Static PID 1 | 16,635 | `15b4989e1a96823702ef1660838c9e4c8ac3fb96ffdee8eba76918e88e3f5825` |
+| Payload | 15,768,912 | `a15f4e09be3a5dfc0bb5b15b344552205592712edf01e24a4638057497dc3145` |
+| BOOT image | 16,693,264 | `073bb42cb90d8e45cdcfb9acef2f5fbd4013c78ff44061daf6225cf504f3f3f9` |
+| TWRP ZIP | 6,212,851 | `d9ee37ec87ee9a1d0c3241964c1dd1df393c13aa3f72d995369410c229fa6faf` |
+
+Local ZIP `outputs/jackpotlte-xnu-v55-iphoneos-dyld-services-twrp.zip`.
+The GitHub digest, internal hashes and independently assembled PID 1
+matched. Package validation, the installer simulation, 42 unit tests,
+catalog sanitizers, MockFS, root, console and cache checks passed on
+the PC. The [diagnostic tests](../tools/check_jackpotlte_services.py)
+cover both VM granularities, 21 additional cases and the five linked
+Mach RPC wrappers with synthetic task, VM and IPC services. The
+[console harness](../tools/check_jackpotlte_console.py) tests all three
+registration outcomes with synthetic table entries. The separate
+[dyld harness](../tools/check_jackpotlte_dyld.py) verified eight BSD
+and seven Mach dispatch entries and stopped at the same first policy
+request in 48 traces across both kernel page shifts. No response was
+injected. A local replay of the 46 donor patches and A8 preparation
+passed the expanded source comparison including the MAC framework
+and Mach RPC implementation.
+
+#### v55 launch configuration on the PC
+
+The [linked catalog test](../tools/check_jackpotlte_launch_reads.py)
+uses the separate [original-launch reference](#restored-launch-cache-on-a-separate-pc-image).
+It checks the 16 GiB reference digest, then runs the compiled ARM64 HFSX
+lookup and read routines on the PC with simulated eMMC. This path
+tests the kernel's catalog code directly, outside the limited a8hx VFS.
+
+```sh
+python3 tools/check_jackpotlte_launch_reads.py "$kernel" "$reference" "$staging/os-root.tar"
+```
+
+All **537 files** matched the archive after 36,609 simulated sector
+reads, including the original 1,456,980-byte launch cache. The job
+dictionaries had 532 entries and 524 distinct program paths with no
+changes, additions or omissions. Three more host tests cover input
+bounds, case, chunking, bad file types, short reads and the cache digest.
+The 45-test suite passed. The [phone image](#launch-configuration-comparison)
+still has the older 530-job cache. The phone installer checks its digest
+and the static diagnostic never uses that cache. Do not conflate this
+comparison with an on-device launchd run.
 
 ### iOS 20H392 root-image preparation
 
