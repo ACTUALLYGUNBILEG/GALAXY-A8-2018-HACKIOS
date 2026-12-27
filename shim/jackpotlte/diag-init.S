@@ -914,7 +914,8 @@ private_release:
 	cmp	x9, x1
 	b.ne	private_changed
 	adr	x1, vm370
-	b	cache_emit
+	bl	vm_report
+	b	dyld_services
 private_changed:
 	adr	x1, vm376
 	b	cache_emit
@@ -924,6 +925,234 @@ private_release_fail:
 private_reserve_fail:
 	adr	x1, vm371
 	b	cache_emit
+/* Compare the prerequisites observed in the 20H392 PC trace with
+ * actual services available to the static diagnostic. Never call a
+ * policy with synthetic arguments. Keep the two results independent. */
+dyld_services:
+	adr	x1, ds378
+	bl	vm_report
+	adr	x1, ds382
+	bl	vm_report
+	mov	x9, #0x4000
+	movk	x9, #0xffff, lsl #16
+	movk	x9, #0xf, lsl #32	/* _COMM_PAGE64_RO_ADDRESS */
+	ldrb	w10, [x9, #0x37]
+	ldrb	w11, [x9, #0x25]
+	adr	x1, ds385
+	cmp	w11, #14
+	b.ne	ds_pages
+	cmp	w10, #12
+	adr	x12, ds383
+	csel	x1, x12, x1, eq
+	cmp	w10, #14
+	adr	x12, ds384
+	csel	x1, x12, x1, eq
+ds_pages:
+	adr	x9, ds385
+	cmp	x1, x9
+	cset	w27, eq
+	bl	vm_report
+
+	/* Change only an owned scratch mapping. */
+	mov	x0, #0
+	mov	x1, #0x4000
+	mov	x2, #3
+	mov	x3, #0x1002
+	mov	x4, #-1
+	mov	x5, #0
+	mov	x16, #SYS_mmap
+	svc	#0x80
+	adr	x1, ds387
+	b.cs	cache_emit
+	mov	x24, x0
+	mov	w9, #0x55a8
+	str	w9, [x24]
+	mov	x1, #0x4000
+	mov	x2, #1
+	mov	x16, #74		/* mprotect(PROT_READ) */
+	svc	#0x80
+	adr	x25, ds388
+	b.cs	ds_unmap
+	ldr	w9, [x24]
+	mov	w10, #0x55a8
+	cmp	w9, w10
+	b.ne	ds_unmap
+	adr	x25, ds386
+ds_unmap:
+	mov	x0, x24
+	mov	x1, #0x4000
+	mov	x16, #SYS_munmap
+	svc	#0x80
+	adr	x1, ds389
+	b.cs	cache_emit
+	adr	x9, ds386
+	cmp	x9, x25
+	mov	x1, x25
+	b.ne	cache_emit
+	bl	vm_report
+
+	mov	x16, #-28		/* task_self_trap */
+	svc	#0x80
+	adr	x1, ds391
+	cbz	w0, cache_emit
+	mov	w22, w0
+	mov	x16, #-26		/* mach_reply_port */
+	svc	#0x80
+	mov	w23, w0
+	adr	x25, ds391
+	cbz	w23, ds_drop_task
+	adr	x1, ds390
+	bl	vm_report
+	mov	x16, #372		/* thread_selfid */
+	svc	#0x80
+	adr	x25, ds393
+	b.cs	ds_drop_ports
+	cbz	x0, ds_drop_ports
+
+	/* Save, set and restore this thread's own aligned TSD base. */
+	bl	ds_get_tls
+	mov	x24, x0
+	add	x26, sp, #1024
+	mov	x0, x26
+	bl	ds_set_tls
+	bl	ds_get_tls
+	mov	x28, x0
+	mov	x0, x24
+	bl	ds_set_tls
+	bl	ds_get_tls
+	adr	x25, ds394
+	cmp	x24, x0
+	b.ne	ds_drop_ports
+	cmp	x28, x26
+	b.ne	ds_drop_ports
+	adr	x1, ds392
+	bl	vm_report
+
+	str	xzr, [sp, #2048]
+	mov	w0, w22
+	add	x1, sp, #2048
+	mov	x2, #0x4000
+	movk	x2, #4, lsl #16
+	mov	x3, #1
+	movk	x3, #0x3c00, lsl #16
+	mov	x16, #-10		/* mach_vm_allocate */
+	svc	#0x80
+	adr	x25, ds396
+	cbnz	w0, ds_drop_ports
+	ldr	x24, [sp, #2048]
+	adr	x1, ds395
+	bl	vm_report
+	mov	w0, w22
+	add	x1, x24, #0x40000
+	mov	x2, #0x4000
+	mov	x3, #1
+	mov	x4, #0
+	mov	x16, #-14		/* maximum protection NONE on final 16 KiB */
+	svc	#0x80
+	adr	x25, ds398
+	cbnz	w0, ds_free
+	add	x9, x24, #0x40000
+	str	x24, [x24]
+	stur	x9, [x9, #-8]
+	ldr	x10, [x24]
+	ldur	x11, [x9, #-8]
+	cmp	x10, x24
+	b.ne	ds_free
+	cmp	x11, x9
+	b.ne	ds_free
+	adr	x1, ds397
+	bl	vm_report
+	mov	x25, #0
+ds_free:
+	mov	w0, w22
+	mov	x1, x24
+	mov	x2, #0x4000
+	movk	x2, #4, lsl #16
+	mov	x16, #-12		/* mach_vm_deallocate */
+	svc	#0x80
+	cbz	w0, ds_drop_ports
+	adr	x25, ds399
+ds_drop_ports:
+	mov	w0, w22
+	mov	w1, w23
+	mov	w2, #1			/* MACH_PORT_RIGHT_RECEIVE */
+	mov	w3, #-1
+	mov	x16, #-19		/* mach_port_mod_refs */
+	svc	#0x80
+	cbz	w0, ds_drop_task
+	adr	x25, ds446
+ds_drop_task:
+	mov	w0, w22
+	mov	w1, w22
+	mov	x16, #-18		/* mach_port_deallocate send reference */
+	svc	#0x80
+	adr	x1, ds446
+	cbnz	w0, cache_emit
+	mov	x1, x25
+	cbnz	x25, cache_emit
+	adr	x1, ds445
+	bl	vm_report
+
+	mov	x16, #SYS_getpid
+	svc	#0x80
+	adr	x1, ds454
+	b.cs	cache_emit
+	cmp	x0, #1
+	b.ne	cache_emit
+	adr	x0, launch_path
+	mov	x1, #O_RDONLY
+	mov	x2, #0
+	mov	x16, #SYS_open
+	svc	#0x80
+	adr	x1, ds448
+	b.cs	cache_emit
+	mov	x20, x0
+	strb	wzr, [sp]
+	mov	x1, #50			/* F_GETPATH */
+	mov	x2, sp
+	mov	x16, #92
+	svc	#0x80
+	b.cc	ds_compare
+	cmp	x0, #2
+	adr	x25, ds449
+	adr	x9, ds450
+	csel	x25, x25, x9, eq
+	b	ds_close
+ds_compare:
+	adr	x25, ds451
+	adr	x9, launch_path
+	mov	x10, sp
+ds_next:
+	ldrb	w11, [x9], #1
+	ldrb	w12, [x10], #1
+	cmp	w11, w12
+	b.ne	ds_close
+	cbnz	w11, ds_next
+	adr	x25, ds447
+ds_close:
+	mov	x0, x20
+	mov	x16, #SYS_close
+	svc	#0x80
+	adr	x1, ds452
+	b.cs	cache_emit
+	adr	x9, ds447
+	mov	x1, x25
+	cmp	x9, x25
+	b.ne	cache_emit
+	bl	vm_report
+	cbnz	w27, private_return
+	adr	x1, ds453
+	b	cache_emit
+ds_get_tls:
+	mov	x3, #3
+	b	ds_platform
+ds_set_tls:
+	mov	x3, #2
+ds_platform:
+	mov	x16, #0x80000000
+	svc	#0x80
+	ret
+
 private_return:
 	add	sp, sp, #4096
 	b	ios_return
@@ -1137,6 +1366,35 @@ vm374:	.ascii	"A8V 374\n"
 vm375:	.ascii	"A8V 375\n"
 vm376:	.ascii	"A8V 376\n"
 vm377:	.ascii	"A8V 377\n"
+ds378:	.ascii	"A8D 378\n"
+ds382:	.ascii	"A8D 382\n"
+ds383:	.ascii	"A8D 383\n"
+ds384:	.ascii	"A8D 384\n"
+ds385:	.ascii	"A8D 385\n"
+ds386:	.ascii	"A8D 386\n"
+ds387:	.ascii	"A8D 387\n"
+ds388:	.ascii	"A8D 388\n"
+ds389:	.ascii	"A8D 389\n"
+ds390:	.ascii	"A8D 390\n"
+ds391:	.ascii	"A8D 391\n"
+ds392:	.ascii	"A8D 392\n"
+ds393:	.ascii	"A8D 393\n"
+ds394:	.ascii	"A8D 394\n"
+ds395:	.ascii	"A8D 395\n"
+ds396:	.ascii	"A8D 396\n"
+ds397:	.ascii	"A8D 397\n"
+ds398:	.ascii	"A8D 398\n"
+ds399:	.ascii	"A8D 399\n"
+ds445:	.ascii	"A8D 445\n"
+ds446:	.ascii	"A8D 446\n"
+ds447:	.ascii	"A8D 447\n"
+ds448:	.ascii	"A8D 448\n"
+ds449:	.ascii	"A8D 449\n"
+ds450:	.ascii	"A8D 450\n"
+ds451:	.ascii	"A8D 451\n"
+ds452:	.ascii	"A8D 452\n"
+ds453:	.ascii	"A8D 453\n"
+ds454:	.ascii	"A8D 454\n"
 cache_main_ok:	.ascii	"A8HX 09\n"
 cache_libraries_ok: .ascii "A8HX 10\n"
 cache_invalid:	.ascii	"A8HX 11\n"
