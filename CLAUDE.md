@@ -12,6 +12,27 @@ There is no device evidence of Apple services or SpringBoard running.
 
 ### Current test
 
+**[v55 installed and rebooted](docs/bringup-plan.md#v55-installation).**
+The screen result is pending. [Run #91](docs/bringup-plan.md#v55-build-and-verification)
+built `b8031a7`. The local ZIP is
+`outputs/jackpotlte-xnu-v55-iphoneos-dyld-services-twrp.zip`.
+The BOOT image digest starts `073bb42cb90d8e45`. The 32 MiB readback starts
+`6ef1673c6e5911fb`. Keep the v54 backup for rollback.
+
+[Read both ends of the console](docs/bringup-plan.md#v55-screen-guide).
+After 370, record 378 (callback), 379 (absent) or 380 (name only).
+Record the page sizes at 383–385, the first error, 447, 453 and 270.
+A heartbeat alone can follow an error. A 453 pass does not require a
+registered Sandbox policy. A missing provider and the system shared
+region are separate questions. If the policy is absent, check the
+platform service dependencies before trying to start Apple launchd.
+
+The [PC catalog comparison](docs/bringup-plan.md#v55-launch-configuration-on-the-pc)
+matched 537 files on the separate original-launch image. The phone
+retains the old file and v55 still uses the project's static PID 1.
+
+### Confirmed v54 baseline
+
 **[v54 passed on the A8](docs/bringup-plan.md#v54-device-result).**
 Keep `outputs/jackpotlte-v54-boot-32MiB-readback.img` for rollback.
 The full v54 BOOT readback starts `9f5502b92472b19a`.
@@ -199,7 +220,7 @@ the second execution returned zero at 310, 311 and 312. The phone passed
 - **The existing 16 GiB test copy has a modified launch cache.** The
   [read-only comparison](docs/bringup-plan.md#launch-configuration-comparison)
   found two omitted jobs and seven changed entries relative to OS.dmg.
-  v46 through v52 inspect its catalog during the md0 test. These
+  v46 through v55 inspect its catalog during the md0 test. These
   diagnostics do not use the launch configuration.
 - **PC only.** `ios16-root-original-launch.img` (SHA-256
   `49ec179382565256769f6d07d017dab006fbb64eaf2309f6eeb195684effbb0b`)

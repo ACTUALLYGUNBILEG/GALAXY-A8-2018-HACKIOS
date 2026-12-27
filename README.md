@@ -4,6 +4,8 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
+**[v55 installed on the SM-A530N](docs/bringup-plan.md#v55-installation).** The full BOOT readback matched and the A8 was rebooted. Screen result pending. The [screen guide](docs/bringup-plan.md#v55-screen-guide) separates the Sandbox registration report from the startup checks at 453 and heartbeat at 270. The [linked launch configuration comparison](docs/bringup-plan.md#v55-launch-configuration-on-the-pc) passed on a separate PC image. Apple launchd and SpringBoard remain unverified.
+
 **[v54 passed on the SM-A530N](docs/bringup-plan.md#v54-device-result).** All 51 private cache mappings survived file close. PID 1 verified 102 range edges and 119 windows across 173 segments, released the mappings and resumed its heartbeat. The [system shared region](docs/bringup-plan.md#v54-screen-guide) still returned `ENOMEM`. The [PC dyld trace](docs/bringup-plan.md#early-ios-16-dyld-trace) reaches a Sandbox policy request with simulated replies. The phone still uses the project's static PID 1.
 
 **[v53 passed on the SM-A530N](docs/bringup-plan.md#v53-device-result).** The 16 KiB alignment fix cleared the v52 unmap failure. The static diagnostic checked 51 ranges across 43 files and 38 header pages for 36 required libraries, then resumed its heartbeat. Apple launchd, system shared-cache startup and SpringBoard remain unverified.

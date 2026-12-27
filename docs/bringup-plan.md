@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v55 screen guide](#v55-screen-guide), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -2933,6 +2933,25 @@ The 45-test suite passed. The [phone image](#launch-configuration-comparison)
 still has the older 530-job cache. The phone installer checks its digest
 and the static diagnostic never uses that cache. Do not conflate this
 comparison with an on-device launchd run.
+
+#### v55 installation
+
+On December 27, 2026, the 32 MiB SM-A530N BOOT partition matched
+[the v54 backup](#v54-installation) before installation. The existing
+16 GiB read-only image matched the expected digest before the test
+and again in TWRP. The ZIP hash matched in temporary storage.
+TWRP wrote only BOOT, verified its image digest and returned RC=0.
+The entire partition matched the new image and the unchanged v54 tail.
+After a clean /data unmount, the PC saved and verified
+`outputs/jackpotlte-v55-boot-32MiB-readback.img` with SHA-256
+`6ef1673c6e5911fb7953b192ae8f528aa4916e2abe375a88af25af2f3aa6e149`.
+
+The host ran the linked kernel against 1,397 blocks from p25 with a
+modeled clean unmount and repeated the checks against the clean,
+unmounted partition. Both passed, including 102 range edges and 119
+segment windows after close. These were PC runs using USB reads.
+The full BOOT readback matched again before the reboot command.
+**The v55 phone screen result is pending.**
 
 ### iOS 20H392 root-image preparation
 
