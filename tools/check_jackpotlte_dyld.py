@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Run local 20H392 dyld through its first BSD syscall under Unicorn.
+"""Trace pinned local 20H392 dyld under Unicorn with a synthetic exec stack.
 
-Use pinned files and a synthetic exec stack, slide and zero-filled commpage.
-Stop at the trap. No syscall, shared cache, XNU or phone is involved.
+By default stop at mprotect. With --kernel verify linked dispatch entries
+and model the calls through the first Sandbox request. Never answer the
+policy request or dispatch guest system calls to the host or a phone.
 """
 import argparse
 import hashlib
@@ -12,7 +13,8 @@ import struct
 from unicorn import Uc, UC_ARCH_ARM64, UC_HOOK_INTR, UC_MODE_ARM, UC_PROT_READ
 from unicorn.arm64_const import (
     UC_ARM64_REG_SP, UC_ARM64_REG_PC, UC_ARM64_REG_X0, UC_ARM64_REG_X1,
-    UC_ARM64_REG_X2, UC_ARM64_REG_X16,
+    UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X16,
+    UC_ARM64_REG_NZCV, UC_ARM64_REG_TPIDRRO_EL0,
 )
 
 from inspect_jackpotlte_hfsx import IOS16_FILES, require
@@ -39,7 +41,36 @@ def map_image(cpu, data, slide):
     return entry, const
 
 
-def check(images, slide, executable):
+# Match the A8 DEVELOPMENT arm64 sysent and mach_trap_t layouts.
+BSD = {74: ("_mprotect", 3), 372: ("_thread_selfid", 0), 294: ("_shared_region_check_np", 1),
+       20: ("_getpid", 0), 5: ("_open", 3), 92: ("_sys_fcntl", 3), 6: ("_sys_close", 1),
+       381: ("___mac_syscall", 3)}
+MACH = {28: ("_task_self_trap", 0), 26: ("_mach_reply_port", 0),
+        10: ("__kernelrpc_mach_vm_allocate_trap", 4), 14: ("__kernelrpc_mach_vm_protect_trap", 5)}
+TRACE = (74, -28, -26, 372, 0x80000000, 294, -10, -14, 20, 5, 92, 6, 381)
+
+
+def check_kernel(data):
+    from check_jackpotlte_console import SLIDE, machine, parse_macho, read_symbols
+
+    symbols = {k: a - SLIDE for k, a in read_symbols(data)[1].items()}
+    cpu = machine(data, parse_macho(data)["segments"])
+    for table, stride, offset, count_offset, entries in (
+            ("_sysent", 24, 0, 20, BSD), ("_mach_trap_table", 32, 8, 0, MACH)):
+        for number, (name, nargs) in entries.items():
+            entry = symbols[table] + number * stride
+            target, = struct.unpack("<Q", cpu.mem_read(entry + offset, 8))
+            count = cpu.mem_read(entry + count_offset, 2 if table == "_sysent" else 1)
+            require(target == symbols[name] + SLIDE and int.from_bytes(count, "little") == nargs,
+                    f"wrong handler or argument count for {name}")
+    for name in ("_platform_syscall", "_thread_set_cthread_self"):
+        require(name in symbols, f"missing {name}")
+    print("Linked entry points match 8 BSD calls, 4 Mach traps and ARM thread setup")
+    print("Sandbox name present in kernel bytes:", b"Sandbox\0" in data,
+          "(does not establish policy registration)")
+
+
+def check(images, slide, executable, region_errno=None, path_case="normal"):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     map_image(cpu, images["/sbin/a8launchd"], 0)
     start, const = map_image(cpu, images["/usr/lib/dyld"], slide)
@@ -47,6 +78,13 @@ def check(images, slide, executable):
     top = 0x166000000
     cpu.mem_map(top - 0x100000, 0x100000, 3)
     cpu.mem_map(0xfffffc000, 16384, UC_PROT_READ)
+    if region_errno is not None:
+        require(region_errno in (12, 22), "unknown shared-region case")
+        # XNU arm/cpu_capabilities.h and arm/commpage/commpage.c.
+        cpu.mem_map(0xfffff4000, 16384, UC_PROT_READ)
+        for base in (0xfffff4000, 0xfffffc000):
+            cpu.mem_write(base + 0x37, bytes([12]))
+            cpu.mem_write(base + 0x25, bytes([14]))
     at = top - 4096
 
     def string(value):
@@ -63,25 +101,94 @@ def check(images, slide, executable):
     sp = top - 0x2008
     cpu.mem_write(sp, struct.pack(f"<{len(stack)}Q", *stack))
     cpu.reg_write(UC_ARM64_REG_SP, sp)
+    require(path_case in ("normal", "no-path", "unsupported"), "unexpected VFS case")
+    expected = (74,) if region_errno is None else TRACE
+    if path_case == "unsupported":
+        expected = TRACE[:10] + (5, 381)
     traps = []
 
     def trap(mu, interrupt, _):
-        args = tuple(mu.reg_read(r) for r in (UC_ARM64_REG_X16, UC_ARM64_REG_X0,
-                                              UC_ARM64_REG_X1, UC_ARM64_REG_X2))
-        traps.append((interrupt, *args))
-        mu.emu_stop()
+        nr, a, b, c, d, e = (mu.reg_read(r) for r in (UC_ARM64_REG_X16, UC_ARM64_REG_X0,
+                            UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4))
+        if nr >= 1 << 63:
+            nr -= 1 << 64
+        traps.append(nr)
+        require(interrupt == 2 and tuple(traps) == expected[:len(traps)], f"unexpected traps {traps}")
+        value, error = 0, False
+        if nr == 74:
+            require((a, b, c) == (*const, UC_PROT_READ), "unexpected mprotect")
+            if region_errno is None:
+                mu.emu_stop()
+                return
+            mu.mem_protect(a, b, c)
+        elif nr == -28:
+            value = 0x103  # synthetic task port
+        elif nr == -26:
+            value = 0x203  # synthetic reply port
+        elif nr == 372:
+            value = 0x301  # synthetic thread ID
+        elif nr == 0x80000000:
+            require(d == 2 and a == slide + 0x8dee0, "unexpected ARM thread setup")
+            mu.reg_write(UC_ARM64_REG_TPIDRRO_EL0, a)
+            value = a
+        elif nr == 294:
+            require(top - 0x100000 <= a <= top - 8, "expected region output on stack")
+            value, error = region_errno, True
+        elif nr == -10:
+            require((a, c, d) == (0x103, 0x44000, 0x3c000001), "unexpected allocation")
+            require(top - 0x100000 <= b <= top - 8, "unexpected allocation output")
+            mu.mem_map(0x200000000, c, 3)
+            mu.mem_write(b, struct.pack("<Q", 0x200000000))
+        elif nr == -14:
+            require((a, b, c, d, e) == (0x103, 0x200040000, 0x4000, 1, 0), "wrong guard page")
+            mu.mem_protect(b, c, 0)
+        elif nr == 20:
+            value = 1
+        elif nr == 5:
+            if traps.count(5) == 1:
+                require(b == c == 0 and mu.mem_read(a, len(executable) + 1) == executable + b"\0",
+                        "expected read-only reopen of main executable")
+                value = 3
+            else:
+                require(b == 0x100000 and c == 0 and mu.mem_read(a, 6) == b"/sbin\0",
+                        "expected /sbin O_DIRECTORY fallback")
+            if path_case == "unsupported":
+                value, error = 45, True  # ENOTSUP from MockFS open
+        elif nr == 92:
+            require((a, b) == (3, 50) and top - 0x100000 <= c <= top - 1024, "expected F_GETPATH")
+            if path_case == "no-path":
+                value, error = 2, True  # ENOENT
+            else:
+                mu.mem_write(c, executable + b"\0")
+        elif nr == 6:
+            require(a == 3, "unexpected close")
+        elif nr == 381:
+            require(mu.mem_read(a, 8) == b"Sandbox\0" and b == 2, "unexpected MAC request")
+            # Only a real policy provider can answer this request.
+            mu.emu_stop()
+            return
+        else:
+            raise ValueError(f"unexpected syscall {nr}")
+        mu.reg_write(UC_ARM64_REG_X0, value)
+        mu.reg_write(UC_ARM64_REG_NZCV, int(error) << 29)
 
     cpu.hook_add(UC_HOOK_INTR, trap)
     cpu.emu_start(start, 0, count=1000000)
-    require(traps == [(2, 74, *const, UC_PROT_READ)], f"unexpected trap {traps}")
-    print(f"{executable.decode()} dyld slide {slide:#x}, entry +{start-slide:#x}, "
-          f"mprotect(__DATA_CONST, read) at +{cpu.reg_read(UC_ARM64_REG_PC)-slide-4:#x}")
+    require(tuple(traps) == expected, f"incomplete trace {traps}")
+    pc = cpu.reg_read(UC_ARM64_REG_PC) - slide - 4
+    require(pc == (0x6798 if region_errno is None else 0x1011c), "unexpected trap position")
+    msg = ("mprotect(__DATA_CONST, read)" if region_errno is None else
+           f"region errno {region_errno}, VFS {path_case}, stopped at __mac_syscall(Sandbox, 2)")
+    print(f"{executable.decode()} dyld slide {slide:#x}, entry +{start-slide:#x}, {msg} at +{pc:#x}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ios_bin", type=Path, help="directory containing launchd and dyld")
+    parser.add_argument("--kernel", type=Path, help="extended trace with linked A8 dispatch checks")
     args = parser.parse_args()
+    if args.kernel:
+        check_kernel(args.kernel.read_bytes())
     images = {}
     for path, (size, sha) in IOS16_FILES.items():
         source = args.ios_bin / ("dyld" if path == "/usr/lib/dyld" else "launchd")
@@ -92,6 +199,10 @@ def main():
     for slide in (0x140000000, 0x151238000):
         for executable in (b"/sbin/a8launchd", b"/sbin/launchd"):
             check(images, slide, executable)
+            if args.kernel:
+                for error in (12, 22):
+                    for case in ("normal", "no-path", "unsupported"):
+                        check(images, slide, executable, error, case)
 
 
 if __name__ == "__main__":

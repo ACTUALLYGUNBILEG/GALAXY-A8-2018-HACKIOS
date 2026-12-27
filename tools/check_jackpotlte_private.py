@@ -14,6 +14,71 @@ FAULTS = ("absent", "present", "changed", "query", "zero", "reserve", "unaligned
           "open", "close", "map", "range", "segment", "release")
 
 
+def linked_region_query(data):
+    """Exercise the linked region query and address lookup with synthetic VM state."""
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm64_const import (UC_ARM64_REG_LR, UC_ARM64_REG_PC, UC_ARM64_REG_SP,
+                                     UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2)
+    from check_jackpotlte_console import ARGS, SLIDE, TOP, machine, parse_macho, read_symbols
+
+    cpu = machine(data, parse_macho(data)["segments"])
+    sym = {k: v - SLIDE for k, v in read_symbols(data)[1].items()}
+    task, region, output, stop = ARGS + 512, ARGS + 128, ARGS + 64, ARGS + 3072
+    # Avoid the kernel's hardware console while testing the error paths.
+    cpu.mem_write(sym['_shared_region_trace_level'], bytes(4))
+    seen = []
+
+    def service(mu, addr, size, name):
+        seen.append(name)
+        x0, x1, x2 = (mu.reg_read(r) for r in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
+        result = 0
+        if name == "_current_task":
+            result = task
+        elif name == "_task_get_64bit_addr":
+            assert x0 == task
+            result = 1
+        elif name == "_vm_shared_region_get":
+            assert x0 == task
+            result = 0 if case == "absent" else region
+        elif name == "_vm_shared_region_deallocate":
+            assert x0 == region
+        elif name == "_copyout":
+            assert x1 == output and x2 == 8
+            if case == "bad-output":
+                result = 14
+            else:
+                mu.mem_write(output, bytes(mu.mem_read(x0, 8)))
+        else:
+            assert name in ("_lck_mtx_lock", "_lck_mtx_unlock")
+        mu.reg_write(UC_ARM64_REG_X0, result)
+        mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
+
+    for name in ("_current_task", "_task_get_64bit_addr", "_vm_shared_region_get",
+                 "_vm_shared_region_deallocate", "_lck_mtx_lock", "_lck_mtx_unlock", "_copyout"):
+        cpu.hook_add(UC_HOOK_CODE, service, name, begin=sym[name], end=sym[name])
+    for case, error in (("absent", 22), ("empty", 12), ("populated", 0), ("bad-output", 14)):
+        seen.clear()
+        cpu.mem_write(ARGS, struct.pack("<Q", output))
+        cpu.mem_write(output, bytes(8))
+        # DEVELOPMENT arm64 sr_ref_count, sr_first_mapping and sr_base_address.
+        cpu.mem_write(region, struct.pack("<I", 1))
+        first = -1 if case == "empty" else 0x4000
+        cpu.mem_write(region + 0x30, struct.pack("<qQ", first, 0x180000000))
+        cpu.reg_write(UC_ARM64_REG_SP, TOP)
+        cpu.reg_write(UC_ARM64_REG_LR, stop)
+        cpu.reg_write(UC_ARM64_REG_X0, 0)
+        cpu.reg_write(UC_ARM64_REG_X1, ARGS)
+        cpu.reg_write(UC_ARM64_REG_X2, 0)
+        cpu.emu_start(sym["_shared_region_check_np"], stop, count=1000)
+        assert cpu.reg_read(UC_ARM64_REG_PC) == stop and cpu.reg_read(UC_ARM64_REG_SP) == TOP
+        assert cpu.reg_read(UC_ARM64_REG_X0) == error, (case, seen)
+        assert cpu.mem_read(output, 8) == struct.pack("<Q", 0 if error else 0x180004000)
+        assert seen.count("_copyout") == int(case in ("populated", "bad-output"))
+        for call in ("_lck_mtx_lock", "_lck_mtx_unlock", "_vm_shared_region_deallocate"):
+            assert seen.count(call) == int(case != "absent")
+    print("Linked region query passed absent, empty, populated and copyout failure cases")
+
+
 class PrivateCache:
     SPAN = 0xaade4000
 

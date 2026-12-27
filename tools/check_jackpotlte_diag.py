@@ -16,7 +16,7 @@ from unicorn.arm64_const import (
     UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5, UC_ARM64_REG_X16,
 )
 
-from check_jackpotlte_private import FAULTS, PrivateCache
+from check_jackpotlte_private import FAULTS, PrivateCache, linked_region_query
 from inspect_jackpotlte_hfsx import IOS16_FILES
 
 
@@ -528,6 +528,7 @@ def main():
             if cache.libraries:
                 faults += ("invalid", "libopen", "libdiff", "libcrc")
             if b"A8V 377\n" in image:
+                linked_region_query(args.kernel.read_bytes())
                 for failure in FAULTS:
                     check(image, page, "valid", success, files=files, cache=cache, private_fault=failure)
             for failure in faults:
