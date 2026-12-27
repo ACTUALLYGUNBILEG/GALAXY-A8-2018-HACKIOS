@@ -479,6 +479,9 @@ cache_begin:
 	bl	write_console
 cache_next:
 	mov	x27, #1			/* open */
+	bl	cache_name
+	b	cache_open
+cache_name:
 	add	x0, sp, #3072
 	mov	x9, x0
 	adr	x10, cache_path
@@ -486,7 +489,7 @@ cache_copy:
 	ldrb	w11, [x10], #1
 	strb	w11, [x9], #1
 	cbnz	w11, cache_copy
-	cbz	x22, cache_open
+	cbz	x22, cache_named
 	/* The descriptor table was checked against the 20H392 CRC before
 	 * using any of its names. Bound the suffix even on malformed input. */
 	sub	x11, x22, #1
@@ -499,6 +502,8 @@ cache_copy:
 	ldp	x10, x11, [x12, #40]
 	stp	x10, x11, [x9, #16]
 	strb	wzr, [x9, #32]
+cache_named:
+	ret
 cache_open:
 	mov	x1, #O_RDONLY
 	mov	x2, #0
@@ -733,8 +738,233 @@ cache_library_result:
 	cmp	w9, w10
 	b.ne	cache_error
 	adr	x1, cache_libraries_ok
+	mov	x2, #8
+	bl	write_console
+
+/* Keep all cache ranges live, read-only and non-executable. The input
+ * file never controls a MAP_FIXED destination. Use only the static
+ * 20H392 table checked by the host against every descriptor. Reserve
+ * an unrelated private span anywhere, retaining PROT_NONE in gaps.
+ * x23 row, x24 reservation, x26 end, x27 failure, x29 query status. */
+	adr	x1, vm377
+	bl	vm_report
+	bl	region_query
+	mov	x29, x0
+	str	x1, [sp, #2792]
+	adr	x1, vm361
+	add	x1, x1, x29, lsl #3
+	bl	vm_report
+	cmp	x29, #3
+	b.eq	private_return
+	mov	x0, #0
+	bl	private_size
+	mov	x2, #0
+	mov	x3, #0x1002		/* MAP_PRIVATE | MAP_ANON */
+	mov	x4, #-1
+	mov	x5, #0
+	mov	x16, #SYS_mmap
+	svc	#0x80
+	b.cs	private_reserve_fail
+	mov	x24, x0
+	bl	private_size
+	adds	x26, x24, x1
+	b.cs	private_bad
+	tst	x24, #16383
+	b.ne	private_bad
+	adr	x1, vm365
+	bl	vm_report
+	adr	x23, private_table
+	mov	x28, x24		/* exclusive end of last mapping */
+	mov	x22, #0
+private_open:
+	bl	cache_name
+	mov	x1, #O_RDONLY
+	mov	x2, #0
+	mov	x16, #SYS_open
+	svc	#0x80
+	mov	x27, #1
+	b.cs	private_member_error
+	mov	x20, x0
+private_map:
+	ldp	w9, w10, [x23]
+	ldp	w1, w5, [x23, #8]
+	mov	x27, #2
+	cmp	w9, w22
+	b.ne	private_close
+	cbz	x1, private_close
+	orr	x9, x10, x1
+	orr	x9, x9, x5
+	tst	x9, #16383
+	b.ne	private_close
+	adds	x0, x24, x10
+	b.cs	private_close
+	cmp	x0, x28
+	b.lo	private_close
+	adds	x28, x0, x1
+	b.cs	private_close
+	cmp	x28, x26
+	b.hi	private_close
+	str	x0, [sp, #2784]
+	mov	x2, #1			/* PROT_READ */
+	mov	x3, #0x12		/* MAP_PRIVATE | MAP_FIXED inside reservation */
+	mov	x4, x20
+	mov	x16, #SYS_mmap
+	svc	#0x80
+	mov	x27, #4
+	b.cs	private_close
+	ldr	x9, [sp, #2784]
+	cmp	x9, x0
+	b.ne	private_close
+	mov	x27, #0
+	add	x23, x23, #16
+	adr	x9, private_table_end
+	cmp	x23, x9
+	b.hs	private_close
+	ldr	w10, [x23]
+	cmp	w10, w22
+	b.eq	private_map
+private_close:
+	mov	x0, x20
+	mov	x16, #SYS_close
+	svc	#0x80
+	b.cc	private_closed
+	mov	x27, #7
+private_closed:
+	cbnz	x27, private_member_error
+	add	x22, x22, #1
+	cmp	x22, #43
+	b.lo	private_open
+	adr	x9, private_table_end
+	cmp	x23, x9
+	b.ne	private_bad
+	cmp	x28, x26
+	b.ne	private_bad
+	adr	x1, vm366
+	bl	vm_report
+	mov	w25, #-1
+	adr	x23, private_table
+private_ranges:
+	ldr	w9, [x23, #4]
+	add	x9, x24, x9
+	mov	x10, #4096
+	bl	cache_crc
+	ldp	w9, w10, [x23, #4]
+	add	x9, x24, x9
+	add	x9, x9, x10
+	sub	x9, x9, #4096
+	mov	x10, #4096
+	bl	cache_crc
+	add	x23, x23, #16
+	adr	x9, private_table_end
+	cmp	x23, x9
+	b.lo	private_ranges
+	mvn	w9, w25
+	mov	w10, #0x508c
+	movk	w10, #0x0551, lsl #16
+	cmp	w9, w10
+	b.ne	private_range_fail
+	adr	x1, vm367
+	bl	vm_report
+	mov	w25, #-1
+	adr	x23, private_edges
+private_segments:
+	ldr	w9, [x23], #4
+	add	x9, x9, x24
+	mov	x10, #16384
+	bl	cache_crc
+	adr	x9, private_edges_end
+	cmp	x23, x9
+	b.lo	private_segments
+	mvn	w9, w25
+	mov	w10, #0x6026
+	movk	w10, #0xa801, lsl #16
+	cmp	w9, w10
+	b.ne	private_segment_fail
+	adr	x1, vm368
+	bl	vm_report
+	mov	x27, #0
+	b	private_release
+private_member_error:
+	bl	cache_error_message
+	b	private_failed
+private_range_fail:
+	adr	x1, vm373
+	b	private_failed
+private_segment_fail:
+	adr	x1, vm374
+	b	private_failed
+private_bad:
+	adr	x1, vm372
+private_failed:
+	bl	vm_report
+	mov	x27, #1
+private_release:
+	mov	x0, x24
+	bl	private_size
+	mov	x16, #SYS_munmap
+	svc	#0x80
+	b.cs	private_release_fail
+	adr	x1, vm369
+	bl	vm_report
+	cbnz	x27, private_return
+	bl	region_query
+	cmp	x29, x0
+	b.ne	private_changed
+	ldr	x9, [sp, #2792]
+	cmp	x9, x1
+	b.ne	private_changed
+	adr	x1, vm370
 	b	cache_emit
+private_changed:
+	adr	x1, vm376
+	b	cache_emit
+private_release_fail:
+	adr	x1, vm375
+	b	cache_emit
+private_reserve_fail:
+	adr	x1, vm371
+	b	cache_emit
+private_return:
+	add	sp, sp, #4096
+	b	ios_return
+private_size:
+	mov	x1, #0x4000
+	movk	x1, #0xaade, lsl #16
+	ret
+vm_report:
+	mov	x2, #8
+	b	write_console
+
+/* SYS_shared_region_check_np requires a non-null output pointer.
+ * Preserve ENOMEM, absent region, and an existing address separately. */
+region_query:
+	str	xzr, [sp, #2800]
+	add	x0, sp, #2800
+	mov	x16, #294
+	svc	#0x80
+	b.cc	region_address
+	mov	x1, #0
+	cmp	x0, #12
+	b.eq	region_empty
+	cmp	x0, #22
+	mov	x0, #1
+	mov	x9, #3
+	csel	x0, x0, x9, eq
+	ret
+region_empty:
+	mov	x0, #0
+	ret
+region_address:
+	ldr	x1, [sp, #2800]
+	cmp	x1, #0
+	mov	x0, #2
+	cinc	x0, x0, eq
+	ret
+
 cache_error:
+	bl	cache_error_message
+	b	cache_emit
+cache_error_message:
 	add	x1, sp, #3328
 	adr	x9, cache_failure
 	ldr	x10, [x9]
@@ -748,6 +978,7 @@ cache_error:
 	strb	w10, [x1, #4]
 	strb	w11, [x1, #5]
 	strb	w12, [x1, #6]
+	ret
 cache_emit:
 	mov	x2, #8
 	bl	write_console
@@ -810,6 +1041,102 @@ cache_libraries:
 	.long	37, 0x4ca000
 	.long	37, 0x381c000
 cache_libraries_end:
+/* Generated from the verified local 20H392 cache. Each row holds the
+ * member, relative address, length and file offset. The last array
+ * selects 16 KiB windows at the 173 launchd library segment boundaries. */
+.p2align 3
+private_table:
+	.long	0, 0x0, 0x5c000, 0x0
+	.long	1, 0x5c000, 0x6d1c000, 0x0
+	.long	2, 0x6d78000, 0x14000, 0x0
+	.long	3, 0x6d8c000, 0x6e30000, 0x0
+	.long	4, 0xdbbc000, 0x28000, 0x0
+	.long	5, 0xdbe4000, 0x6d04000, 0x0
+	.long	6, 0x148e8000, 0x58000, 0x0
+	.long	7, 0x14940000, 0x6dd8000, 0x0
+	.long	8, 0x1b718000, 0x40000, 0x0
+	.long	9, 0x1b758000, 0x6e2c000, 0x0
+	.long	10, 0x22584000, 0x60000, 0x0
+	.long	11, 0x225e4000, 0x6e3c000, 0x0
+	.long	12, 0x29420000, 0x5c000, 0x0
+	.long	13, 0x2947c000, 0x66c4000, 0x0
+	.long	14, 0x2fb40000, 0x60000, 0x0
+	.long	15, 0x2fba0000, 0x6d8c000, 0x0
+	.long	16, 0x3692c000, 0x6c000, 0x0
+	.long	17, 0x36998000, 0x5cb8000, 0x0
+	.long	18, 0x3c650000, 0x58000, 0x0
+	.long	19, 0x3c6a8000, 0x666c000, 0x0
+	.long	20, 0x42d14000, 0x3c000, 0x0
+	.long	21, 0x42d50000, 0x6d94000, 0x0
+	.long	22, 0x49ae4000, 0x68000, 0x0
+	.long	23, 0x49b4c000, 0x6d78000, 0x0
+	.long	24, 0x508c4000, 0x78000, 0x0
+	.long	25, 0x5093c000, 0x4f94000, 0x0
+	.long	26, 0x558d0000, 0x38000, 0x0
+	.long	27, 0x55908000, 0x5c000, 0x0
+	.long	27, 0x55964000, 0x53b0000, 0x5c000
+	.long	27, 0x5cd14000, 0x5df0000, 0x540c000
+	.long	27, 0x64b04000, 0x18000, 0xb1fc000
+	.long	28, 0x64b1c000, 0x5c000, 0x0
+	.long	28, 0x64b78000, 0x1298000, 0x5c000
+	.long	29, 0x65e10000, 0x6df8000, 0x0
+	.long	30, 0x6cc08000, 0x78000, 0x0
+	.long	31, 0x6cc80000, 0x62ac000, 0x0
+	.long	32, 0x72f2c000, 0x88000, 0x0
+	.long	33, 0x72fb4000, 0x6e34000, 0x0
+	.long	34, 0x79de8000, 0x98000, 0x0
+	.long	35, 0x79e80000, 0x6e30000, 0x0
+	.long	36, 0x80cb0000, 0x74000, 0x0
+	.long	37, 0x80d24000, 0x6d60000, 0x0
+	.long	38, 0x87a84000, 0x88000, 0x0
+	.long	39, 0x87b0c000, 0x52bc000, 0x0
+	.long	40, 0x8cdc8000, 0x84000, 0x0
+	.long	41, 0x8ce4c000, 0x5c000, 0x0
+	.long	41, 0x8cea8000, 0x2994000, 0x5c000
+	.long	41, 0x9183c000, 0x3798000, 0x29f0000
+	.long	41, 0x96fd4000, 0x10000, 0x6188000
+	.long	42, 0x96fe4000, 0x5c000, 0x0
+	.long	42, 0x97040000, 0x13da4000, 0x5c000
+private_table_end:
+private_edges:
+	.long	0xb8000, 0xf0000, 0x1db4000, 0x6d74000, 0xdb34000, 0xdbb4000
+	.long	0xdc40000, 0xdcb8000, 0x14554000, 0x14574000, 0x146d8000, 0x146fc000
+	.long	0x1477c000, 0x1c9b8000, 0x1c9d4000, 0x1cab0000, 0x1cac8000, 0x26c80000
+	.long	0x26ca0000, 0x2ab20000, 0x2ab2c000, 0x3f8cc000, 0x3f8d4000, 0x42610000
+	.long	0x42644000, 0x42648000, 0x44c28000, 0x44c58000, 0x511a4000, 0x511bc000
+	.long	0x51ab4000, 0x51abc000, 0x51ac8000, 0x51ae4000, 0x51aec000, 0x51af0000
+	.long	0x51af4000, 0x51af8000, 0x51b00000, 0x51b08000, 0x51b0c000, 0x51b94000
+	.long	0x51b98000, 0x51ba8000, 0x51bdc000, 0x51be0000, 0x51c1c000, 0x51c20000
+	.long	0x51c28000, 0x51c2c000, 0x55964000, 0x561c4000, 0x561c8000, 0x568f0000
+	.long	0x568f4000, 0x57400000, 0x57404000, 0x57424000, 0x580dc000, 0x582c0000
+	.long	0x595b8000, 0x599c4000, 0x599c8000, 0x59bec000, 0x5ab10000, 0x5ab14000
+	.long	0x5ab54000, 0x5ab58000, 0x5ab5c000, 0x5ab60000, 0x5ab64000, 0x5cd14000
+	.long	0x5cff8000, 0x5cffc000, 0x5d284000, 0x5d28c000, 0x5d294000, 0x5d298000
+	.long	0x5d2a0000, 0x5d444000, 0x5d8a8000, 0x5da78000, 0x5e438000, 0x5e4f8000
+	.long	0x5e630000, 0x5ee70000, 0x5ee78000, 0x5ee7c000, 0x5f3e4000, 0x5f3fc000
+	.long	0x61ac0000, 0x61ac8000, 0x61d30000, 0x61d34000, 0x61d38000, 0x61d3c000
+	.long	0x61d74000, 0x61d84000, 0x61dc0000, 0x61dd4000, 0x61df0000, 0x61e0c000
+	.long	0x6203c000, 0x624d0000, 0x629fc000, 0x62a00000, 0x79628000, 0x79668000
+	.long	0x79670000, 0x811ec000, 0x811f0000, 0x84540000, 0x84544000, 0x8e648000
+	.long	0x8e654000, 0x8ed94000, 0x8f0bc000, 0x97040000, 0xaade0000
+private_edges_end:
+vm361:	.ascii	"A8V 361\n"
+vm362:	.ascii	"A8V 362\n"
+vm363:	.ascii	"A8V 363\n"
+vm364:	.ascii	"A8V 364\n"
+vm365:	.ascii	"A8V 365\n"
+vm366:	.ascii	"A8V 366\n"
+vm367:	.ascii	"A8V 367\n"
+vm368:	.ascii	"A8V 368\n"
+vm369:	.ascii	"A8V 369\n"
+vm370:	.ascii	"A8V 370\n"
+vm371:	.ascii	"A8V 371\n"
+vm372:	.ascii	"A8V 372\n"
+vm373:	.ascii	"A8V 373\n"
+vm374:	.ascii	"A8V 374\n"
+vm375:	.ascii	"A8V 375\n"
+vm376:	.ascii	"A8V 376\n"
+vm377:	.ascii	"A8V 377\n"
 cache_main_ok:	.ascii	"A8HX 09\n"
 cache_libraries_ok: .ascii "A8HX 10\n"
 cache_invalid:	.ascii	"A8HX 11\n"
