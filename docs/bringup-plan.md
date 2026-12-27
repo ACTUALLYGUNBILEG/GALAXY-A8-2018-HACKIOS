@@ -2951,7 +2951,26 @@ modeled clean unmount and repeated the checks against the clean,
 unmounted partition. Both passed, including 102 range edges and 119
 segment windows after close. These were PC runs using USB reads.
 The full BOOT readback matched again before the reboot command.
-**The v55 phone screen result is pending.**
+#### v55 device result
+
+The December 27 photos 230411 and 230418 show the wrapping console.
+The md0 diagnostic ran, read launchd, mapped dyld and completed the
+cache survey, including 361 (empty region), 365–370 and the repeat
+check. Stage 379 found no registered Sandbox policy. No Apple code
+made a policy request in this run.
+
+The commpage reported 4 KiB kernel and 16 KiB user pages at 383.
+Stages 386, 390, 392, 395 and 397 passed. **446 reported a port
+release error, then 270 resumed.** The shared error label covers
+both receive and send rights and can overwrite 399. Neither VM
+cleanup nor the specific failing right can be inferred. This path
+exits before F_GETPATH and the 453 summary. There is no evidence
+of Apple launchd, a populated shared region or a lock screen.
+
+XNU [rejects the last pinned send reference](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/osfmk/ipc/ipc_right.c#L1169-L1176).
+This is a plausible cause, not a measured return code. The upstream
+[startup code](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/libsyscall/mach/mach_init.c#L132-L137)
+keeps a task-self reference for the process lifetime.
 
 ### iOS 20H392 root-image preparation
 

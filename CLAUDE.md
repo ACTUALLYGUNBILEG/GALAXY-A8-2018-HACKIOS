@@ -12,20 +12,13 @@ There is no device evidence of Apple services or SpringBoard running.
 
 ### Current test
 
-**[v55 installed and rebooted](docs/bringup-plan.md#v55-installation).**
-The screen result is pending. [Run #91](docs/bringup-plan.md#v55-build-and-verification)
-built `b8031a7`. The local ZIP is
-`outputs/jackpotlte-xnu-v55-iphoneos-dyld-services-twrp.zip`.
-The BOOT image digest starts `073bb42cb90d8e45`. The 32 MiB readback starts
-`6ef1673c6e5911fb`. Keep the v54 backup for rollback.
+**[v55 reached stage 446 on the SM-A530N](docs/bringup-plan.md#v55-device-result).** The private cache checks passed. The A8 reported no registered Sandbox policy, 4 KiB kernel and 16 KiB user pages, successful TLS restoration and a working guarded allocation. Port cleanup failed before the path test. The static PID 1 resumed its heartbeat. Apple launchd and SpringBoard remain unverified.
 
-[Read both ends of the console](docs/bringup-plan.md#v55-screen-guide).
-After 370, record 378 (callback), 379 (absent) or 380 (name only).
-Record the page sizes at 383–385, the first error, 447, 453 and 270.
-A heartbeat alone can follow an error. A 453 pass does not require a
-registered Sandbox policy. A missing provider and the system shared
-region are separate questions. If the policy is absent, check the
-platform service dependencies before trying to start Apple launchd.
+[Run #91](docs/bringup-plan.md#v55-build-and-verification) built `b8031a7`.
+Keep `outputs/jackpotlte-v55-boot-32MiB-readback.img` for rollback.
+Its full digest starts `6ef1673c6e5911fb`. Stage 446 covers either right
+and can obscure VM cleanup errors. Do not drop the final task-self send
+right. Separate the policy inventory from what the static process can do.
 
 The [PC catalog comparison](docs/bringup-plan.md#v55-launch-configuration-on-the-pc)
 matched 537 files on the separate original-launch image. The phone
@@ -46,8 +39,8 @@ shared-region queries returned ENOMEM. No populated region was observed.
 
 [The dyld trace](docs/bringup-plan.md#early-ios-16-dyld-trace)
 reaches a Sandbox call on the **PC** using simulated replies. The
-kernel contains the syscall handler. Check for a registered policy
-provider before drawing conclusions about its response. Also see
+kernel contains the syscall handler. The v55 inventory found no
+registered Sandbox provider at the time of the test. Also see
 [the remaining root requirements](docs/bringup-plan.md#what-remains-for-system-startup).
 Keep the original protection checks and the 16 GiB file intact.
 
