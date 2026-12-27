@@ -12,19 +12,16 @@ There is no device evidence of Apple services or SpringBoard running.
 
 ### Current test
 
-**[v54 installed and rebooted](docs/bringup-plan.md#v54-installation).**
-The screen result is pending. Keep the verified v53 rollback below.
+**[v54 passed on the A8](docs/bringup-plan.md#v54-device-result).**
+Keep `outputs/jackpotlte-v54-boot-32MiB-readback.img` for rollback.
 The full v54 BOOT readback starts `9f5502b92472b19a`.
 Use [build #90](docs/bringup-plan.md#v54-build-and-verification)
 at `a3a598c` and the local ZIP
 `outputs/jackpotlte-xnu-v54-iphoneos-private-cache-twrp.zip`.
 
-[Read the wrapped console](docs/bringup-plan.md#v54-screen-guide)
-after 359. Look for 377, one of 361–363, 365–370 and 270. Capture
-the first failure and the query even if the heartbeat resumes. Stage
-361 can mean an empty region. Stage 370 requires post-close range
-and segment checks plus an unchanged query result. A successful
-test still leaves the actual system shared region to bring up.
+IMG_1657 shows 359, 377, 361, 365–370 and 270. All 51 private mappings
+survived close and passed the edge and segment checks. Both system
+shared-region queries returned ENOMEM. No populated region was observed.
 
 [The dyld trace](docs/bringup-plan.md#early-ios-16-dyld-trace)
 reaches a Sandbox call on the **PC** using simulated replies. The

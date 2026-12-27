@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -2680,8 +2680,7 @@ saved v53 readback after returning to TWRP. Preserve v53 for rollback.
 
 ### v54 private cache mappings
 
-**Installed and rebooted on December 27, 2026. Screen result pending.**
-The last confirmed hardware result is [v53](#v53-device-result).
+**[Passed on the SM-A530N](#v54-device-result) on December 27, 2026.**
 The project’s static PID 1 still runs on md0. The iOS image is a
 read-only, noexec secondary mount. The test neither runs Apple programs
 nor installs a system shared cache.
@@ -2780,8 +2779,28 @@ sampled 1,397 blocks in each pass, first modeling clean shutdown in PC
 memory and then reading the unmounted partition with unchanged metadata.
 It verified 140 reads and 16 KiB page-ins, then 102 edge and 119 segment
 samples through the compiled vnode page-in callback after close.
-These are PC executions with actual A8 storage reads. The A8's VM,
-page faults and screen result require separate confirmation.
+These are PC executions with actual A8 storage reads. The photo below
+provides independent evidence of the checks running on the A8.
+
+#### v54 device result
+
+IMG_1657 shows 349–352 and 354 before the console wraps. Read the top
+as **355 → 358 → 356 → 357 → 359 → 377 → 361 → 365 → 366 → 367 → 368
+→ 369 → 370 → 270**. The static PID 1 reserved private address space,
+kept 51 read-only mappings of 43 files live after close, checked both
+ends of each range and matched 119 windows across 173 segments in 36
+dependencies. Cleanup succeeded and the heartbeat resumed. Both system
+shared-region queries returned `ENOMEM`, consistent with an empty region.
+This says nothing about physical RAM exhaustion. The test did not run
+Apple's dyld or launchd.
+
+On the PC, run `python tools/check_jackpotlte_coverage.py "$kernel" "$root"`
+with the linked kernel and the local 16 GiB 20H392 image. The embedded
+CodeDirectory hashes matched 127 launchd and 220 dyld 4 KiB slots and
+166,777 cache 16 KiB slots covering 2,732,474,368 bytes across 51 ranges.
+These ad hoc signatures have empty CMS wrappers. Matching the embedded
+hashes establishes internal consistency only. Platform trust and root
+authentication remain unverified.
 
 #### Early iOS 16 dyld trace
 
