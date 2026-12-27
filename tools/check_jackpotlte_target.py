@@ -11,6 +11,41 @@ CATALOG = b"v46 checking 20H392 via ext4\0"
 CATALOG_ARGS = CONTROL_ARGS + " a8catalog=1"
 
 
+SERVICE_LABELS = {
+    378: b"v55 Sandbox syscall registered",
+    379: b"v55 Sandbox policy absent",
+    380: b"v55 Sandbox lacks syscall",
+    382: b"v55 startup checks entered",
+    383: b"v55 commpage 4K kernel 16K user",
+    384: b"v55 commpage 16K kernel 16K user",
+    385: b"v55 commpage unexpected shifts",
+    386: b"v55 mprotect and release PASS",
+    387: b"v55 scratch mmap failed",
+    388: b"v55 scratch mprotect or data failed",
+    389: b"v55 scratch release failed",
+    390: b"v55 task and reply ports OK",
+    391: b"v55 Mach port acquisition failed",
+    392: b"v55 thread ID and TLS restore PASS",
+    393: b"v55 thread ID failed",
+    394: b"v55 thread TLS round trip failed",
+    395: b"v55 Mach VM allocation OK",
+    396: b"v55 Mach VM allocation failed",
+    397: b"v55 guard and data PASS",
+    398: b"v55 guard or data failed",
+    399: b"v55 Mach VM release failed",
+    445: b"v55 Mach VM and ports released",
+    446: b"v55 port release failed",
+    447: b"v55 launchd F_GETPATH PASS",
+    448: b"v55 launchd reopen failed",
+    449: b"v55 launchd F_GETPATH ENOENT",
+    450: b"v55 launchd F_GETPATH error",
+    451: b"v55 launchd path mismatch",
+    452: b"v55 launchd close failed",
+    453: b"v55 startup checks PASS",
+    454: b"v55 PID 1 check failed",
+}
+
+
 PRIVATE_LABELS = {
     361: b"v54 region query ENOMEM",
     362: b"v54 region query EINVAL",
@@ -48,36 +83,46 @@ def check_lookup(data):
 def check_secondary(kernel, diag):
     """Reject mixtures of the userspace a8hx test and the kernel-only probe."""
     cache_path = b"/dev/a8hx/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64\0"
-    versions = [v for v in (b"v51", b"v52", b"v53", b"v54") if v + b" a8hx ready for PID 1\0" in kernel]
+    versions = [v for v in (b"v51", b"v52", b"v53", b"v54", b"v55") if v + b" a8hx ready for PID 1\0" in kernel]
     if len(versions) > 1:
         raise ValueError("mixed a8hx kernel versions")
     version = versions[0] if versions else b"v51"
+    reports55 = tuple(b"A8D %03d\n" % i for i in SERVICE_LABELS if i not in (379, 380))
+    labels55 = tuple(label + b"\0" for label in SERVICE_LABELS.values())
+    if version == b"v55":
+        if not all(diag.count(s) == 1 for s in reports55) or not all(s in kernel for s in labels55):
+            raise ValueError("incomplete v55 startup probe or missing MAC framework")
+        if any(s + b"\0" in kernel for s in PRIVATE_LABELS.values()):
+            raise ValueError("mixed v54/v55 labels")
+    elif any(s in diag for s in reports55) or any(s in kernel for s in labels55):
+        raise ValueError("startup probe needs the matching kernel and diagnostic")
     reports54 = tuple(b"A8V %03d\n" % i for i in PRIVATE_LABELS)
     labels54 = tuple(label + b"\0" for label in PRIVATE_LABELS.values())
-    if version == b"v54":
+    if version in (b"v54", b"v55"):
+        labels54 = tuple(version + s[3:] for s in labels54)
         if not all(diag.count(s) == 1 for s in reports54) or not all(s in kernel for s in labels54):
-            raise ValueError("incomplete v54 private cache test")
+            raise ValueError("incomplete private cache test")
     elif any(s in diag for s in reports54) or any(s in kernel for s in labels54):
         raise ValueError("private cache test needs the matching kernel and diagnostic")
     reports53 = tuple(b"A8HX %02d\n" % i for i in range(9, 12))
     labels53 = (b"v53 main cache unmapped and closed\0", b"v53 36 library headers 38 pages PASS\0",
                 b"v53 cache munmap EINVAL\0", b"v53 library count or CRC failed\0")
-    if version == b"v54":
+    if version in (b"v54", b"v55"):
         if any(s in kernel for s in labels53):
-            raise ValueError("mixed v53/v54 labels")
+            raise ValueError("mixed library labels")
         labels53 = tuple(version + s[3:] for s in labels53)
-    if version in (b"v53", b"v54"):
+    if version in (b"v53", b"v54", b"v55"):
         if not all(diag.count(s) == 1 for s in reports53) or not all(s in kernel for s in labels53):
             raise ValueError("incomplete library test")
     elif any(s in diag for s in reports53) or any(s in kernel for s in labels53):
         raise ValueError("library test needs the matching kernel and diagnostic")
     markers = (version + b" a8hx ready for PID 1\0", version + b" dyld read and mmap PASS\0")
     extras = (cache_path, b"A8C 000\n") + tuple(b"A8HX %02d\n" % i for i in range(5, 9))
-    if version in (b"v52", b"v53", b"v54"):
+    if version in (b"v52", b"v53", b"v54", b"v55"):
         if (not all(diag.count(s) == 1 for s in extras) or
                 version + b" 43 files 51 ranges PASS\0" not in kernel):
             raise ValueError("incomplete cache test")
-    elif any(s in diag for s in extras) or any(v + b" 43 files" in kernel for v in (b"v52", b"v53", b"v54")):
+    elif any(s in diag for s in extras) or any(v + b" 43 files" in kernel for v in (b"v52", b"v53", b"v54", b"v55")):
         raise ValueError("cache test needs the matching kernel and diagnostic")
     paths = (b"/dev/a8hx/sbin/launchd\0", b"/dev/a8hx/usr/lib/dyld\0")
     reports = tuple(f"A8HX {prefix}{i}\n".encode()
@@ -135,7 +180,9 @@ def check_devfs_order(startup, driver):
 def check_source(original, prepared):
     """Compare with the pinned clean tree, including after DXB's patch pass."""
     # The BSD entry point checks the cache volume before the VM mapping.
-    for name in ("bsd/kern/ubc_subr.c", "bsd/vm/vm_unix.c", "osfmk/vm/vm_shared_region.c"):
+    for name in ("bsd/kern/ubc_subr.c", "bsd/vm/vm_unix.c", "osfmk/vm/vm_shared_region.c",
+                 "security/mac_base.c", "security/mac_internal.h", "security/mac_policy.h",
+                 "osfmk/ipc/mach_kernelrpc.c"):
         if (original / name).read_bytes() != (prepared / name).read_bytes():
             raise ValueError(f"expected unmodified {name}")
     name = "bsd/kern/bsd_init.c"
@@ -146,7 +193,7 @@ def check_source(original, prepared):
     if output.count(source[start:end]) != 1 or output.count("FSIOC_KERNEL_ROOTAUTH") != 1:
         raise ValueError("unexpected change to root authentication")
     check_devfs_order(output, (prepared / "bsd/dev/jackpotlte_emmc.c").read_text())
-    print("Upstream UBC, VM shared region and root authentication checks preserved")
+    print("Upstream UBC, VM shared region, MAC framework, Mach RPC and root authentication checks preserved")
 
 
 def build_version(data, filetype=2):

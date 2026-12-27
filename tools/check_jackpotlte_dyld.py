@@ -46,8 +46,45 @@ BSD = {74: ("_mprotect", 3), 372: ("_thread_selfid", 0), 294: ("_shared_region_c
        20: ("_getpid", 0), 5: ("_open", 3), 92: ("_sys_fcntl", 3), 6: ("_sys_close", 1),
        381: ("___mac_syscall", 3)}
 MACH = {28: ("_task_self_trap", 0), 26: ("_mach_reply_port", 0),
-        10: ("__kernelrpc_mach_vm_allocate_trap", 4), 14: ("__kernelrpc_mach_vm_protect_trap", 5)}
+        10: ("__kernelrpc_mach_vm_allocate_trap", 4), 14: ("__kernelrpc_mach_vm_protect_trap", 5),
+        12: ("__kernelrpc_mach_vm_deallocate_trap", 3), 18: ("__kernelrpc_mach_port_deallocate_trap", 2),
+        19: ("__kernelrpc_mach_port_mod_refs_trap", 4)}
 TRACE = (74, -28, -26, 372, 0x80000000, 294, -10, -14, 20, 5, 92, 6, 381)
+
+
+def check_missing_policy(cpu, symbols):
+    """Run the linked MAC dispatcher with an empty list and two unmatched entries."""
+    from check_jackpotlte_console import ARGS, TOP, PATH
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm64_const import UC_ARM64_REG_LR
+
+    def validate(mu, addr, size, _):
+        # Only the synthetic user pointer needs a stand-in address-space validator.
+        mu.reg_write(UC_ARM64_REG_X0, 0)
+        mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
+
+    address = symbols["_copy_validate"]
+    cpu.hook_add(UC_HOOK_CODE, validate, begin=address, end=address)
+    stop = ARGS + 1024
+    entries, conf, name, ops = (ARGS + n for n in (1104, 1120, 1248, 1280))
+    cpu.mem_write(PATH, b"Sandbox\0")
+    cpu.mem_write(ARGS, struct.pack("<QQQ", PATH, 2, 0))
+    cpu.mem_write(entries, struct.pack("<Q", conf))
+    cpu.mem_write(conf, struct.pack("<Q24xQ", name, ops))
+    for n, policy, slot in ((0, b"", 0), (1, b"SandboxTest", 1), (1, b"Sandbox", 0)):
+        cpu.mem_write(symbols["_mac_policy_list"], struct.pack("<6IQ", n, n, 0, n, 0, n, entries))
+        cpu.mem_write(name, policy + b"\0")
+        cpu.mem_write(ops + 117 * 8, struct.pack("<Q", slot))
+        cpu.reg_write(UC_ARM64_REG_SP, TOP)
+        cpu.reg_write(UC_ARM64_REG_LR, stop)
+        cpu.reg_write(UC_ARM64_REG_X0, ARGS + 128)
+        cpu.reg_write(UC_ARM64_REG_X1, ARGS)
+        cpu.reg_write(UC_ARM64_REG_X2, ARGS + 256)
+        cpu.emu_start(symbols["___mac_syscall"], stop, count=2000)
+        require(cpu.reg_read(UC_ARM64_REG_PC) == stop and cpu.reg_read(UC_ARM64_REG_SP) == TOP,
+                "MAC dispatcher did not return")
+        require(cpu.reg_read(UC_ARM64_REG_X0) == 103, "expected ENOPOLICY")
+    print("Linked dispatcher returned ENOPOLICY for empty, different-name and no-callback fixtures")
 
 
 def check_kernel(data):
@@ -63,14 +100,14 @@ def check_kernel(data):
             count = cpu.mem_read(entry + count_offset, 2 if table == "_sysent" else 1)
             require(target == symbols[name] + SLIDE and int.from_bytes(count, "little") == nargs,
                     f"wrong handler or argument count for {name}")
-    for name in ("_platform_syscall", "_thread_set_cthread_self"):
+    for name in ("_platform_syscall", "_thread_set_cthread_self", "_thread_get_cthread_self"):
         require(name in symbols, f"missing {name}")
-    print("Linked entry points match 8 BSD calls, 4 Mach traps and ARM thread setup")
-    print("Sandbox name present in kernel bytes:", b"Sandbox\0" in data,
-          "(does not establish policy registration)")
+    print("Linked entry points match 8 BSD calls, 7 Mach traps and ARM thread setup")
+    check_missing_policy(cpu, symbols)
+    print("Sandbox registration requires a runtime inventory, independent of kernel strings.")
 
 
-def check(images, slide, executable, region_errno=None, path_case="normal"):
+def check(images, slide, executable, region_errno=None, path_case="normal", shift=12):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     map_image(cpu, images["/sbin/a8launchd"], 0)
     start, const = map_image(cpu, images["/usr/lib/dyld"], slide)
@@ -83,7 +120,7 @@ def check(images, slide, executable, region_errno=None, path_case="normal"):
         # XNU arm/cpu_capabilities.h and arm/commpage/commpage.c.
         cpu.mem_map(0xfffff4000, 16384, UC_PROT_READ)
         for base in (0xfffff4000, 0xfffffc000):
-            cpu.mem_write(base + 0x37, bytes([12]))
+            cpu.mem_write(base + 0x37, bytes([shift]))
             cpu.mem_write(base + 0x25, bytes([14]))
     at = top - 4096
 
@@ -178,7 +215,7 @@ def check(images, slide, executable, region_errno=None, path_case="normal"):
     pc = cpu.reg_read(UC_ARM64_REG_PC) - slide - 4
     require(pc == (0x6798 if region_errno is None else 0x1011c), "unexpected trap position")
     msg = ("mprotect(__DATA_CONST, read)" if region_errno is None else
-           f"region errno {region_errno}, VFS {path_case}, stopped at __mac_syscall(Sandbox, 2)")
+           f"kernel shift {shift}, region errno {region_errno}, VFS {path_case}, stopped at __mac_syscall(Sandbox, 2)")
     print(f"{executable.decode()} dyld slide {slide:#x}, entry +{start-slide:#x}, {msg} at +{pc:#x}")
 
 
@@ -200,9 +237,10 @@ def main():
         for executable in (b"/sbin/a8launchd", b"/sbin/launchd"):
             check(images, slide, executable)
             if args.kernel:
-                for error in (12, 22):
-                    for case in ("normal", "no-path", "unsupported"):
-                        check(images, slide, executable, error, case)
+                for shift in (12, 14):
+                    for error in (12, 22):
+                        for case in ("normal", "no-path", "unsupported"):
+                            check(images, slide, executable, error, case, shift)
 
 
 if __name__ == "__main__":

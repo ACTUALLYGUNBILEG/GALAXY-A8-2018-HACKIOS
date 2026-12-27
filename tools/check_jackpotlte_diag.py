@@ -17,6 +17,7 @@ from unicorn.arm64_const import (
 )
 
 from check_jackpotlte_private import FAULTS, PrivateCache, linked_region_query
+from check_jackpotlte_services import FAULTS as SERVICE_CASES, Services, linked_mach
 from inspect_jackpotlte_hfsx import IOS16_FILES
 
 
@@ -128,7 +129,7 @@ def cache_fixture(kernel, image, *, libraries=False):
 
 
 def check(image, page, case, expected, *, access=None, files=None, fault=None,
-          cache=None, cache_error=None, granule=16384, private_fault=None):
+          cache=None, cache_error=None, granule=16384, private_fault=None, service_fault=None):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     cpu.mem_map(BASE, 0x8000)
     cpu.mem_write(BASE, image)
@@ -159,6 +160,8 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
     private = (PrivateCache(image, cache, private_fault, granule, top)
                if cache and b"A8V 377\n" in image else None)
 
+    services = Services(top, service_fault) if b"A8D 378\n" in image else None
+
     def syscall(mu, interrupt, _):
         nonlocal cache_fd, cache_number, mapped_off, libraries
         nonlocal opened, mapped, pos, unmaps, boot_reads
@@ -167,7 +170,9 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
         fd, buf, count = map(mu.reg_read, (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
         calls.append(nr)
         result, failed, errno = 0, False, 5
-        if private and private.active and nr in (294, 197, 5, 6, 73):
+        if services and services.active and nr not in (4, 93):
+            result, failed, errno = services.call(mu, nr, fd, buf, count)
+        elif private and private.active and nr in (294, 197, 5, 6, 73):
             result, failed, errno = private.call(mu, nr, fd, buf, count)
         elif nr == 5 and cache is not None and bytes(mu.mem_read(fd, 17)) == b"/dev/a8hx/System/":
             assert not opened and not mapped and not cache_fd and buf == count == 0
@@ -356,6 +361,9 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
             writes.append(bytes(mu.mem_read(buf, count)))
             if private:
                 private.mark(mu, writes[-1])
+            if services and writes[-1] == b"A8D 378\n":
+                assert writes[-2] == b"A8V 370\n"
+                services.start(mu)
             result = count
             if writes.count(TICK) == (4 if case in ("interrupt", "running") else 3):
                 mu.emu_stop()
@@ -450,6 +458,9 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
                 if private:
                     sequence.extend(private.reports())
                     print("PID 1 private", granule, private_fault or "complete", sequence[-1])
+                    if services and sequence[-1] == b"A8V 370\n":
+                        sequence.extend(services.reports())
+                        print("PID 1 services", granule, service_fault or "complete", sequence[-1])
             print("PID 1 cache", granule, cache_error or "complete", sequence[-1], len(page_checks))
         else:
             assert cache_number == -1
@@ -531,6 +542,10 @@ def main():
                 linked_region_query(args.kernel.read_bytes())
                 for failure in FAULTS:
                     check(image, page, "valid", success, files=files, cache=cache, private_fault=failure)
+            if b"A8D 378\n" in image:
+                linked_mach(args.kernel.read_bytes())
+                for failure in SERVICE_CASES:
+                    check(image, page, "valid", success, files=files, cache=cache, service_fault=failure)
             for failure in faults:
                 check(image, page, "valid", success, files=files, cache=cache, cache_error=failure,
                       granule=16384 if cache.libraries else 4096)

@@ -241,6 +241,11 @@ def main():
                                 "segment_windows": 119, "window_bytes": 16384,
                                 "shared_region": "query only",
                             }
+                        if b"A8D 378\n" in root:
+                            manifest["secondary_mount"]["startup_probe"] = {
+                                "policy": "Sandbox registration only", "path": "/dev/a8hx/sbin/launchd",
+                                "scratch_bytes": 16384, "mach_vm_bytes": 278528, "guard_bytes": 16384,
+                            }
         with args.manifest.open("x", encoding="utf-8") as out:
             json.dump(manifest, out, indent=2)
             out.write("\n")

@@ -110,6 +110,8 @@ def exercise(kernel, diag, boot=None, reference_tools=None):
         calls_used += ((153, "_pread", 4),)
     if b"A8V 377\n" in diag:
         calls_used += ((294, "_shared_region_check_np", 1),)
+    if b"A8D 378\n" in diag:
+        calls_used += ((74, "_mprotect", 3), (92, "_sys_fcntl", 3), (372, "_thread_selfid", 0))
     for number, name, nargs in calls_used:
         entry = symbols["_sysent"] + 24 * number
         assert word(entry) == symbols[name] + SLIDE, (number, name)

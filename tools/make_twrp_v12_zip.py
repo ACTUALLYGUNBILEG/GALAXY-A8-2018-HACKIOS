@@ -87,7 +87,11 @@ def main() -> None:
         note = ("Uses the verified /data/a8ios16.img for four read-only file checks.\n"
                 "Keep /data intact and use a clean TWRP reboot. MockFS remains root.\n"
                 "Only the A8 diagnostic runs. No Apple services are launched.\n")
-        if b"v54 a8hx ready for PID 1\0" in boot_data:
+        if b"v55 a8hx ready for PID 1\0" in boot_data:
+            note += ("Static PID 1 checks startup services after the v54 private mappings.\n"
+                     "Capture 370, Sandbox status 378-381, startup stages through 453 and 270.\n"
+                     "Include both ends of the screen if the console wraps.\n")
+        elif b"v54 a8hx ready for PID 1\0" in boot_data:
             note += ("PID 1 maps 51 cache ranges privately and reads them after closing the files.\n"
                      "Capture the region query (361-364), 365-370 and 270 or the full error line.\n")
         elif b"v53 a8hx ready for PID 1\0" in boot_data:

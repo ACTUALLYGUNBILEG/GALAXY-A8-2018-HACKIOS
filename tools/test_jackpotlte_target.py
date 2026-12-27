@@ -60,6 +60,15 @@ class Target(unittest.TestCase):
         k54 = k53.replace(b"v53", b"v54") + b"".join(s + b"\0" for s in PRIVATE_LABELS.values())
         d54 = d53 + b"".join(b"A8V %03d\n" % i for i in range(361, 378))
         self.assertTrue(check_secondary(k54, d54))
+        from check_jackpotlte_target import SERVICE_LABELS
+        k55 = k54.replace(b"v54", b"v55") + b"".join(s + b"\0" for s in SERVICE_LABELS.values())
+        d55 = d54 + b"".join(b"A8D %03d\n" % i for i in SERVICE_LABELS if i not in (379, 380))
+        self.assertTrue(check_secondary(k55, d55))
+        for kernel_data, diag in ((k54, d55), (k55, d54), (k55[:-1], d55),
+                                  (k55, d55 + b"A8D 378\n"), (k55, d55[:-1]),
+                                  (k55.replace(b"Sandbox", b"unknown"), d55)):
+            with self.assertRaises(ValueError):
+                check_secondary(kernel_data, diag)
         for kernel_data, diag in ((k53, d54), (k54, d53), (k54 + k53, d54),
                                   (k54[:-1], d54), (k54, d54[:-1]), (k54, d54 + b"A8V 369\n"),
                                   (k54.replace(b"119 windows", b"118 windows"), d54)):
@@ -142,7 +151,8 @@ class Target(unittest.TestCase):
 
     def test_source_guards(self):
         paths = ("bsd/kern/ubc_subr.c", "bsd/vm/vm_unix.c", "osfmk/vm/vm_shared_region.c",
-                 "bsd/kern/bsd_init.c")
+                 "security/mac_base.c", "security/mac_internal.h", "security/mac_policy.h",
+                 "osfmk/ipc/mach_kernelrpc.c", "bsd/kern/bsd_init.c")
         with tempfile.TemporaryDirectory() as tmp:
             original, prepared = (Path(tmp) / name for name in ("clean", "prepared"))
             for tree in (original, prepared):
