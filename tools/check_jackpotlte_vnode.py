@@ -1,4 +1,4 @@
-"""Exercise the linked v47 through v53 filesystem callbacks with simulated XNU services.
+"""Exercise the linked v47 through v54 filesystem callbacks with simulated XNU services.
 
 Use the same ARM64 machine and sampled p25 device as the catalog test.
 No host mount or phone write occurs. The simulator substitutes the kernel's
@@ -16,7 +16,7 @@ from inspect_jackpotlte_hfsx import IOS16_FILES
 
 
 def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages=None):
-    users = mount in (b"v51", b"v52", b"v53")
+    users = mount in (b"v51", b"v52", b"v53", b"v54")
     paging = users or mount == b"v50"
     retained = users and outcome == "valid"
     user_ctx, other_ctx = ARGS + 160, ARGS + 184
@@ -626,7 +626,7 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
         live.clear()
     print("348 retained, PID 1 launchd and dyld, permissions, clustered dyld page-ins and EOF OK")
 
-    if mount not in (b"v52", b"v53"):
+    if mount not in (b"v52", b"v53", b"v54"):
         return
 
     # Exercise every runtime path against p25. Compare both callbacks to
@@ -637,10 +637,19 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
     user_file = "cache"
     nodes = {}
     requests = list(enumerate(cache_pages))
-    if mount == b"v53":
+    if mount in (b"v53", b"v54"):
         assert len(cache_pages.libraries) == 11
         requests.extend((i, (*cache_pages[i][:2], samples))
                         for i, samples in cache_pages.libraries.items())
+    if mount == b"v54":
+        # Repeat both sets of VM faults without VNOP_READ after VNOP_CLOSE.
+        requests.extend((i, (path, size, {p: chunk for p, chunk in samples.items() if len(chunk) == 4096}))
+                        for i, (path, size, samples) in enumerate(cache_pages))
+        segments = {}
+        for i, pos in cache_pages.edges:
+            segments.setdefault(i, {})[pos] = cache_pages.windows[i, pos]
+        assert len(segments) == 14
+        requests.extend((i, (*cache_pages[i][:2], pages)) for i, pages in segments.items())
     crc, checks = 0, 0
     for ordinal, (member, (path, cache_size, pages)) in enumerate(requests):
         assert not live and path.startswith(b"/dev/a8hx/System/")
@@ -670,33 +679,43 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
         for prot in (0, 2, 4, 5):
             assert op("mmap_check", vp, prot, user_ctx) == 13
         assert op("mmap_check", vp, 1, user_ctx) == 0
+        post_close = ordinal >= 54
+        if post_close:
+            assert op("close", vp, 1, user_ctx) == 0
         for pos, block in pages.items():
-            io.update(buf=page, count=len(block), offset=pos, resid=stat + 3000)
-            assert op("read", vp, uio, 0, user_ctx) == 0 and io["count"] == 0
-            assert cpu.mem_read(page, len(block)) == block, (path, pos)
+            if not post_close:
+                io.update(buf=page, count=len(block), offset=pos, resid=stat + 3000)
+                assert op("read", vp, uio, 0, user_ctx) == 0 and io["count"] == 0
+                assert cpu.mem_read(page, len(block)) == block, (path, pos)
             if len(block) == 2352:
                 assert pos == 0x2a7f0 and zlib.crc32(block) == 0xf588d14b
                 continue
-            assert len(block) == 4096
-            size = 16384 if mount == b"v53" else 4096
+            assert len(block) == (16384 if ordinal >= 97 else 4096)
+            size = 16384 if mount in (b"v53", b"v54") else 4096
             base = pos & -size
             expected = cache_pages.windows[member, base] if size == 16384 else block
             upl.update(state="new", size=size, start=0)
             assert op("pagein", vp, pl, 0, base, size, 0, ctx) == 0
             assert upl["state"] == "committed" and cpu.mem_read(page, size) == expected
-            assert cpu.mem_read(page + pos - base, 4096) == block
+            assert cpu.mem_read(page + pos - base, len(block)) == block
             upl.clear()
             crc = zlib.crc32(block, crc)
             checks += 1
-        io.update(buf=page, count=1, offset=cache_size)
-        assert op("read", vp, uio, 0, user_ctx) == 0 and io["count"] == 1
-        assert op("pagein", vp, pl, 0, cache_size, 4096, 2, ctx) == 5 and not upl
-        assert op("close", vp, 1, user_ctx) == 0
+        if not post_close:
+            io.update(buf=page, count=1, offset=cache_size)
+            assert op("read", vp, uio, 0, user_ctx) == 0 and io["count"] == 1
+            assert op("pagein", vp, pl, 0, cache_size, 4096, 2, ctx) == 5 and not upl
+            assert op("close", vp, 1, user_ctx) == 0
         live.clear()
-        if ordinal == 42:
+        if ordinal == 53:
+            assert checks == 38 and crc == 0x93383ee4
+            crc, checks = 0, 0
+        if ordinal in (42, 96):
             assert len(nodes) == 43 and checks == 102 and crc == 0x0551508c
             crc, checks = 0, 0
-    if mount == b"v53":
-        assert checks == 38 and crc == 0x93383ee4
-    print(f"{mount.decode()} linked cache VFS passed 43 inodes, {102 + checks} reads and "
+    if mount == b"v54":
+        assert checks == 119 and crc == 0xa8016026
+        print("Post-close page-ins passed 102 range edges and 119 segment windows")
+    reads = 140 if mount in (b"v53", b"v54") else 102
+    print(f"{mount.decode()} linked cache VFS passed 43 inodes, {reads} reads and "
           f"{size // 1024} KiB page-ins, EOF and access controls")

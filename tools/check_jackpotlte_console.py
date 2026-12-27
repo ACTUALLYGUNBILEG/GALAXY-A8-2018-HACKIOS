@@ -16,6 +16,7 @@ from unicorn.arm64_const import (
     UC_ARM64_REG_SP, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_X5,
 )
 
+from check_jackpotlte_target import PRIVATE_LABELS
 from mkpayload_jackpotlte import parse_macho
 from patch_v10_bootcpu_signal import parse_macho as read_symbols
 
@@ -233,6 +234,11 @@ def check(data, symbols, segments, name, *, path=CONSOLE, rd=b"md0", pid=1,
 
 
 def mount_version(data):
+    if b"v54 a8hx ready for PID 1\0" in data:
+        for label in PRIVATE_LABELS.values():
+            assert label + b"\0" in data
+        return b"v54"
+    assert b"v54 creating devfs mountpoint\0" not in data, "incomplete v54 probe"
     if b"v53 a8hx ready for PID 1\0" in data:
         for label in (b"dyld read and mmap PASS", b"43 files 51 ranges PASS",
                       b"main cache unmapped and closed", b"36 library headers 38 pages PASS",
@@ -278,7 +284,7 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
         version = mount_version(data)
         passed = b" mounted read and UBC PASS" if version == b"v50" else b" mounted file read PASS"
         label = version + (passed if mount == 338 else b" unmount failed")
-        if version in (b"v51", b"v52", b"v53"):
+        if version in (b"v51", b"v52", b"v53", b"v54"):
             if mount == 348:
                 label = version + b" a8hx ready for PID 1"
                 hx = {b"A8HX 01\n": (349, version + b" PID 1 launchd read PASS"),
@@ -291,26 +297,29 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
                            "dyld munmap failed", "file close failed")
                 hx = {f"A8HX E{i}\n".encode(): (353, version + b" " + reason.encode())
                       for i, reason in enumerate(reasons, 1)}
-        if version in (b"v52", b"v53"):
+        if version in (b"v52", b"v53", b"v54"):
             if mount == 348:
                 hx.update({b"A8HX 05\n": (354, version + b" cache survey started"),
                            b"A8HX 06\n": (355, version + b" cache table 42 entries OK")})
-                if version == b"v53":
-                    hx[b"A8HX 09\n"] = (358, b"v53 main cache unmapped and closed")
+                if version in (b"v53", b"v54"):
+                    hx[b"A8HX 09\n"] = (358, version + b" main cache unmapped and closed")
                 hx.update({b"A8HX 07\n": (356, version + b" cache through 28 OK"),
                            b"A8HX 08\n": (357, version + b" 43 files 51 ranges PASS")})
-                if version == b"v53":
-                    hx[b"A8HX 10\n"] = (359, b"v53 36 library headers 38 pages PASS")
+                if version in (b"v53", b"v54"):
+                    hx[b"A8HX 10\n"] = (359, version + b" 36 library headers 38 pages PASS")
+                if version == b"v54":
+                    hx.update({b"A8V %03d\n" % number: (number, message)
+                               for number, message in PRIVATE_LABELS.items()})
             else:
-                if version == b"v53":
-                    hx[b"A8HX 11\n"] = (360, b"v53 cache munmap EINVAL")
-                    hx[b"A8C 448\n"] = (444, b"v53 library count or CRC failed")
+                if version in (b"v53", b"v54"):
+                    hx[b"A8HX 11\n"] = (360, version + b" cache munmap EINVAL")
+                    hx[b"A8C 448\n"] = (444, version + b" library count or CRC failed")
                 for i, (index, reason) in enumerate(zip((0, 1, 2, 27, 28, 41, 42, 43), (
                         "open failed", "header or table failed", "pread failed", "mmap failed",
                         "page mismatch", "munmap failed", "close failed", "count or CRC failed")), 1):
                     hx[b"A8C %02d%d\n" % (index, i)] = (400 + index, version + b" cache " + reason.encode())
         assert label + b"\0" in data
-        if version in (b"v50", b"v51", b"v52", b"v53") and mount == 339:
+        if version in (b"v50", b"v51", b"v52", b"v53", b"v54") and mount == 339:
             label += b" (16)"
         cpu.mem_write(symbols["_emmc_mount_stage"], struct.pack("<I", mount))
         cpu.mem_write(symbols["_emmc_mount_detail"], struct.pack("<Q", ARGS + 384))
@@ -470,7 +479,7 @@ def main():
                         check_writes(*inputs, "BOOT 4K PASS", lookup=b"MD0 CASE PASS",
                                      catalog=320, vnode=vnode)
                     if mount_version(data):
-                        for mount in (348 if mount_version(data) in (b"v51", b"v52", b"v53") else 338, 339):
+                        for mount in (348 if mount_version(data) in (b"v51", b"v52", b"v53", b"v54") else 338, 339):
                             check_writes(*inputs, "BOOT 4K PASS", lookup=b"MD0 CASE PASS",
                                          catalog=320, vnode=328, mount=mount)
             for lookup in (b"MD0 CASE PASS", b"MD0 CASE FAIL"):

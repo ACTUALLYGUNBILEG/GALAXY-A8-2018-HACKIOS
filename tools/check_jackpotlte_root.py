@@ -114,9 +114,9 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
     vnode = catalog and b"v47 private vnode test\0" in data
     mount = vnode and mount_version(data)
     if case in DIRECTORY_CASES:
-        assert mount in (b"v49", b"v50", b"v51", b"v52", b"v53")
+        assert mount in (b"v49", b"v50", b"v51", b"v52", b"v53", b"v54")
     if case in PAGING_CASES:
-        assert mount in (b"v50", b"v51", b"v52", b"v53")
+        assert mount in (b"v50", b"v51", b"v52", b"v53", b"v54")
     if case in MOUNT_CASES:
         assert mount and outer is not None
     retained = vnode and outer is not None and case in ("valid", "bad-range", *MOUNT_CASES)
@@ -326,11 +326,11 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         if vnode:
             from check_jackpotlte_vnode import check_vnodes
             cache_pages = None
-            if mount in (b"v52", b"v53") and retained and case == "valid":
+            if mount in (b"v52", b"v53", b"v54") and retained and case == "valid":
                 from check_jackpotlte_diag import cache_fixture
                 position = reference.tell()
                 try:
-                    cache_pages = cache_fixture(data, reference, libraries=mount == b"v53")
+                    cache_pages = cache_fixture(data, reference, libraries=mount in (b"v53", b"v54"))
                 finally:
                     reference.seek(position)
             check_vnodes(cpu, symbols, call, marks, case if retained else "skip",

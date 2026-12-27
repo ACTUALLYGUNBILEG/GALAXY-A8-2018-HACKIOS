@@ -234,6 +234,13 @@ def main():
                         if b"A8HX 10\n" in root:
                             manifest["secondary_mount"]["cache_probe"].update(
                                 mapping_bytes=16384, required_libraries=36, header_pages=38)
+                        if b"A8V 377\n" in root:
+                            manifest["secondary_mount"]["cache_probe"]["private_layout"] = {
+                                "reservation_bytes": 0xaade4000, "permissions": "read-only",
+                                "post_close_range_edges": 102, "segments": 173,
+                                "segment_windows": 119, "window_bytes": 16384,
+                                "shared_region": "query only",
+                            }
         with args.manifest.open("x", encoding="utf-8") as out:
             json.dump(manifest, out, indent=2)
             out.write("\n")

@@ -16,6 +16,7 @@ from unicorn.arm64_const import (
     UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5, UC_ARM64_REG_X16,
 )
 
+from check_jackpotlte_private import FAULTS, PrivateCache
 from inspect_jackpotlte_hfsx import IOS16_FILES
 
 
@@ -81,6 +82,8 @@ class CacheFixture(list):
         super().__init__()
         self.libraries = {}
         self.windows = {}
+        self.ranges = []
+        self.edges = {}
 
 
 def cache_fixture(kernel, image, *, libraries=False):
@@ -97,7 +100,8 @@ def cache_fixture(kernel, image, *, libraries=False):
         base, n = struct.unpack_from("<II", header, 16)
         samples = {}
         for j in range(n):
-            length, start = struct.unpack_from("<QQ", header, base + 32*j + 8)
+            addr, length, start = struct.unpack_from("<QQQ", header, base + 32*j)
+            cache.ranges.append((i, addr - 0x180000000, length, start))
             for pos in (start, start + length - 4096):
                 assert 0 <= pos <= size - 4096
                 samples[pos] = reader.read(fork, pos, 4096)
@@ -105,8 +109,14 @@ def cache_fixture(kernel, image, *, libraries=False):
             samples[table] = main[table:table+56*count]
         cache.append((CACHE_PATH + suffix, size, samples))
     if libraries:
-        for i, pos in library_pages(reader, main, members, forks):
+        edges = set()
+        for i, pos in library_pages(reader, main, members, forks, edges=edges):
             cache.libraries.setdefault(i, {})[pos] = reader.read(forks[i], pos, 4096)
+        for i, pos in sorted(edges):
+            relative, = [base + pos - start for member, base, length, start in cache.ranges
+                         if i == member and start <= pos and pos + 16384 <= start + length]
+            cache.edges[i, pos] = relative
+            cache.windows[i, pos] = reader.read(forks[i], pos, 16384)
     for i, (_, size, samples) in enumerate(cache):
         for pos in [*samples, *cache.libraries.get(i, {})]:
             if pos == table:
@@ -118,7 +128,7 @@ def cache_fixture(kernel, image, *, libraries=False):
 
 
 def check(image, page, case, expected, *, access=None, files=None, fault=None,
-          cache=None, cache_error=None, granule=16384):
+          cache=None, cache_error=None, granule=16384, private_fault=None):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     cpu.mem_map(BASE, 0x8000)
     cpu.mem_write(BASE, image)
@@ -146,6 +156,8 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
     opened_files = []
     libraries = False
     page_checks, reads = [], []
+    private = (PrivateCache(image, cache, private_fault, granule, top)
+               if cache and b"A8V 377\n" in image else None)
 
     def syscall(mu, interrupt, _):
         nonlocal cache_fd, cache_number, mapped_off, libraries
@@ -155,7 +167,9 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
         fd, buf, count = map(mu.reg_read, (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
         calls.append(nr)
         result, failed, errno = 0, False, 5
-        if nr == 5 and cache is not None and bytes(mu.mem_read(fd, 17)) == b"/dev/a8hx/System/":
+        if private and private.active and nr in (294, 197, 5, 6, 73):
+            result, failed, errno = private.call(mu, nr, fd, buf, count)
+        elif nr == 5 and cache is not None and bytes(mu.mem_read(fd, 17)) == b"/dev/a8hx/System/":
             assert not opened and not mapped and not cache_fd and buf == count == 0
             libraries = len(opened_files) >= 43
             cache_number = members[len(opened_files)]
@@ -340,6 +354,8 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
         elif nr == 4:
             assert fd == 3 and 0 < count < 128
             writes.append(bytes(mu.mem_read(buf, count)))
+            if private:
+                private.mark(mu, writes[-1])
             result = count
             if writes.count(TICK) == (4 if case in ("interrupt", "running") else 3):
                 mu.emu_stop()
@@ -358,7 +374,7 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
         mu.reg_write(UC_ARM64_REG_NZCV, (1 << 29) if failed else 0)
 
     cpu.hook_add(UC_HOOK_INTR, syscall)
-    cpu.emu_start(BASE + 0x400, BASE + 0x4000, count=40000000 if files else 20000)
+    cpu.emu_start(BASE + 0x400, BASE + 0x4000, count=85000000 if files else 20000)
     probes, fds, reports = [], [], []
     if lookup:
         probes = [b"/sbin/launchd"]
@@ -431,6 +447,9 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
                     sequence.append(b"A8HX 10\n")
                 assert page_checks == wanted and opened_files == members
                 assert len(reads) == 44 + len(wanted)
+                if private:
+                    sequence.extend(private.reports())
+                    print("PID 1 private", granule, private_fault or "complete", sequence[-1])
             print("PID 1 cache", granule, cache_error or "complete", sequence[-1], len(page_checks))
         else:
             assert cache_number == -1
@@ -508,6 +527,9 @@ def main():
             faults = ("open", "table", "uuid", "size", "short", "map", "diff", "unmap", "close", "crc")
             if cache.libraries:
                 faults += ("invalid", "libopen", "libdiff", "libcrc")
+            if b"A8V 377\n" in image:
+                for failure in FAULTS:
+                    check(image, page, "valid", success, files=files, cache=cache, private_fault=failure)
             for failure in faults:
                 check(image, page, "valid", success, files=files, cache=cache, cache_error=failure,
                       granule=16384 if cache.libraries else 4096)

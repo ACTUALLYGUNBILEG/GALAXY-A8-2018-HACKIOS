@@ -11,6 +11,27 @@ CATALOG = b"v46 checking 20H392 via ext4\0"
 CATALOG_ARGS = CONTROL_ARGS + " a8catalog=1"
 
 
+PRIVATE_LABELS = {
+    361: b"v54 region query ENOMEM",
+    362: b"v54 region query EINVAL",
+    363: b"v54 region query returned address",
+    364: b"v54 region query unexpected result",
+    365: b"v54 private cache space reserved",
+    366: b"v54 51 ranges live after close",
+    367: b"v54 102 range edges PASS",
+    368: b"v54 173 segments 119 windows PASS",
+    369: b"v54 private cache released",
+    370: b"v54 region state stable PASS",
+    371: b"v54 cache reservation failed",
+    372: b"v54 invalid private layout",
+    373: b"v54 range CRC failed",
+    374: b"v54 segment CRC failed",
+    375: b"v54 private release failed",
+    376: b"v54 region state changed",
+    377: b"v54 private layout starting",
+}
+
+
 def control_args(kernel):
     return CATALOG_ARGS if CATALOG in kernel else CONTROL_ARGS
 
@@ -27,25 +48,36 @@ def check_lookup(data):
 def check_secondary(kernel, diag):
     """Reject mixtures of the userspace a8hx test and the kernel-only probe."""
     cache_path = b"/dev/a8hx/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64\0"
-    versions = [v for v in (b"v51", b"v52", b"v53") if v + b" a8hx ready for PID 1\0" in kernel]
+    versions = [v for v in (b"v51", b"v52", b"v53", b"v54") if v + b" a8hx ready for PID 1\0" in kernel]
     if len(versions) > 1:
         raise ValueError("mixed a8hx kernel versions")
     version = versions[0] if versions else b"v51"
+    reports54 = tuple(b"A8V %03d\n" % i for i in PRIVATE_LABELS)
+    labels54 = tuple(label + b"\0" for label in PRIVATE_LABELS.values())
+    if version == b"v54":
+        if not all(diag.count(s) == 1 for s in reports54) or not all(s in kernel for s in labels54):
+            raise ValueError("incomplete v54 private cache test")
+    elif any(s in diag for s in reports54) or any(s in kernel for s in labels54):
+        raise ValueError("private cache test needs the matching kernel and diagnostic")
     reports53 = tuple(b"A8HX %02d\n" % i for i in range(9, 12))
     labels53 = (b"v53 main cache unmapped and closed\0", b"v53 36 library headers 38 pages PASS\0",
                 b"v53 cache munmap EINVAL\0", b"v53 library count or CRC failed\0")
-    if version == b"v53":
+    if version == b"v54":
+        if any(s in kernel for s in labels53):
+            raise ValueError("mixed v53/v54 labels")
+        labels53 = tuple(version + s[3:] for s in labels53)
+    if version in (b"v53", b"v54"):
         if not all(diag.count(s) == 1 for s in reports53) or not all(s in kernel for s in labels53):
-            raise ValueError("incomplete v53 library test")
+            raise ValueError("incomplete library test")
     elif any(s in diag for s in reports53) or any(s in kernel for s in labels53):
         raise ValueError("library test needs the matching kernel and diagnostic")
     markers = (version + b" a8hx ready for PID 1\0", version + b" dyld read and mmap PASS\0")
     extras = (cache_path, b"A8C 000\n") + tuple(b"A8HX %02d\n" % i for i in range(5, 9))
-    if version in (b"v52", b"v53"):
+    if version in (b"v52", b"v53", b"v54"):
         if (not all(diag.count(s) == 1 for s in extras) or
                 version + b" 43 files 51 ranges PASS\0" not in kernel):
             raise ValueError("incomplete cache test")
-    elif any(s in diag for s in extras) or any(v + b" 43 files" in kernel for v in (b"v52", b"v53")):
+    elif any(s in diag for s in extras) or any(v + b" 43 files" in kernel for v in (b"v52", b"v53", b"v54")):
         raise ValueError("cache test needs the matching kernel and diagnostic")
     paths = (b"/dev/a8hx/sbin/launchd\0", b"/dev/a8hx/usr/lib/dyld\0")
     reports = tuple(f"A8HX {prefix}{i}\n".encode()

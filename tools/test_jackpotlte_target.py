@@ -56,6 +56,15 @@ class Target(unittest.TestCase):
                b"v53 library count or CRC failed\0")
         d53 = d + extra + b"A8HX 09\nA8HX 10\nA8HX 11\n"
         self.assertTrue(check_secondary(k53, d53))
+        from check_jackpotlte_target import PRIVATE_LABELS
+        k54 = k53.replace(b"v53", b"v54") + b"".join(s + b"\0" for s in PRIVATE_LABELS.values())
+        d54 = d53 + b"".join(b"A8V %03d\n" % i for i in range(361, 378))
+        self.assertTrue(check_secondary(k54, d54))
+        for kernel_data, diag in ((k53, d54), (k54, d53), (k54 + k53, d54),
+                                  (k54[:-1], d54), (k54, d54[:-1]), (k54, d54 + b"A8V 369\n"),
+                                  (k54.replace(b"119 windows", b"118 windows"), d54)):
+            with self.assertRaises(ValueError):
+                check_secondary(kernel_data, diag)
         for kernel_data, diag in ((k53, d + extra), (k, d53), (k53 + k, d53), (k53, d53[:-1]),
                                   (k53[:-1], d53), (k53, d53 + b"A8HX 10\n"),
                                   (k53.replace(b"38 pages", b"37 pages"), d53)):
