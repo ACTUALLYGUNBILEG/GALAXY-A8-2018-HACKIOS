@@ -10,13 +10,13 @@ with the project's static PID 1 on MockFS. It cannot mount the HFSX copy.
 December 31 is a target.
 There is no device evidence of Apple services or SpringBoard running.
 
-### Current test
+### v57 hardware result
 
-**[v57 installed on the SM-A530N](docs/bringup-plan.md#v57-installation).** BOOT readback and clean unmount passed. The phone accepted the reboot. The [display result](docs/bringup-plan.md#v57-screen-guide) is pending. This build tests a kernel transfer of one unchanged row through the A8 display driver. There is no iOS lock screen yet.
+**[v57 passed the A8 display row check](docs/bringup-plan.md#v57-device-result).** The SM-A530N reported 453, 471 and 270. The kernel started A8Display, transferred an unchanged row and verified the framebuffer bytes. There is no evidence of an iOS compositor or lock screen yet.
 
-Keep `outputs/jackpotlte-v56-boot-32MiB-readback.img` for rollback.
-Look for stage 471 or 472-476 immediately before 270. Most messages still
-say v56 because the static PID 1 is unchanged.
+Use the [v57 installation record](docs/bringup-plan.md#v57-installation)
+and keep `outputs/jackpotlte-v57-boot-32MiB-readback.img` for rollback.
+The full partition SHA-256 starts `cad37254a046d720`.
 
 ### v56 hardware result
 

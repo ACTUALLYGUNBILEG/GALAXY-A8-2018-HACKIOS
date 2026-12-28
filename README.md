@@ -4,7 +4,7 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
-**[v57 installed on the SM-A530N](docs/bringup-plan.md#v57-installation).** BOOT readback and clean unmount passed. The phone accepted the reboot. The [display result](docs/bringup-plan.md#v57-screen-guide) is pending. This build tests a kernel transfer of one unchanged row through the A8 display driver. There is no iOS lock screen yet.
+**[v57 passed the A8 display row check](docs/bringup-plan.md#v57-device-result).** The SM-A530N reported 453, 471 and 270. The kernel started A8Display, transferred an unchanged row and verified the framebuffer bytes. There is no evidence of an iOS compositor or lock screen yet.
 
 **[v56 passed the startup checks on the SM-A530N](docs/bringup-plan.md#v56-device-result).** The static PID 1 read SpringBoard through EOF, verified its CRC, completed Mach IPC and cleanup, confirmed the launchd path and resumed its heartbeat. The system shared region still returned `ENOMEM` and the kernel reported no registered Sandbox policy. Apple launchd and SpringBoard have yet to run.
 

@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v57 installation](#v57-installation), [v57 screen guide](#v57-screen-guide), [v57 display service](#v57-a8-display-service), [v56 device result](#v56-device-result), [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v57 device result](#v57-device-result), [v57 installation](#v57-installation), [v57 screen guide](#v57-screen-guide), [v57 display service](#v57-a8-display-service), [v56 device result](#v56-device-result), [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -3164,7 +3164,7 @@ a padded copy ending at the last visible pixel, a simulated DECON request
 and both match and mismatch comparisons. The console harness exercised
 all six status messages. The 49 host unit tests, isolated installer cases,
 MockFS, root and diagnostic runs passed, including the linked Mach checks.
-The on-device IOKit start sequence still needs a photo.
+See the [on-device result](#v57-device-result) for the IOKit startup check.
 
 #### v57 installation
 
@@ -3179,7 +3179,22 @@ the image and the unchanged tail. Local backup
 The linked reader sampled 1,397 blocks before installation and again
 after TWRP cleanly unmounted /data. The last BOOT and clean filesystem
 checks passed immediately before reboot. ADB accepted the reboot and
-disconnected. **Screen evidence pending.**
+disconnected.
+
+#### v57 device result
+
+IMG_1716, IMG_1717 and IMG_1718 show the wrapped log on the SM-A530N.
+The cache survey, SpringBoard file read, task_info round trip, cleanup
+and path checks all passed again. The v56 diagnostic reported 453.
+**Stage 471 confirmed the A8Display startup path on the phone.** Driver
+matching reached start, the existing bottom row went through an IOKit
+buffer and a read-only mapping, the driver requested a DECON update and
+the framebuffer memory comparison passed. Stage 270 followed.
+
+The pixels were intentionally unchanged. This result leaves visible
+refresh, user client access and composition untested. Stage 361 still
+reported ENOMEM and stage 379 still reported no registered Sandbox
+policy. The static PID 1 ran from md0. No Apple process startup was observed.
 
 ### iOS 20H392 root-image preparation
 
