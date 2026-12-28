@@ -11,6 +11,31 @@ CATALOG = b"v46 checking 20H392 via ext4\0"
 CATALOG_ARGS = CONTROL_ARGS + " a8catalog=1"
 
 
+DISPLAY_LABELS = {
+    471: b"v57 A8Display row readback OK",
+    472: b"v57 display geometry mismatch",
+    473: b"v57 display setup failed",
+    474: b"v57 display row check failed",
+    475: b"v57 display not ready",
+    476: b"v57 display stopped",
+}
+
+
+def display_driver(data):
+    """v57 retains the v56 PID 1 and labels. Check the kernel separately."""
+    required = (*DISPLAY_LABELS.values(), b"samsung,jackpotlte-display",
+                b"_a8_scanout_present", b"_a8_scanout_last_row", b"_a8_display_status",
+                b"A8Display")
+    if not any(marker in data for marker in (*DISPLAY_LABELS.values(), b"_a8_scanout_present", b"A8Display")):
+        return False
+    for marker in required:
+        if marker not in data:
+            raise ValueError(f"incomplete A8 display driver, missing {marker!r}")
+    if b"v56 Mach task_info PID 1 PASS\0" not in data:
+        raise ValueError("missing v56 Mach probe for A8 display build")
+    return True
+
+
 SERVICE_LABELS = {
     378: b"v55 Sandbox syscall registered",
     379: b"v55 Sandbox policy absent",
@@ -260,6 +285,7 @@ def build_version(data, filetype=2):
 
 
 def check(data, lines):
+    display_driver(data)
     platform, minimum, sdk = build_version(data)
     if (platform, minimum) != (2, 16 << 16):
         raise ValueError(f"expected iOS 16.0, got platform {platform}, min {minimum:#x}")

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 from check_jackpotlte_target import (build_version, check, check_control, check_devfs_order,
-                                     check_lookup, check_secondary, check_source)
+                                     check_lookup, check_secondary, check_source, display_driver, DISPLAY_LABELS)
 
 
 FLAGS = ("clang -c -DXNU_TARGET_OS_IOS -DXNU_PLATFORM_iPhoneOS "
@@ -28,6 +28,17 @@ PROBE = "jackpotlte_vnode_probe(rootvnode);"
 
 
 class Target(unittest.TestCase):
+    def test_display_pair(self):
+        self.assertFalse(display_driver(kernel()))
+        names = [*DISPLAY_LABELS.values(), b"samsung,jackpotlte-display", b"A8Display",
+                 b"_a8_scanout_present", b"_a8_scanout_last_row", b"_a8_display_status",
+                 b"v56 Mach task_info PID 1 PASS"]
+        complete = kernel() + b"".join(x + b"\0" for x in names)
+        self.assertTrue(display_driver(complete))
+        for name in names:
+            with self.subTest(marker=name), self.assertRaises(ValueError):
+                display_driver(complete.replace(name, b""))
+
     def test_secondary_pair(self):
         k = (b"v51 a8hx ready for PID 1\0v51 dyld read and mmap PASS\0"
              b"v46 checking 20H392 via ext4\0")
