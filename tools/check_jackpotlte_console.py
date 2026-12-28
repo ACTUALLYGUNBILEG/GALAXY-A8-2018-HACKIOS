@@ -16,7 +16,7 @@ from unicorn.arm64_const import (
     UC_ARM64_REG_SP, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_X5,
 )
 
-from check_jackpotlte_target import PRIVATE_LABELS, SERVICE_LABELS, IPC_LABELS, DISPLAY_LABELS, MATCH_LABELS
+from check_jackpotlte_target import PRIVATE_LABELS, SERVICE_LABELS, IPC_LABELS, DISPLAY_LABELS, MATCH_LABELS, FRAME_LABELS
 from mkpayload_jackpotlte import parse_macho
 from patch_v10_bootcpu_signal import parse_macho as read_symbols
 
@@ -67,7 +67,7 @@ def check_renderer(data, symbols, segments):
     output = symbols["_sweet_early_putc"]
     cpu.hook_add(UC_HOOK_CODE, putc, begin=output, end=output)
     limit = 999 if fixture_version(data) == b"v41" else 271
-    for stage in (*range(270, 479), 999, 1000):
+    for stage in (*range(270, 490), 999, 1000):
         line.clear()
         cpu.reg_write(UC_ARM64_REG_SP, TOP)
         cpu.reg_write(UC_ARM64_REG_LR, stop)
@@ -79,7 +79,7 @@ def check_renderer(data, symbols, segments):
         assert line.rstrip(b"\n") == expected, (stage, line, expected)
         assert cpu.reg_read(UC_ARM64_REG_PC) == stop
         assert cpu.mem_read(symbols["_a5_row"], 4) == struct.pack("<I", int(bool(expected)))
-    print(f"Linked renderer OK at 270-478, 999 and 1000, limit {limit}")
+    print(f"Linked renderer OK at 270-489, 999 and 1000, limit {limit}")
 
 
 def check_exec(data, symbols, segments):
@@ -273,7 +273,8 @@ def mount_version(data):
 
 
 def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, short_lookup=False,
-                 fixture=False, child=None, catalog=0, vnode=0, mount=0, policy=379, display=475, matched=False):
+                 fixture=False, child=None, catalog=0, vnode=0, mount=0, policy=379, display=475, matched=False,
+                 frame=480, amfi=487):
     """Check the actual on-screen labels, including a wrapped probe result."""
     cpu = machine(data, segments)
     failed = outcome == "OPEN FAIL"
@@ -325,9 +326,13 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
                     cpu.mem_write(symbols["_mac_policy_list"], struct.pack("<6IQ", 1, 1, 0, 1, 0, 1, entries))
                     cpu.mem_write(entries, struct.pack("<Q", conf))
                     cpu.mem_write(conf, struct.pack("<Q24xQ", name, ops))
-                    cpu.mem_write(name, b"Sandbox\0" if policy != 379 else b"SandboxTest\0")
+                    if amfi != 487:
+                        assert policy == 379
+                        cpu.mem_write(name, b"AMFI\0")
+                    else:
+                        cpu.mem_write(name, b"Sandbox\0" if policy != 379 else b"SandboxTest\0")
                     # XNU 8796 mac_policy_ops.mpo_policy_syscall is pointer slot 117.
-                    cpu.mem_write(ops + 117 * 8, struct.pack("<Q", 0 if policy == 380 else 1))
+                    cpu.mem_write(ops + 117 * 8, struct.pack("<Q", 0 if policy == 380 or amfi == 488 else 1))
                     hx[b"A8D 378\n"] = (policy, labels[policy])
                     hx.update({b"A8D %03d\n" % n: (n, message)
                                for n, message in labels.items() if n >= 382})
@@ -357,6 +362,9 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
         elif addr == symbols.get("_a8_display_match"):
             assert display == 471
             result = int(matched)
+        elif addr == symbols.get("_a8_surface_check"):
+            assert display == 471 and matched
+            result = frame
         elif addr == symbols.get("_mac_policy_list_conditional_busy"):
             result = 0
         elif addr in (symbols["_proc_pid"], symbols["_IS_64BIT_PROCESS"]):
@@ -446,9 +454,16 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
     for mark in hx.values():
         assert marks.pop(6) == mark, (mark, marks)
         print(mark[0], mark[1].decode())
+        if mark[0] in (378, 379, 380) and "_a8_surface_check" in symbols:
+            assert marks.pop(6) == (amfi, FRAME_LABELS[amfi]), marks
+            print(amfi, FRAME_LABELS[amfi].decode())
     if "_a8_display_status" in symbols:
         index = -3 if child else -2
         if "_a8_display_match" in symbols and display == 471:
+            if matched and "_a8_surface_check" in symbols:
+                for number in (frame if frame in range(480, 487) else 485, 479):
+                    assert marks.pop(index) == (number, FRAME_LABELS[number]), marks
+                    print(number, FRAME_LABELS[number].decode())
             status = 477 if matched else 478
             assert marks.pop(index) == (status, MATCH_LABELS[status]), marks
             print(status, MATCH_LABELS[status].decode())
@@ -512,6 +527,12 @@ def main():
             check_writes(*inputs, "BOOT 4K PASS", display=display)
         if "_a8_display_match" in symbols:
             check_writes(*inputs, "BOOT 4K PASS", display=471, matched=True)
+            if "_a8_surface_check" in symbols:
+                for frame in (*range(481, 487), 0):
+                    check_writes(*inputs, "BOOT 4K PASS", display=471, matched=True, frame=frame)
+                for amfi in (487, 488, 489):
+                    check_writes(*inputs, "BOOT 4K PASS", lookup=b"MD0 CASE PASS",
+                                 catalog=320, vnode=328, mount=348, amfi=amfi)
     if b"v39 PID 1 console open entered\0" in data:
         if b"v45 MockFS lookup PASS\0" in data:
             if b"v46 checking 20H392 via ext4\0" in data:

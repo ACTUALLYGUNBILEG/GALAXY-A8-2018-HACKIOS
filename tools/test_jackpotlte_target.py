@@ -7,7 +7,7 @@ import unittest
 
 from check_jackpotlte_target import (build_version, check, check_control, check_devfs_order,
                                      check_lookup, check_secondary, check_source, display_driver, DISPLAY_LABELS,
-                                     display_client, MATCH_LABELS, DISPLAY_ENTITLEMENT)
+                                     display_client, MATCH_LABELS, DISPLAY_ENTITLEMENT, full_frame, FRAME_LABELS)
 
 
 FLAGS = ("clang -c -DXNU_TARGET_OS_IOS -DXNU_PLATFORM_iPhoneOS "
@@ -54,6 +54,16 @@ class Target(unittest.TestCase):
         for name in markers:
             with self.subTest(marker=name), self.assertRaises(ValueError):
                 display_client(base + client.replace(name, b""))
+
+        probe = [*FRAME_LABELS.values(), b"_a8_surface_check", b"_a8_scanout_frame"]
+        frame = b"\0".join(probe)
+        self.assertFalse(full_frame(base + client))
+        self.assertTrue(full_frame(base + client + frame))
+        with self.assertRaises(ValueError):
+            full_frame(base + frame)
+        for name in probe:
+            with self.subTest(marker=name), self.assertRaises(ValueError):
+                full_frame(base + client + frame.replace(name, b""))
 
     def test_secondary_pair(self):
         k = (b"v51 a8hx ready for PID 1\0v51 dyld read and mmap PASS\0"

@@ -11,7 +11,7 @@ import struct
 import zipfile
 
 from a530n_boot import align, parse_boot
-from check_jackpotlte_target import (CATALOG, CONTROL, CONTROL_ARGS, control_args, display_client, display_driver,
+from check_jackpotlte_target import (CATALOG, CONTROL, CONTROL_ARGS, control_args, display_client, display_driver, full_frame,
                                      check as check_target, check_control, check_secondary)
 from check_jackpotlte_recovery import DIGEST
 from inspect_jackpotlte_hfsx import IOS16_FILES, inspect
@@ -230,6 +230,11 @@ def main():
                             user_client="IOMobileFramebufferUserClient", read_only=True,
                             selectors={"7": "panel ID", "8": "pixel size", "18": "main display"},
                             entitlement="com.apple.internal.display-params-access-privileged")
+                    if full_frame(kernel.read_bytes()):
+                        manifest["display"].update(
+                            probe="last row and full frame readback", kernel_buffer_stride=4352,
+                            kernel_buffer_bytes=((4352 * 2220 + 16383) // 16384) * 16384)
+                        manifest["policy_inventory"] = ["Sandbox", "AMFI"]
                 if secondary:
                     manifest["secondary_mount"] = {
                         "path": "/dev/a8hx", "read_only": True, "noexec": True,

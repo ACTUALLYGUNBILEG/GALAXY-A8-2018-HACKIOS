@@ -28,6 +28,30 @@ MATCH_LABELS = {
 DISPLAY_ENTITLEMENT = b"com.apple.internal.display-params-access-privileged"
 
 
+FRAME_LABELS = {
+    479: b"v59 full frame starting",
+    480: b"v59 full frame readback OK",
+    481: b"v59 surface allocation failed",
+    482: b"v59 frame capture failed",
+    483: b"v59 full frame transfer failed",
+    484: b"v59 frame compare failed",
+    485: b"v59 surface unavailable",
+    486: b"v59 frame changed before transfer",
+    487: b"v59 AMFI policy absent",
+    488: b"v59 AMFI lacks syscall",
+    489: b"v59 AMFI syscall registered",
+}
+
+
+def full_frame(data):
+    markers = (*FRAME_LABELS.values(), b"_a8_surface_check", b"_a8_scanout_frame")
+    if not any(m in data for m in markers):
+        return False
+    if not display_client(data) or not all(m in data for m in markers):
+        raise ValueError("incomplete A8 full frame or policy probe")
+    return True
+
+
 def display_client(data):
     markers = (*MATCH_LABELS.values(), b"_a8_display_match", b"IOMobileFramebufferUserClient",
                DISPLAY_ENTITLEMENT)
@@ -304,6 +328,7 @@ def build_version(data, filetype=2):
 def check(data, lines):
     display_driver(data)
     display_client(data)
+    full_frame(data)
     platform, minimum, sdk = build_version(data)
     if (platform, minimum) != (2, 16 << 16):
         raise ValueError(f"expected iOS 16.0, got platform {platform}, min {minimum:#x}")

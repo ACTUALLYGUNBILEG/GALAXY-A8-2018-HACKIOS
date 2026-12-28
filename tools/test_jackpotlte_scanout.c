@@ -57,9 +57,32 @@ int main(void)
 		memcpy(want + 1 + i * 1080, src + i * (pitch / 4), 4320);
 	}
 	SAME();
+	/* An exact-size last row has no backing padding. */
+	uint32_t *snapshot = malloc(span);
+	assert(snapshot);
+	memset(snapshot, 0x5a, span);
+	assert(!a8_frame_readback(NULL, snapshot, span, pitch, 0));
+	assert(!a8_frame_readback(dst, NULL, span, pitch, 0));
+	assert(!a8_frame_readback(dst, (uint32_t *)((char *)snapshot + 1), span, pitch, 0));
+	assert(!a8_frame_readback(dst, (uint32_t *)(UINTPTR_MAX - 3), span, pitch, 0));
+	assert(!a8_frame_readback(dst, snapshot, span, pitch - 1, 0));
+	assert(!a8_frame_readback(dst, snapshot, span, A5_FB_STRIDE - 4, 0));
+	assert(!a8_frame_readback(dst, snapshot, span - 1, pitch, 0));
+	assert(snapshot[0] == 0x5a5a5a5au);
+	assert(a8_frame_readback(dst, snapshot, span, pitch, 0));
+	for (size_t i = 0; i < span / 4; i++) {
+		assert(snapshot[i] == (i % (pitch / 4) < A5_FB_WIDTH ? src[i] : 0x5a5a5a5au));
+	}
+	assert(a8_frame_readback(dst, snapshot, span, pitch, 1));
+	dst[words - 1] ^= 1;
+	assert(!a8_frame_readback(dst, snapshot, span, pitch, 1));
+	dst[words - 1] ^= 1;
+	assert(a8_frame_readback(dst, snapshot, span, pitch, 1));
+	SAME();
+	free(snapshot);
 	free(want);
 	free(src);
 	free(all);
-	puts("A8 scanout rejected 16 invalid inputs and copied last pixel, padded rectangle and full panel with intact guards");
+	puts("A8 scanout copy and readback passed, padding and guards intact, last-pixel change detected");
 	return 0;
 }
