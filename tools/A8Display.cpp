@@ -11,6 +11,7 @@
 extern "C" {
 #include <arm64/sweet_early.h>
 }
+#include "jackpotlte_surface.h"
 
 OSDefineMetaClassAndStructors(IOMobileFramebuffer, IOService);
 OSDefineMetaClassAndStructors(A8Display, IOMobileFramebuffer);
@@ -50,21 +51,102 @@ a8_display_status(void)
 
 /* Called from the PID 1 heartbeat, after the driver has returned from start.
  * Use the framework's class lookup without opening a privileged connection. */
-extern "C" int
-a8_display_match(void)
+static A8Display *
+a8_copy_display(void)
 {
 	OSDictionary *dict = IOService::serviceMatching("IOMobileFramebuffer");
 	if (!dict) {
-		return 0;
+		return nullptr;
 	}
 	IOService *found = IOService::copyMatchingService(dict);
 	dict->release();
 	if (!found) {
+		return nullptr;
+	}
+	A8Display *display = OSDynamicCast(A8Display, found);
+	if (!display || found->isInactive()) {
+		found->release();
+		return nullptr;
+	}
+	return display;
+}
+
+extern "C" int
+a8_display_match(void)
+{
+	A8Display *display = a8_copy_display();
+	if (!display) {
 		return 0;
 	}
-	bool ok = OSDynamicCast(A8Display, found) != nullptr && !found->isInactive();
-	found->release();
-	return ok;
+	display->release();
+	return 1;
+}
+
+/* Own one kernel-only, padded BGRA buffer. Allocate in thread context,
+ * without requiring physically contiguous memory or exposing the panel. */
+class A8Surface final {
+	IOBufferMemoryDescriptor *buffer = nullptr;
+	uint32_t *pixels = nullptr;
+	const uint32_t width, height, stride, bytes;
+
+public:
+	A8Surface(uint32_t w, uint32_t h, uint32_t pitch) :
+	    width(w), height(h), stride(pitch), bytes(a8_surface_size(w, h, pitch))
+	{
+		if (bytes) {
+			buffer = IOBufferMemoryDescriptor::withCapacity(bytes, kIODirectionOut);
+		}
+		if (buffer && buffer->getCapacity() >= bytes && buffer->getLength() == bytes) {
+			pixels = (uint32_t *)buffer->getBytesNoCopy(0, bytes);
+			if (pixels) {
+				bzero(pixels, bytes);
+			}
+		}
+	}
+	~A8Surface()
+	{
+		if (buffer) {
+			buffer->release();
+		}
+	}
+	A8Surface(const A8Surface &) = delete;
+	A8Surface &operator=(const A8Surface &) = delete;
+
+	bool valid() const { return pixels != nullptr; }
+	bool readFrame(bool compare)
+	{
+		return valid() && width == A5_FB_WIDTH && height == A5_FB_HEIGHT &&
+		       a8_scanout_frame(pixels, bytes, stride, compare);
+	}
+	bool present(A8Display *display, uint32_t x, uint32_t y) const
+	{
+		return valid() && display && display->present(buffer, stride, x, y, width, height);
+	}
+};
+
+extern "C" unsigned int
+a8_surface_check(void)
+{
+	A8Display *display = a8_copy_display();
+	if (!display) {
+		return 485;
+	}
+	/* Preserve the console. Abort if it changed while being captured. */
+	A8Surface frame(A5_FB_WIDTH, A5_FB_HEIGHT, (A5_FB_WIDTH * 4u + 63u) & ~63u);
+	unsigned int status;
+	if (!frame.valid()) {
+		status = 481;
+	} else if (!frame.readFrame(false)) {
+		status = 482;
+	} else if (!frame.readFrame(true)) {
+		status = 486;
+	} else if (!frame.present(display, 0, 0)) {
+		status = 483;
+	} else {
+		status = frame.readFrame(true) ? 480 : 484;
+	}
+	display->release();
+	return status;
 }
 
 bool

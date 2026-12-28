@@ -31,6 +31,7 @@ def patch(tree: Path, rel: str, edits: list[tuple[str, str]]) -> None:
 def add_display(tree: Path) -> None:
     for name, directory in (("A8Display.cpp", "iokit/Kernel/arm"),
                             ("A8Display.h", "iokit/Kernel/arm"),
+                            ("jackpotlte_surface.h", "iokit/Kernel/arm"),
                             ("jackpotlte_scanout.h", "osfmk/arm64")):
         source = Path(__file__).with_name(name).read_text(encoding="utf-8")
         dest = tree / directory / name
@@ -66,6 +67,8 @@ def add_display(tree: Path) -> None:
            """#if defined(A5XELTE)
 unsigned int a8_display_status(void);
 int a8_display_match(void);
+unsigned int a8_surface_check(void);
+int a8_scanout_frame(uint32_t *, uint64_t, uint32_t, int);
 int a8_scanout_present(const uint32_t *, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 int a8_scanout_last_row(uint32_t *, uint32_t, int);
 #endif""")
@@ -91,6 +94,12 @@ a8_scanout_present(const uint32_t *pixels, uint64_t length, uint32_t stride,
 	__asm__ volatile("dsb sy" ::: "memory");
 	a5_decon_flush();
 	return 1;
+}
+
+int
+a8_scanout_frame(uint32_t *pixels, uint64_t length, uint32_t stride, int compare)
+{
+	return a8_scanout_ready() && a8_frame_readback(a5_fb, pixels, length, stride, compare);
 }
 
 int
@@ -787,6 +796,7 @@ sweet_early_map_final(void)
 	const char *status = NULL;
 	const char *lookup = NULL, *child = NULL, *hx = NULL;
 	unsigned int hx_stage = 0;
+	unsigned int amfi_stage = 0;
 	if (!finished && seen < 96 && p && proc_pid(p) == 1 &&
 	    PE_parse_boot_argn("rd", rd, sizeof(rd)) &&
 	    (!strcmp(rd, "md0") || !strcmp(rd, "a8hfsx"))) {
@@ -847,8 +857,12 @@ sweet_early_map_final(void)
 				if (A8_MATCH("A8D 378\n")) {
 #if CONFIG_MACF
 					hx_stage = 379;
+					amfi_stage = 487;
 					hx = "v56 Sandbox policy absent";
 					MAC_POLICY_ITERATE({
+						if (strcmp(mpc->mpc_name, "AMFI") == 0 && amfi_stage != 489) {
+							amfi_stage = mpc->mpc_ops->mpo_policy_syscall ? 489 : 488;
+						}
 						if (strcmp(mpc->mpc_name, "Sandbox") == 0) {
 							if (mpc->mpc_ops->mpo_policy_syscall != NULL) {
 								hx_stage = 378;
@@ -971,6 +985,13 @@ sweet_early_map_final(void)
 	    !strcmp(rd, "a8hfsx") ? "v41 lookup report write failed" : "v39 lookup report write failed");
 	if (hx) sweet_early_mark(ok ? hx_stage : 353, ok ? hx : "v56 PID 1 report write failed");
 
+	if (ok && amfi_stage) {
+		switch (amfi_stage) {
+		case 487: sweet_early_mark(487, "v59 AMFI policy absent"); break;
+		case 488: sweet_early_mark(488, "v59 AMFI lacks syscall"); break;
+		case 489: sweet_early_mark(489, "v59 AMFI syscall registered"); break;
+		}
+	}
 	if (status && !result) {
 		sweet_early_mark(!strcmp(rd, "a8hfsx") ? 280 : 269, ok ? status : "PID 1 result write failed");
 		result = 1;
@@ -984,8 +1005,21 @@ sweet_early_map_final(void)
 		switch (a8_display_status()) {
 		case 471:
 			sweet_early_mark(471, "v57 A8Display row readback OK");
-			if (a8_display_match()) sweet_early_mark(477, "v58 IOMobileFramebuffer matched A8");
-			else sweet_early_mark(478, "v58 framebuffer match failed");
+			if (!a8_display_match()) {
+				sweet_early_mark(478, "v58 framebuffer match failed");
+				break;
+			}
+			sweet_early_mark(477, "v58 IOMobileFramebuffer matched A8");
+			sweet_early_mark(479, "v59 full frame starting");
+			switch (a8_surface_check()) {
+			case 480: sweet_early_mark(480, "v59 full frame readback OK"); break;
+			case 481: sweet_early_mark(481, "v59 surface allocation failed"); break;
+			case 482: sweet_early_mark(482, "v59 frame capture failed"); break;
+			case 483: sweet_early_mark(483, "v59 full frame transfer failed"); break;
+			case 484: sweet_early_mark(484, "v59 frame compare failed"); break;
+			case 486: sweet_early_mark(486, "v59 frame changed before transfer"); break;
+			default: sweet_early_mark(485, "v59 surface unavailable"); break;
+			}
 			break;
 		case 472: sweet_early_mark(472, "v57 display geometry mismatch"); break;
 		case 473: sweet_early_mark(473, "v57 display setup failed"); break;

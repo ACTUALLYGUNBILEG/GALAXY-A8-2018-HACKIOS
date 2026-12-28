@@ -37,24 +37,32 @@ static_assert(sizeof(a8_surface_reply) == A8_SURFACE_REPLY_SIZE, "unexpected sur
 _Static_assert(sizeof(struct a8_surface_reply) == A8_SURFACE_REPLY_SIZE, "unexpected surface layout");
 #endif
 
-/* A task-local mapped buffer must already exist. Its lifetime and ownership
- * are separate from the layout calculation. This function is never passed a
- * user pointer to write to. Reject a nonzero plane count or pixel offset by
- * construction. Only return the exact number of task pages needed. */
-static int
-a8_surface_describe(struct a8_surface_reply *out, uint64_t out_size,
-    uint32_t identifier, uint32_t width, uint32_t height, uint32_t stride,
-    uint64_t mapped_address, uint64_t mapped_length)
+/* Both the kernel buffer and framework layout use the user page size. */
+static inline uint32_t
+a8_surface_size(uint32_t width, uint32_t height, uint32_t stride)
 {
-    if (!out || out_size != sizeof(*out) || !identifier ||
-        !width || width > A5_FB_WIDTH || !height || height > A5_FB_HEIGHT ||
-        stride < width * 4u || (stride & 3u) || stride > (A5_FB_WIDTH * 4u + 255u) ||
-        !mapped_address || (mapped_address & (A8_SURFACE_PAGE - 1u))) {
+    if (!width || width > A5_FB_WIDTH || !height || height > A5_FB_HEIGHT ||
+        stride < width * 4u || (stride & 3u) || stride > (A5_FB_WIDTH * 4u + 255u)) {
         return 0;
     }
     uint64_t n = (uint64_t)stride * height;
     n = (n + A8_SURFACE_PAGE - 1u) & ~(uint64_t)(A8_SURFACE_PAGE - 1u);
-    if (n > UINT32_MAX || n != mapped_length || mapped_address > (1ull << 36) - n) {
+    return n <= UINT32_MAX ? (uint32_t)n : 0;
+}
+
+/* A task-local mapped buffer must already exist. Its lifetime and ownership
+ * are separate from the layout calculation. This function is never passed a
+ * user pointer to write to. Reject a nonzero plane count or pixel offset by
+ * construction. Only return the exact number of task pages needed. */
+static inline int
+a8_surface_describe(struct a8_surface_reply *out, uint64_t out_size,
+    uint32_t identifier, uint32_t width, uint32_t height, uint32_t stride,
+    uint64_t mapped_address, uint64_t mapped_length)
+{
+    uint32_t n = a8_surface_size(width, height, stride);
+    if (!out || out_size != sizeof(*out) || !identifier ||
+        !mapped_address || (mapped_address & (A8_SURFACE_PAGE - 1u)) ||
+        !n || n != mapped_length || mapped_address > (1ull << 36) - n) {
         return 0;
     }
     /* Write only after validation. Clear all unused fields and plane data. */
