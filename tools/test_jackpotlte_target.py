@@ -6,7 +6,8 @@ import tempfile
 import unittest
 
 from check_jackpotlte_target import (build_version, check, check_control, check_devfs_order,
-                                     check_lookup, check_secondary, check_source, display_driver, DISPLAY_LABELS)
+                                     check_lookup, check_secondary, check_source, display_driver, DISPLAY_LABELS,
+                                     display_client, MATCH_LABELS, DISPLAY_ENTITLEMENT)
 
 
 FLAGS = ("clang -c -DXNU_TARGET_OS_IOS -DXNU_PLATFORM_iPhoneOS "
@@ -38,6 +39,21 @@ class Target(unittest.TestCase):
         for name in names:
             with self.subTest(marker=name), self.assertRaises(ValueError):
                 display_driver(complete.replace(name, b""))
+
+    def test_display_client(self):
+        base = kernel() + b"\0".join((*DISPLAY_LABELS.values(), b"samsung,jackpotlte-display",
+                                     b"A8Display", b"_a8_scanout_present", b"_a8_scanout_last_row",
+                                     b"_a8_display_status", b"v56 Mach task_info PID 1 PASS", b""))
+        markers = [*MATCH_LABELS.values(), b"_a8_display_match", b"IOMobileFramebufferUserClient",
+                   DISPLAY_ENTITLEMENT]
+        client = b"\0".join(markers)
+        self.assertFalse(display_client(base))
+        self.assertTrue(display_client(base + client))
+        with self.assertRaises(ValueError):
+            display_client(client)
+        for name in markers:
+            with self.subTest(marker=name), self.assertRaises(ValueError):
+                display_client(base + client.replace(name, b""))
 
     def test_secondary_pair(self):
         k = (b"v51 a8hx ready for PID 1\0v51 dyld read and mmap PASS\0"

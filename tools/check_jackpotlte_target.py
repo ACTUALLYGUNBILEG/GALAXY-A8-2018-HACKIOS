@@ -21,6 +21,23 @@ DISPLAY_LABELS = {
 }
 
 
+MATCH_LABELS = {
+    477: b"v58 IOMobileFramebuffer matched A8",
+    478: b"v58 framebuffer match failed",
+}
+DISPLAY_ENTITLEMENT = b"com.apple.internal.display-params-access-privileged"
+
+
+def display_client(data):
+    markers = (*MATCH_LABELS.values(), b"_a8_display_match", b"IOMobileFramebufferUserClient",
+               DISPLAY_ENTITLEMENT)
+    if not any(m in data for m in markers[:4]):
+        return False
+    if not display_driver(data) or not all(m in data for m in markers):
+        raise ValueError("incomplete A8 framebuffer query client")
+    return True
+
+
 def display_driver(data):
     """v57 retains the v56 PID 1 and labels. Check the kernel separately."""
     required = (*DISPLAY_LABELS.values(), b"samsung,jackpotlte-display",
@@ -286,6 +303,7 @@ def build_version(data, filetype=2):
 
 def check(data, lines):
     display_driver(data)
+    display_client(data)
     platform, minimum, sdk = build_version(data)
     if (platform, minimum) != (2, 16 << 16):
         raise ValueError(f"expected iOS 16.0, got platform {platform}, min {minimum:#x}")

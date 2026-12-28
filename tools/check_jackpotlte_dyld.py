@@ -2,8 +2,9 @@
 """Trace pinned local 20H392 dyld under Unicorn with a synthetic exec stack.
 
 By default stop at mprotect. With --kernel verify linked dispatch entries
-and model the calls through the first Sandbox request. Never answer the
-policy request or dispatch guest system calls to the host or a phone.
+and model calls through the first Sandbox request. With --missing-sandbox
+feed back only the linked missing-policy error, then stop at the AMFI request.
+Never grant a policy decision or dispatch guest calls to the host or a phone.
 """
 import argparse
 import hashlib
@@ -85,6 +86,7 @@ def check_missing_policy(cpu, symbols):
                 "MAC dispatcher did not return")
         require(cpu.reg_read(UC_ARM64_REG_X0) == 103, "expected ENOPOLICY")
     print("Linked dispatcher returned ENOPOLICY for empty, different-name and no-callback fixtures")
+    return cpu.reg_read(UC_ARM64_REG_X0)
 
 
 def check_kernel(data):
@@ -103,11 +105,12 @@ def check_kernel(data):
     for name in ("_platform_syscall", "_thread_set_cthread_self", "_thread_get_cthread_self"):
         require(name in symbols, f"missing {name}")
     print("Linked entry points match 8 BSD calls, 7 Mach traps and ARM thread setup")
-    check_missing_policy(cpu, symbols)
+    missing = check_missing_policy(cpu, symbols)
     print("Sandbox registration requires a runtime inventory, independent of kernel strings.")
+    return missing
 
 
-def check(images, slide, executable, region_errno=None, path_case="normal", shift=12):
+def check(images, slide, executable, region_errno=None, path_case="normal", shift=12, missing=None):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     map_image(cpu, images["/sbin/a8launchd"], 0)
     start, const = map_image(cpu, images["/usr/lib/dyld"], slide)
@@ -142,6 +145,9 @@ def check(images, slide, executable, region_errno=None, path_case="normal", shif
     expected = (74,) if region_errno is None else TRACE
     if path_case == "unsupported":
         expected = TRACE[:10] + (5, 381)
+    if missing is not None:
+        require(region_errno is not None and missing == 103, "need linked ENOPOLICY")
+        expected += (381,)
     traps = []
 
     def trap(mu, interrupt, _):
@@ -200,10 +206,17 @@ def check(images, slide, executable, region_errno=None, path_case="normal", shif
         elif nr == 6:
             require(a == 3, "unexpected close")
         elif nr == 381:
-            require(mu.mem_read(a, 8) == b"Sandbox\0" and b == 2, "unexpected MAC request")
-            # Only a real policy provider can answer this request.
-            mu.emu_stop()
-            return
+            if traps.count(381) == 1:
+                require(mu.mem_read(a, 8) == b"Sandbox\0" and b == 2, "unexpected Sandbox request")
+                if missing is None:
+                    mu.emu_stop()
+                    return
+                value, error = missing, True
+            else:
+                require(mu.mem_read(a, 5) == b"AMFI\0" and b == 90 and top - 0x100000 <= c < top,
+                        "expected AMFI call after ENOPOLICY")
+                mu.emu_stop()
+                return
         else:
             raise ValueError(f"unexpected syscall {nr}")
         mu.reg_write(UC_ARM64_REG_X0, value)
@@ -216,6 +229,9 @@ def check(images, slide, executable, region_errno=None, path_case="normal", shif
     require(pc == (0x6798 if region_errno is None else 0x1011c), "unexpected trap position")
     msg = ("mprotect(__DATA_CONST, read)" if region_errno is None else
            f"kernel shift {shift}, region errno {region_errno}, VFS {path_case}, stopped at __mac_syscall(Sandbox, 2)")
+    if missing is not None:
+        msg = msg.replace("stopped at __mac_syscall(Sandbox, 2)",
+                          "Sandbox returned ENOPOLICY, stopped at __mac_syscall(AMFI, 90)")
     print(f"{executable.decode()} dyld slide {slide:#x}, entry +{start-slide:#x}, {msg} at +{pc:#x}")
 
 
@@ -223,9 +239,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ios_bin", type=Path, help="directory containing launchd and dyld")
     parser.add_argument("--kernel", type=Path, help="extended trace with linked A8 dispatch checks")
+    parser.add_argument("--missing-sandbox", action="store_true",
+                        help="also trace the linked ENOPOLICY response up to the AMFI call")
     args = parser.parse_args()
+    if args.missing_sandbox and not args.kernel:
+        parser.error("--missing-sandbox requires --kernel")
     if args.kernel:
-        check_kernel(args.kernel.read_bytes())
+        missing = check_kernel(args.kernel.read_bytes())
     images = {}
     for path, (size, sha) in IOS16_FILES.items():
         source = args.ios_bin / ("dyld" if path == "/usr/lib/dyld" else "launchd")
@@ -241,6 +261,8 @@ def main():
                     for error in (12, 22):
                         for case in ("normal", "no-path", "unsupported"):
                             check(images, slide, executable, error, case, shift)
+                            if args.missing_sandbox:
+                                check(images, slide, executable, error, case, shift, missing)
 
 
 if __name__ == "__main__":

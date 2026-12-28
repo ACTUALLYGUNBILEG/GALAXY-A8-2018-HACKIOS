@@ -16,7 +16,7 @@ from unicorn.arm64_const import (
     UC_ARM64_REG_SP, UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_X5,
 )
 
-from check_jackpotlte_target import PRIVATE_LABELS, SERVICE_LABELS, IPC_LABELS, DISPLAY_LABELS
+from check_jackpotlte_target import PRIVATE_LABELS, SERVICE_LABELS, IPC_LABELS, DISPLAY_LABELS, MATCH_LABELS
 from mkpayload_jackpotlte import parse_macho
 from patch_v10_bootcpu_signal import parse_macho as read_symbols
 
@@ -67,7 +67,7 @@ def check_renderer(data, symbols, segments):
     output = symbols["_sweet_early_putc"]
     cpu.hook_add(UC_HOOK_CODE, putc, begin=output, end=output)
     limit = 999 if fixture_version(data) == b"v41" else 271
-    for stage in (*range(270, 477), 999, 1000):
+    for stage in (*range(270, 479), 999, 1000):
         line.clear()
         cpu.reg_write(UC_ARM64_REG_SP, TOP)
         cpu.reg_write(UC_ARM64_REG_LR, stop)
@@ -79,7 +79,7 @@ def check_renderer(data, symbols, segments):
         assert line.rstrip(b"\n") == expected, (stage, line, expected)
         assert cpu.reg_read(UC_ARM64_REG_PC) == stop
         assert cpu.mem_read(symbols["_a5_row"], 4) == struct.pack("<I", int(bool(expected)))
-    print(f"Linked renderer OK at 270-476, 999 and 1000, limit {limit}")
+    print(f"Linked renderer OK at 270-478, 999 and 1000, limit {limit}")
 
 
 def check_exec(data, symbols, segments):
@@ -273,7 +273,7 @@ def mount_version(data):
 
 
 def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, short_lookup=False,
-                 fixture=False, child=None, catalog=0, vnode=0, mount=0, policy=379, display=475):
+                 fixture=False, child=None, catalog=0, vnode=0, mount=0, policy=379, display=475, matched=False):
     """Check the actual on-screen labels, including a wrapped probe result."""
     cpu = machine(data, segments)
     failed = outcome == "OPEN FAIL"
@@ -354,6 +354,9 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
             UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2)]
         if addr == symbols.get("_a8_display_status"):
             result = display
+        elif addr == symbols.get("_a8_display_match"):
+            assert display == 471
+            result = int(matched)
         elif addr == symbols.get("_mac_policy_list_conditional_busy"):
             result = 0
         elif addr in (symbols["_proc_pid"], symbols["_IS_64BIT_PROCESS"]):
@@ -444,7 +447,12 @@ def check_writes(data, symbols, segments, outcome, *, short=False, lookup=None, 
         assert marks.pop(6) == mark, (mark, marks)
         print(mark[0], mark[1].decode())
     if "_a8_display_status" in symbols:
-        assert marks.pop(-3 if child else -2) == (display, DISPLAY_LABELS[display]), marks
+        index = -3 if child else -2
+        if "_a8_display_match" in symbols and display == 471:
+            status = 477 if matched else 478
+            assert marks.pop(index) == (status, MATCH_LABELS[status]), marks
+            print(status, MATCH_LABELS[status].decode())
+        assert marks.pop(index) == (display, DISPLAY_LABELS[display]), marks
         print(display, DISPLAY_LABELS[display].decode())
     if child:
         final = {b"EXITED": b"child exited and reaped", b"SIGNAL": b"child signaled and reaped",
@@ -502,6 +510,8 @@ def main():
     if "_a8_display_status" in symbols:
         for display in DISPLAY_LABELS:
             check_writes(*inputs, "BOOT 4K PASS", display=display)
+        if "_a8_display_match" in symbols:
+            check_writes(*inputs, "BOOT 4K PASS", display=471, matched=True)
     if b"v39 PID 1 console open entered\0" in data:
         if b"v45 MockFS lookup PASS\0" in data:
             if b"v46 checking 20H392 via ext4\0" in data:
