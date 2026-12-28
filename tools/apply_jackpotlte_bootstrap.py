@@ -28,6 +28,92 @@ def patch(tree: Path, rel: str, edits: list[tuple[str, str]]) -> None:
         print(f"already patched {rel}")
 
 
+def add_display(tree: Path) -> None:
+    for name, directory in (("A8Display.cpp", "iokit/Kernel/arm"),
+                            ("A8Display.h", "iokit/Kernel/arm"),
+                            ("jackpotlte_scanout.h", "osfmk/arm64")):
+        source = Path(__file__).with_name(name).read_text(encoding="utf-8")
+        dest = tree / directory / name
+        if dest.exists() and dest.read_text(encoding="utf-8") != source:
+            raise SystemExit(f"{dest}: refusing to replace different source")
+        dest.write_text(source, encoding="utf-8", newline="\n")
+
+    def insert(rel, anchor, block, *, before=False):
+        patch(tree, rel, [(anchor, block + "\n" + anchor if before else anchor + "\n" + block)])
+
+    insert("iokit/conf/files.arm64",
+           "iokit/Kernel/arm/SweetCPU.cpp                                    optional iokitcpp",
+           "iokit/Kernel/arm/A8Display.cpp                                   optional iokitcpp")
+    insert("iokit/KernelConfigTables.cpp", '    "("', """#if defined(ARM64_BOARD_CONFIG_A5XELTE)
+    "   {"
+    "     'IOClass'         = A8Display;"
+    "     'IOProviderClass' = IOPlatformDevice;"
+    "     'IONameMatch'     = 'samsung,jackpotlte-display';"
+    "   },"
+#endif""")
+    insert("iokit/Kernel/arm/SweetPlatformExpert.cpp",
+           "\tcreateNubs(this, IODTFindMatchingEntries(root, kIODTExclusive, excludeList()));",
+           """#if defined(A5XELTE)
+	/* Only expose disp0. GIC and watchdog remain platform-owned. */
+	IORegistryEntry *armio = root->childFromPath("arm-io", gIODTPlane);
+	if (armio != NULL) {
+		createNubs(this, IODTFindMatchingEntries(armio, 0, "('disp0')"));
+		armio->release();
+	}
+#endif""")
+    insert("osfmk/arm64/sweet_early.h",
+           "void sweet_early_relocate(uint64_t framebuffer_base, uint64_t decon_base);",
+           """#if defined(A5XELTE)
+unsigned int a8_display_status(void);
+int a8_scanout_present(const uint32_t *, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+int a8_scanout_last_row(uint32_t *, uint32_t, int);
+#endif""")
+    insert("osfmk/arm64/sweet_early.c", "static void\na5_clear_row(void)",
+           """#include "jackpotlte_scanout.h"
+
+/* Never use the bootstrap identity mappings from an IOKit client. */
+static int
+a8_scanout_ready(void)
+{
+	return a5_active && !a5_panicking && a5_fb && a5_decon &&
+	       (uintptr_t)a5_fb != A5_FB_PHYS && (uintptr_t)a5_decon != 0x14860000u;
+}
+
+int
+a8_scanout_present(const uint32_t *pixels, uint64_t length, uint32_t stride,
+    uint32_t x, uint32_t y, uint32_t width, uint32_t height)
+{
+	if (!a8_scanout_ready() || !a8_copy_rect(a5_fb, pixels, length,
+	    stride, x, y, width, height)) {
+		return 0;
+	}
+	__asm__ volatile("dsb sy" ::: "memory");
+	a5_decon_flush();
+	return 1;
+}
+
+int
+a8_scanout_last_row(uint32_t *pixels, uint32_t length, int compare)
+{
+	if (!a8_scanout_ready() || !pixels || ((uintptr_t)pixels & 3u) ||
+	    length != A5_FB_WIDTH * sizeof(uint32_t)) {
+		return 0;
+	}
+	const volatile uint32_t *row = a5_fb + (A5_FB_HEIGHT - 1u) * A5_STRIDE;
+	for (uint32_t i = 0; i < A5_FB_WIDTH; i++) {
+		if (compare) {
+			if (pixels[i] != row[i]) {
+				return 0;
+			}
+		} else {
+			pixels[i] = row[i];
+		}
+	}
+	return 1;
+}
+""", before=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("xnu_tree", type=Path)
@@ -133,6 +219,8 @@ sweet_early_relocate(uint64_t framebuffer_base, uint64_t decon_base)
         ("void sweet_early_relocate(uint64_t base);",
          "void sweet_early_relocate(uint64_t framebuffer_base, uint64_t decon_base);")
     ])
+
+    add_display(tree)
 
     patch(tree, "osfmk/arm64/start.s", [
         ("""
@@ -891,6 +979,16 @@ sweet_early_map_final(void)
 		waiting = fork_report && child_fork;
 		if (!fork_report) finished = 1;
 	} else if (tick && result && !resumed) {
+#if defined(A5XELTE)
+		switch (a8_display_status()) {
+		case 471: sweet_early_mark(471, "v57 A8Display row readback OK"); break;
+		case 472: sweet_early_mark(472, "v57 display geometry mismatch"); break;
+		case 473: sweet_early_mark(473, "v57 display setup failed"); break;
+		case 474: sweet_early_mark(474, "v57 display row check failed"); break;
+		case 476: sweet_early_mark(476, "v57 display stopped"); break;
+		default: sweet_early_mark(475, "v57 display not ready"); break;
+		}
+#endif
 		sweet_early_mark(270, ok ? "PID 1 heartbeat resumed" : "PID 1 next heartbeat failed");
 		resumed = 1;
 		if (!waiting) finished = 1;
