@@ -1,11 +1,17 @@
-/* Kernel-only display provider for SM-A530N. No user client or raw physical mapping. */
+/* SM-A530N display. Pixel access stays in the kernel. */
 #ifndef JACKPOTLTE_DISPLAY_H
 #define JACKPOTLTE_DISPLAY_H
 #include <IOKit/IOService.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLocks.h>
 
-class A8Display : public IOService {
+/* IOServiceMatching in the 20H392 framework matches this superclass.
+ * The hardware driver, canvas geometry and framebuffer are A8-specific. */
+class IOMobileFramebuffer : public IOService {
+	OSDeclareDefaultStructors(IOMobileFramebuffer);
+};
+
+class A8Display : public IOMobileFramebuffer {
 	OSDeclareDefaultStructors(A8Display);
 	IOLock *fLock = nullptr;
 	bool fOnline = false;

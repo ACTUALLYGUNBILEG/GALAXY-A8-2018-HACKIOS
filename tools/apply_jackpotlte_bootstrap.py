@@ -65,6 +65,7 @@ def add_display(tree: Path) -> None:
            "void sweet_early_relocate(uint64_t framebuffer_base, uint64_t decon_base);",
            """#if defined(A5XELTE)
 unsigned int a8_display_status(void);
+int a8_display_match(void);
 int a8_scanout_present(const uint32_t *, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
 int a8_scanout_last_row(uint32_t *, uint32_t, int);
 #endif""")
@@ -981,7 +982,11 @@ sweet_early_map_final(void)
 	} else if (tick && result && !resumed) {
 #if defined(A5XELTE)
 		switch (a8_display_status()) {
-		case 471: sweet_early_mark(471, "v57 A8Display row readback OK"); break;
+		case 471:
+			sweet_early_mark(471, "v57 A8Display row readback OK");
+			if (a8_display_match()) sweet_early_mark(477, "v58 IOMobileFramebuffer matched A8");
+			else sweet_early_mark(478, "v58 framebuffer match failed");
+			break;
 		case 472: sweet_early_mark(472, "v57 display geometry mismatch"); break;
 		case 473: sweet_early_mark(473, "v57 display setup failed"); break;
 		case 474: sweet_early_mark(474, "v57 display row check failed"); break;
