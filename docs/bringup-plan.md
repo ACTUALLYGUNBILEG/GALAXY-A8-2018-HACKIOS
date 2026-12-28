@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v57 installation](#v57-installation), [v57 screen guide](#v57-screen-guide), [v57 display service](#v57-a8-display-service), [v56 device result](#v56-device-result), [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -3074,7 +3074,112 @@ The layout checker sampled 1,397 p25 blocks both before installation
 and after a clean /data unmount. The linked ARM64 reader matched the
 SpringBoard file, enforced EOF and denied mapping in emulation.
 Immediately before reboot, BOOT matched again and p25 was still clean.
-ADB accepted the reboot and disconnected. **Screen evidence pending.**
+ADB accepted the reboot and disconnected.
+
+#### v56 device result
+
+The December 28 photos IMG_1683, IMG_1684 and IMG_1685 show one wrapped
+console. Read stage 354 at the bottom, then continue at 355 at the top.
+
+* The md0 process opened its console, wrote a heartbeat and passed the
+  4 KiB BOOT read. The launchd read and dyld read-only mapping passed.
+* Stages 357 and 359 confirmed 43 cache files, 51 ranges, 36 library
+  headers and 38 pages. The private layout covered 102 edges, 173 segments
+  and 119 windows. At 369–370 the reservation was released and the
+  system region query was unchanged from 361 (`ENOMEM`).
+* Stage 379 found no registered Sandbox policy. Stage 383 reported a
+  4 KiB kernel page and a 16 KiB user page. Stage 455 confirmed the
+  SpringBoard bytes, CRC and EOF. Reading the executable leaves it inert.
+* After scratch protection, ports and TLS checks, 459 balanced the extra
+  task send reference. The 468 request reached 462 with the expected PID.
+  Stages 395, 397, 466, 467 and 445 confirmed allocation, guards and cleanup.
+  The v55 failure at 446 did not recur. The photos cannot identify which
+  individual v55 release caused it.
+* Stage 447 confirmed the launchd path. The static diagnostic completed
+  its startup checks at 453 and returned to the heartbeat at 270. There
+  is still no evidence of Apple launchd, dyld or SpringBoard executing.
+
+### v57 A8 display service
+
+The [A8Display driver](../tools/A8Display.cpp) attaches to the
+`samsung,jackpotlte-display` provider on the existing `arm-io/disp0` node.
+It checks the panel dimensions and publishes width, height, bytes per row
+and pixel format. The framebuffer stays at its original 20 MiB reservation
+at `0xec000000`. Only the relocated framebuffer and DECON mappings are usable
+for IOKit transfers.
+
+The kernel takes an owned BGRA buffer, maps it read-only and copies a
+bounded rectangle at 1080 × 2220 with 4,320 bytes per destination row.
+The startup check uses the bottom row below the console as its source
+and destination. It writes back the same pixels, requests a DECON update
+and compares the framebuffer bytes. This tests an IOKit transfer without
+painting a replacement UI. It cannot establish visible refresh or prove
+that a compositor has connected. This build exposes no display user client.
+
+#### v57 screen guide
+
+Read the [v56 markers](#v56-screen-guide) as before. Only the driver
+result immediately before 270 carries the new v57 label. Please capture
+the full screen including the beginning of the wrapped log.
+
+| Stage | Meaning |
+| --- | --- |
+| 471 | The driver submitted a row and its memory readback matched. |
+| 472 | The device tree dimensions did not match the A8 configuration. |
+| 473 | Driver lock allocation or property setup failed. |
+| 474 | Row allocation, mapping, transfer or comparison failed. |
+| 475 | No ready driver at the time of the heartbeat. Check provider matching and startup timing. |
+| 476 | IOKit stopped the driver. |
+
+#### v57 build and verification
+
+[Run #93](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52222665072)
+built [968cbca](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/968cbca07d4b69f9e47fc0de14ee49c4bb0ff61e).
+Use [host tools 2d328d9](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/2d328d93bf9270e95dcdb1348406a2176a48f97e)
+with the [v46 packaging sequence](#build-and-verification) and
+[v56 inputs](#v56-build-and-verification). The static PID 1 is identical.
+
+```sh
+ci=outputs/jackpotlte-ci93
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+out=outputs/jackpotlte-xnu-v57-iphoneos-a8-display
+name='v57 A530N iPhoneOS 16 A8 display probe'
+python3 tools/check_jackpotlte_display.py "$kernel" "$out.img"
+```
+
+| Component | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI artifact 18021387120 | 14,832,492 | `9a78a2a05e60574e1f4332762f7d2030e3704625b37ce1e9fcea5855880f1f25` |
+| iPhoneOS kernel | 16,388,832 | `b127fd4f83e8158f186344d813f5e80fcc62bcbc5c54ef2add9b7fc87b12d157` |
+| Static PID 1 | 16,635 | `1f62d3e3d1c4d51f8f48e98e6d7e69fbd788e788806ebbcf96f2745cd9379d23` |
+| Payload | 15,788,144 | `da00a5565dc89fedb7e3f6c997eedac38852bf1dbe0d39b4713cfd86cc382927` |
+| BOOT image | 16,713,744 | `7bc0ef1ade61554cba484745d6606609ad24124203d0d2de613fbdac1d0ef29d` |
+| TWRP ZIP | 6,213,869 | `44a7a4fbb27b3c9760142d3cff3136d1c216d80943036e205c6d9adcb6f368de` |
+
+The CI digest, internal checksums and package verifier passed. The scanout
+helper passed ASan and UBSan. The linked ARM64 harness verified rejection
+of invalid source lengths, stride, alignment, rectangles and early mappings,
+a padded copy ending at the last visible pixel, a simulated DECON request
+and both match and mismatch comparisons. The console harness exercised
+all six status messages. The 49 host unit tests, isolated installer cases,
+MockFS, root and diagnostic runs passed, including the linked Mach checks.
+The on-device IOKit start sequence still needs a photo.
+
+#### v57 installation
+
+On December 28 the SM-A530N in TWRP matched the saved v56 BOOT partition.
+The recovery survey and installer independently hashed the 16 GiB
+20H392 file. The ZIP hash matched in RAM. The installer wrote only BOOT,
+verified the image and returned RC=0. The complete 32 MiB readback matched
+the image and the unchanged tail. Local backup
+`outputs/jackpotlte-v57-boot-32MiB-readback.img` has SHA-256
+`cad37254a046d7201f38dc0323427682de85a19dc27e6cf246eee368a3230605`.
+
+The linked reader sampled 1,397 blocks before installation and again
+after TWRP cleanly unmounted /data. The last BOOT and clean filesystem
+checks passed immediately before reboot. ADB accepted the reboot and
+disconnected. **Screen evidence pending.**
 
 ### iOS 20H392 root-image preparation
 

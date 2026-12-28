@@ -12,14 +12,21 @@ There is no device evidence of Apple services or SpringBoard running.
 
 ### Current test
 
-**[v56 installed on the SM-A530N](docs/bringup-plan.md#v56-installation).** The full BOOT readback matched. Reboot requested, screen result pending. The [v56 screen guide](docs/bringup-plan.md#v56-screen-guide) separates the SpringBoard file read, Mach IPC, cleanup and launchd path tests. The project’s static PID 1 runs these checks. The iOS lock screen has yet to start.
+**[v57 installed on the SM-A530N](docs/bringup-plan.md#v57-installation).** BOOT readback and clean unmount passed. The phone accepted the reboot. The [display result](docs/bringup-plan.md#v57-screen-guide) is pending. This build tests a kernel transfer of one unchanged row through the A8 display driver. There is no iOS lock screen yet.
+
+Keep `outputs/jackpotlte-v56-boot-32MiB-readback.img` for rollback.
+Look for stage 471 or 472-476 immediately before 270. Most messages still
+say v56 because the static PID 1 is unchanged.
+
+### v56 hardware result
+
+**[v56 passed the startup checks on the SM-A530N](docs/bringup-plan.md#v56-device-result).** The static PID 1 read SpringBoard through EOF, verified its CRC, completed Mach IPC and cleanup, confirmed the launchd path and resumed its heartbeat. The system shared region still returned `ENOMEM` and the kernel reported no registered Sandbox policy. Apple launchd and SpringBoard have yet to run.
 
 [Build #92](docs/bringup-plan.md#v56-build-and-verification) used `3240bec`.
 Keep `outputs/jackpotlte-v55-boot-32MiB-readback.img` for rollback.
 The installed v56 full partition hash starts `7a43b063243ee081`.
-Look for 455, 459, 468 → 462, 466, 467, 445, 447, 453 and 270.
-Record the policy result separately. Even 453 cannot prove that the
-system shared region populated or that an Apple process executed.
+The A8 reached 455, 459, 468 → 462, 466, 467, 445, 447, 453 and 270.
+Stage 361 returned ENOMEM and 379 reported the missing Sandbox provider.
 
 The [display dependency check](docs/bringup-plan.md#v56-display-and-launch-jobs-on-the-pc)
 used the separate PC image. The phone keeps the older 530-job file.
