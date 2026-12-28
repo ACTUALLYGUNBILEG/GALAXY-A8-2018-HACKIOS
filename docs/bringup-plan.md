@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v57 device result](#v57-device-result), [v57 installation](#v57-installation), [v57 screen guide](#v57-screen-guide), [v57 display service](#v57-a8-display-service), [v56 device result](#v56-device-result), [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v58 installation](#v58-installation), [v58 screen guide](#v58-screen-guide), [v58 panel queries](#v58-panel-queries), [IOSurface test](#v58-iosurface-test-on-the-pc), [v58 loader trace](#v58-loader-trace), [v57 device result](#v57-device-result), [v57 installation](#v57-installation), [v57 screen guide](#v57-screen-guide), [v57 display service](#v57-a8-display-service), [v56 device result](#v56-device-result), [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -3195,6 +3195,138 @@ The pixels were intentionally unchanged. This result leaves visible
 refresh, user client access and composition untested. Stage 361 still
 reported ENOMEM and stage 379 still reported no registered Sandbox
 policy. The static PID 1 ran from md0. No Apple process startup was observed.
+
+### v58 panel queries
+
+The [driver](../tools/A8Display.cpp) now derives from an
+`IOMobileFramebuffer` service. Its type-zero user client implements
+three read-only scalar calls observed in the local 20H392 framework.
+
+| Selector | Inputs | Output |
+| --- | --- | --- |
+| 7 | None | Stable panel ID 1 |
+| 8 | None | Width 1080 and height 2220 in pixels |
+| 18 | None | Main display flag 1 |
+
+Other methods return unsupported. The driver exposes no framebuffer
+memory, IOSurface port, swap or display control. Both the opening task
+and the calling task require `com.apple.internal.display-params-access-privileged`.
+This is a conservative A8 driver choice. The original backboardd XML
+metadata declares that entitlement. A declaration alone gives no authority.
+
+**This kernel denies those requests.** The built-in `sweet_amfi`
+interface returns `KERN_DENIED` for Boolean entitlement queries. The
+[panel test](../tools/check_jackpotlte_panel.py) runs the linked
+callback and IOKit dispatch in an ARM64 emulator. The three calls all
+propagate the refusal to the original framework routines. A separate
+positive test supplies a simulated permission decision to check the
+reply format. Both tests simulate the connection, task identity, IPC and mutex.
+Neither proves a successful client open or a live iOS process.
+
+#### v58 screen guide
+
+Photograph the end of the wrapped log, including the rows above 270.
+
+| Stage | Meaning |
+| --- | --- |
+| 453 | The project's static PID 1 completed its startup checks. |
+| 471 | The [v57 display readback](#v57-screen-guide) succeeded. |
+| 477 | A kernel lookup for IOMobileFramebuffer returned the active A8 driver. |
+| 478 | The lookup failed or returned the wrong or inactive service. |
+| 270 | The static PID 1 resumed its heartbeat. |
+
+The lookup runs only after 471. If it stops there, record the last
+visible line. A 477 tests discovery only. The system still needs
+[an authenticated root and the shared region](#what-remains-for-system-startup),
+platform policy providers, Apple launchd and a compositor.
+
+#### v58 loader trace
+
+The [dyld test](../tools/check_jackpotlte_dyld.py) can now feed the
+linked MAC dispatcher's missing-policy result back to the pinned
+20H392 loader. All 48 combinations of path, slide, page size, region
+result and file behavior reach `__mac_syscall("AMFI", 90)` after
+`__mac_syscall("Sandbox", 2)` returns `ENOPOLICY`. The emulator stops
+at the AMFI request. The provider for IOKit entitlement queries and the
+MAC policy syscall are distinct. The PC trace gives no evidence of a
+registered AMFI policy on the phone.
+
+#### v58 build and verification
+
+[Run #94](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52262105865) built
+[6c0605a](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/6c0605abb3c4644b9c518625bc4b19fa9549f4e8). Use
+[host checks eaef06e](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/eaef06e985a021be5e6e6942190ad552f8aa5489)
+and the [v46 packaging sequence](#build-and-verification) with the
+[v56 inputs](#v56-build-and-verification). The static PID 1 is unchanged.
+Set `reference` to the separate PC copy named `ios16-root-original-launch.img`.
+These checks use the local 20H392 files and require Python assertions.
+
+```sh
+ci=outputs/jackpotlte-ci94
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+out=outputs/jackpotlte-xnu-v58-iphoneos-panel-query
+name='v58 A530N iPhoneOS 16 panel query'
+python3 tools/check_jackpotlte_display.py "$kernel" "$out.img"
+python3 tools/check_jackpotlte_panel.py "$kernel" "$reference"
+python3 tools/check_jackpotlte_dyld.py work/v41 --kernel "$kernel" --missing-sandbox
+```
+
+| Component | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI artifact 18036153835 | 14,751,058 | `61e5fc8b083a7c94b0914ecd9310f13b03225379b766994c9889e7c1fee17adb` |
+| iPhoneOS kernel | 16,395,056 | `e5977121ab5df93c280ca27faaebbf78a43cf1c5b57c5598ebf237d15a9331a8` |
+| Static PID 1 | 16,635 | `1f62d3e3d1c4d51f8f48e98e6d7e69fbd788e788806ebbcf96f2745cd9379d23` |
+| Payload | 15,794,368 | `b24b64e61ede8dce1d41bd1b0fb6c92b24390f7811d52391a3d0986c2d818d19` |
+| BOOT image | 16,719,888 | `ba8a24e780eab2be63b58501356afc0ac4ecc641f885ace4f31b06733cdbf4a8` |
+| TWRP ZIP | 6,215,421 | `1d9e2a7bd76f9768817edacd755996091a56b8a8df07d85676aa74234c5809bc` |
+
+GitHub's archive digest, the internal checksums and the package verification
+passed. All 50 host unit tests passed. Isolated installer cases, the linked
+scanout and console tests, MockFS, root, Mach checks and the diagnostic
+also passed. The console test exercises both 477 and 478 with simulated
+registry results. The panel test rejects invalid arguments, unsupported
+selectors, an offline display and callers without permission.
+
+#### v58 IOSurface test on the PC
+
+[Host test 5d29b00](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/5d29b007742504086555527e786b79c3ff6cec1d)
+checks a candidate [packed BGRA layout](../tools/jackpotlte_surface.h).
+It is separate from the installed kernel. Build the C fixture on a
+little-endian Linux host and run the Python test with the variables above.
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -O1 -g -fno-omit-frame-pointer \
+  -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie \
+  tools/test_jackpotlte_surface.c -o work/test-surface
+work/test-surface > work/iosurface-a8-layout.bin
+python3 tools/check_jackpotlte_surface.py "$kernel" "$reference" work/iosurface-a8-layout.bin
+```
+
+The C test passed under ASan and UBSan. The original 20H392 client
+constructor and 11 public getters accepted the synthetic non-planar
+record with a 9,666,560-byte allocation. The host supplied the object,
+allocation, mutex, memory copy and task addresses. The linked A8
+scanout code rejected a buffer one byte short. It then copied 2,397,600
+test pixels from 4,352-byte rows to 4,320-byte rows with the tail intact.
+These results are from emulated RAM. Device support still requires an
+IOSurface service, owned per-client buffers, validated mappings, a
+synchronized submission path and a real compositor.
+
+#### v58 installation
+
+On December 28 the TWRP checks on the SM-A530N confirmed the saved
+v57 BOOT partition and the hash of the 16 GiB 20H392 file. The ZIP
+hash matched in RAM. The installer rechecked that file, wrote only
+BOOT and returned RC=0. The full 32 MiB partition matched the expected
+image and unchanged tail. The local readback
+`outputs/jackpotlte-v58-boot-32MiB-readback.img` has SHA-256
+`4f7704e5ada157412a2b5d78d0bf64432549ff0aa8d862e7757546c413b73a0c`.
+
+The linked reader sampled 1,397 blocks before installation and again
+after unmounting /data. The final partition and clean filesystem checks
+passed. ADB accepted the reboot and disconnected. The phone's
+[screen result](#v58-screen-guide) remains pending.
 
 ### iOS 20H392 root-image preparation
 

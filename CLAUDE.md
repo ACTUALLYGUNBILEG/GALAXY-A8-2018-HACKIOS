@@ -10,6 +10,17 @@ with the project's static PID 1 on MockFS. It cannot mount the HFSX copy.
 December 31 is a target.
 There is no device evidence of Apple services or SpringBoard running.
 
+### v58 hardware test
+
+**[v58 installed on the SM-A530N](docs/bringup-plan.md#v58-installation).** BOOT readback passed and the phone accepted the reboot. The [screen result](docs/bringup-plan.md#v58-screen-guide) is pending. Stage 477 would establish panel discovery. The current kernel denies display client access. Apple launchd, SpringBoard and a lock screen remain unverified.
+
+Capture 471, 477 or 478, and 270 in the wrapped log. Keep the
+[v57 readback](docs/bringup-plan.md#v57-installation) for rollback.
+The [v58 loader trace](docs/bringup-plan.md#v58-loader-trace) reaches
+an AMFI query in emulation. The [IOSurface test](docs/bringup-plan.md#v58-iosurface-test-on-the-pc)
+validates metadata and a full frame on the PC only. The phone still
+has the static diagnostic and the same secondary read-only image.
+
 ### v57 hardware result
 
 **[v57 passed the A8 display row check](docs/bringup-plan.md#v57-device-result).** The SM-A530N reported 453, 471 and 270. The kernel started A8Display, transferred an unchanged row and verified the framebuffer bytes. There is no evidence of an iOS compositor or lock screen yet.
