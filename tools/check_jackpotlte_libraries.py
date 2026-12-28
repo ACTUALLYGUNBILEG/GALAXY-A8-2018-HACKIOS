@@ -25,10 +25,20 @@ def dependencies(data, kind, path, *, segments=None):
             require(kind == 6 and size >= 72, f"short cached segment in {path}")
             name, addr, span, offset, length, maximum, initial, sections = struct.unpack_from(
                 "<16s4Q3I", data, pos + 8)
-            require(size == 72 + sections * 80 and span == length and length > 0,
+            require(size == 72 + sections * 80 and span == length,
                     f"wrong cached segment size in {path}")
             require(not (initial & ~maximum or maximum & ~7), f"bad protections in {path}")
-            segments.append((name.rstrip(b"\0"), addr, offset, length, maximum))
+            if length:
+                segments.append((name.rstrip(b"\0"), addr, offset, length, maximum))
+            else:
+                # 20H392 libusd_ms contains one zero-length __tf_func.
+                # It has no bytes to sample. Verify the section geometry
+                # instead of computing an edge at fileoff - 1.
+                require(path == "/usr/lib/usd/libusd_ms.dylib" and sections == 1 and
+                        name.rstrip(b"\0") == b"__DATA_DIRTY" and
+                        struct.unpack_from("<16s16sQQI", data, pos + 72) ==
+                        (b"__tf_func".ljust(16, b"\0"), name, addr, 0, offset),
+                        f"unexpected empty segment in {path}")
         # LC_LOAD_DYLIB, LC_ID_DYLIB, LC_LOAD_DYLINKER, LC_LOAD_WEAK_DYLIB,
         # LC_REEXPORT_DYLIB, LC_LAZY_LOAD_DYLIB, LC_LOAD_UPWARD_DYLIB.
         if cmd in (0xc, 0xd, 0xe, 0x80000018, 0x8000001f, 0x20, 0x80000023):

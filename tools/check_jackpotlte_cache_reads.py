@@ -30,6 +30,10 @@ REGS = (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
         UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5)
 
 
+class MissingComponent(ValueError):
+    """The linked HFSX path lookup returned Darwin ENOENT."""
+
+
 class Catalog:
     """Run the kernel's ARM64 lookup and read routines against an identity extent."""
     def __init__(self, data, image):
@@ -75,7 +79,10 @@ class Catalog:
         cpu.emu_start(self.sym[name], stop, count=10000000)
         require(cpu.reg_read(UC_ARM64_REG_PC) == stop and cpu.reg_read(UC_ARM64_REG_SP) == TOP,
                 f"incomplete {name}")
-        require(cpu.reg_read(UC_ARM64_REG_X0) == 0, f"{name} returned an error")
+        result = cpu.reg_read(UC_ARM64_REG_X0)
+        if name == "_a8_hx_lookup" and result == 2:
+            raise MissingComponent("missing HFSX component")
+        require(result == 0, f"{name} returned error {result}")
 
     def lookup(self, parent, name, typ):
         require(0 < len(name) <= 255, "invalid component")
@@ -148,8 +155,8 @@ def cache_members(reader):
     return main, members, forks
 
 
-def library_pages(reader, main, members, forks, *, edges=None):
-    """Derive the header pages from the launchd load commands in this image."""
+def dependency_pages(reader, main, members, forks, strong, *, edges=None):
+    """Walk the strong imports and resolve cache segments by unslid address."""
     images = image_table(main)
     require(len(images) == 2710, "wrong image count")
     mappings = []
@@ -158,14 +165,7 @@ def library_pages(reader, main, members, forks, *, edges=None):
         for j in range(n):
             addr, size, pos, maximum, _ = struct.unpack_from("<QQQII", header, off + 32*j)
             mappings.append((addr, addr + size, pos, i, maximum))
-    rec = reader.lookup(reader.directory([b"sbin"]), b"launchd", 2)
-    fork = rec[88:168]
-    n, digest = IOS16_FILES["/sbin/a8launchd"]
-    require(struct.unpack_from(">Q", fork)[0] == n, "wrong launchd size")
-    binary = b"".join(reader.read(fork, pos, min(n - pos, 65536)) for pos in range(0, n, 65536))
-    require(hashlib.sha256(binary).hexdigest() == digest, "wrong launchd")
-    strong, _ = dependencies(binary, 2, "/sbin/launchd")
-    used, visited, pending = set(), set(), set(strong)
+    visited, pending = set(), set(strong)
     segment_count = 0
     pages = set()
     while pending:
@@ -190,8 +190,21 @@ def library_pages(reader, main, members, forks, *, edges=None):
         if edges is not None:
             edges.update(windows)
         visited.add(path)
-        used.add(member)
         pending.update(imports - visited)
+    return visited, pages, segment_count
+
+
+def library_pages(reader, main, members, forks, *, edges=None):
+    """Derive header pages from launchd and enforce the 20H392 probe constants."""
+    rec = reader.lookup(reader.directory([b"sbin"]), b"launchd", 2)
+    fork = rec[88:168]
+    n, digest = IOS16_FILES["/sbin/a8launchd"]
+    require(struct.unpack_from(">Q", fork)[0] == n, "wrong launchd size")
+    binary = b"".join(reader.read(fork, pos, min(n - pos, 65536)) for pos in range(0, n, 65536))
+    require(hashlib.sha256(binary).hexdigest() == digest, "wrong launchd")
+    strong, _ = dependencies(binary, 2, "/sbin/launchd")
+    visited, pages, segment_count = dependency_pages(reader, main, members, forks, strong, edges=edges)
+    used = {member for member, _ in pages}
     require((len(strong), len(visited)) == (2, 36), "wrong dependency counts")
     require(used == {1, 3, 5, 9, 11, 13, 19, 21, 25, 33, 37}, "unexpected launchd subcaches")
     require(len(pages) == 38 and segment_count == 173, "unexpected header page or segment count")

@@ -2,7 +2,7 @@
 import struct
 import unittest
 
-from check_jackpotlte_launch_reads import CACHE, LIMIT, files
+from check_jackpotlte_launch_reads import CACHE, LIMIT, MissingComponent, paths
 
 
 class FakeCatalog:
@@ -31,7 +31,7 @@ class FakeCatalog:
 class TestLaunchReads(unittest.TestCase):
     def test_chunk_boundary_and_parent(self):
         c = FakeCatalog()
-        read = files(c)
+        read = paths(c)[0]
         self.assertEqual(read("/System/Library/ABC"), b"x" * c.length)
         self.assertEqual(c.reads, [(0, 0x60000), (0x60000, 7)])
         read("/System/Library/abc")
@@ -43,7 +43,7 @@ class TestLaunchReads(unittest.TestCase):
         for path in ("relative", "/../file", "/a//b", "/one/.", "/a\0b", "/é", "/" + "x"*256,
                      "/x"*33, "/abcd"*205):
             with self.subTest(path=path), self.assertRaises(ValueError):
-                files(c)(path)
+                paths(c)[0](path)
         self.assertEqual(c.lookups, [])
 
     def test_invalid_forks(self):
@@ -52,9 +52,40 @@ class TestLaunchReads(unittest.TestCase):
             c = FakeCatalog()
             setattr(c, field, value)
             with self.subTest(field=field), self.assertRaises(ValueError):
-                files(c)("/file")
+                paths(c)[0]("/file")
         with self.assertRaisesRegex(ValueError, "original launch cache"):
-            files(FakeCatalog())(CACHE)
+            paths(FakeCatalog())[0](CACHE)
+
+
+    def test_program_missing_and_io(self):
+        c = FakeCatalog()
+        c.length = 12
+        self.assertEqual(paths(c)[1]("/bin/job"), (0, 0, 0o644, b"x" * 12))
+        for exc in (MissingComponent, ValueError):
+            def missing(*args):
+                raise exc("lookup failed")
+            c.lookup = missing
+            if exc is MissingComponent:
+                self.assertIsNone(paths(c)[1]("/bin/job"))
+                with self.assertRaises(MissingComponent):
+                    paths(c)[0]("/bin/job")
+            else:
+                with self.assertRaises(ValueError):
+                    paths(c)[1]("/bin/job")
+
+    def test_program_links(self):
+        c = FakeCatalog()
+        c.alias = True
+        with self.assertRaisesRegex(ValueError, "invalid link ID"):
+            paths(c)[1]("/bin/job")
+        c.alias = False
+        with self.assertRaisesRegex(ValueError, "Cryptex alias"):
+            paths(c)[1]("/System/Cryptexes/OS/bin/job")
+        c.mode, c.length = 0o120777, 8
+        with self.assertRaisesRegex(ValueError, "Cryptex alias"):
+            paths(c)[1]("/System/Cryptexes/App/bin/job")
+        with self.assertRaisesRegex(ValueError, "regular program"):
+            paths(c)[1]("/bin/job")
 
 
 if __name__ == "__main__":

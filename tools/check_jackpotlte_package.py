@@ -246,6 +246,13 @@ def main():
                                 "policy": "Sandbox registration only", "path": "/dev/a8hx/sbin/launchd",
                                 "scratch_bytes": 16384, "mach_vm_bytes": 278528, "guard_bytes": 16384,
                             }
+                        if b"A8D 455\n" in root:
+                            from check_jackpotlte_target import SPRING_PATH
+                            mount = manifest["secondary_mount"]
+                            mount["pid1_reads"].append(SPRING_PATH[10:-1].decode("ascii"))
+                            mount["startup_probe"].update(
+                                task_info="TASK_AUDIT_TOKEN PID via mach_msg2", timeout_ms=1000,
+                                task_self="retain initial reference", springboard_crc32="5935144f")
         with args.manifest.open("x", encoding="utf-8") as out:
             json.dump(manifest, out, indent=2)
             out.write("\n")

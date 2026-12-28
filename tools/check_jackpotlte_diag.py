@@ -17,6 +17,7 @@ from unicorn.arm64_const import (
 )
 
 from check_jackpotlte_private import FAULTS, PrivateCache, linked_region_query
+from check_jackpotlte_services import IPCServices, IPC_FAULTS, SPRING_INFO, SPRING_PATH, linked_task_info
 from check_jackpotlte_services import FAULTS as SERVICE_CASES, Services, linked_mach
 from inspect_jackpotlte_hfsx import IOS16_FILES
 
@@ -160,7 +161,11 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
     private = (PrivateCache(image, cache, private_fault, granule, top)
                if cache and b"A8V 377\n" in image else None)
 
-    services = Services(top, service_fault) if b"A8D 378\n" in image else None
+    services = None
+    if SPRING_PATH in image and files:
+        services = IPCServices(top, service_fault, files[2])
+    elif b"A8D 378\n" in image:
+        services = Services(top, service_fault)
 
     def syscall(mu, interrupt, _):
         nonlocal cache_fd, cache_number, mapped_off, libraries
@@ -421,7 +426,10 @@ def check(image, page, case, expected, *, access=None, files=None, fault=None,
         assert ios_closed == (ios_calls[:-1] if why in ("E1", "E3") else ios_calls)
         assert unmaps == int("03" in codes)
         if files and not fault:
-            assert calls.count(3) == 1 + 133 + 1 + 226 + 1
+            spring_reads = 0
+            if isinstance(services, IPCServices) and services.active:
+                spring_reads = {"spring_open": 0, "spring_short": 1}.get(service_fault, 29)
+            assert calls.count(3) == 1 + 133 + 1 + 226 + 1 + spring_reads
         sequence.extend(f"A8HX {code}\n".encode() for code in codes)
         assert not cache_fd
         if cache is not None and files and not fault:
@@ -526,6 +534,10 @@ def main():
                 stream.seek(block * 4096)
                 files.append(stream.read(n))
                 assert hashlib.sha256(files[-1]).hexdigest() == digest
+            if SPRING_PATH in image:
+                stream.seek(0x33f87 * 4096)
+                files.append(stream.read(SPRING_INFO[0]))
+                assert hashlib.sha256(files[-1]).hexdigest() == SPRING_INFO[1]
             cache = None
             if CACHE_PATH in image:
                 if not args.kernel:
@@ -544,7 +556,9 @@ def main():
                     check(image, page, "valid", success, files=files, cache=cache, private_fault=failure)
             if b"A8D 378\n" in image:
                 linked_mach(args.kernel.read_bytes())
-                for failure in SERVICE_CASES:
+                if SPRING_PATH in image:
+                    linked_task_info(args.kernel.read_bytes())
+                for failure in SERVICE_CASES + (IPC_FAULTS if SPRING_PATH in image else ()):
                     check(image, page, "valid", success, files=files, cache=cache, service_fault=failure)
             for failure in faults:
                 check(image, page, "valid", success, files=files, cache=cache, cache_error=failure,

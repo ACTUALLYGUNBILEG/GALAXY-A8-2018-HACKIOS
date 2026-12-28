@@ -64,6 +64,14 @@ class Target(unittest.TestCase):
         k55 = k54.replace(b"v54", b"v55") + b"".join(s + b"\0" for s in SERVICE_LABELS.values())
         d55 = d54 + b"".join(b"A8D %03d\n" % i for i in SERVICE_LABELS if i not in (379, 380))
         self.assertTrue(check_secondary(k55, d55))
+        from check_jackpotlte_target import IPC_LABELS, SPRING_PATH
+        k56 = k54.replace(b"v54", b"v56") + b"".join(s + b"\0" for s in IPC_LABELS.values())
+        d56 = d55 + SPRING_PATH + b"".join(b"A8D %03d\n" % i for i in range(455, 471))
+        self.assertTrue(check_secondary(k56, d56))
+        for bad_k, bad_d in ((k55, d56), (k56, d55), (k56[:-1], d56), (k56, d56[:-1]),
+                             (k56, d56.replace(SPRING_PATH, b"")), (k56, d56 + b"A8D 462\n")):
+            with self.subTest(kernel=bad_k, diag=bad_d), self.assertRaises(ValueError):
+                check_secondary(bad_k, bad_d)
         for kernel_data, diag in ((k54, d55), (k55, d54), (k55[:-1], d55),
                                   (k55, d55 + b"A8D 378\n"), (k55, d55[:-1]),
                                   (k55.replace(b"Sandbox", b"unknown"), d55)):

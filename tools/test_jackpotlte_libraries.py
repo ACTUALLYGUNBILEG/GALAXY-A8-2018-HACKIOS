@@ -37,6 +37,21 @@ class Libraries(unittest.TestCase):
         with self.assertRaises(ValueError):
             dependencies(executable(2, command(0xe, "/other")), 2, "test")
 
+    def test_empty_dirty_section(self):
+        path = "/usr/lib/usd/libusd_ms.dylib"
+        name = b"__DATA_DIRTY"
+        cmd = struct.pack("<II16s4Q4I", 25, 152, name, 0x1234, 0, 512, 0, 3, 3, 1, 0)
+        section = struct.pack("<16s16sQQI28x", b"__tf_func", name, 0x1234, 0, 512)
+        code = executable(6, command(0xd, path), cmd + section)
+        segments = []
+        dependencies(code, 6, path, segments=segments)
+        self.assertFalse(segments)
+        for offset in (0, 16, 32, 40, 48):
+            bad = bytearray(code)
+            bad[len(code) - 80 + offset] ^= 1
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                dependencies(bad, 6, path, segments=[])
+
     def test_index(self):
         main = bytearray(600)
         struct.pack_into("<II", main, 448, 512, 2)

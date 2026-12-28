@@ -1,4 +1,4 @@
-"""Exercise the linked v47 through v55 filesystem callbacks with simulated XNU services.
+"""Exercise the linked v47 through v56 filesystem callbacks with simulated XNU services.
 
 Use the same ARM64 machine and sampled p25 device as the catalog test.
 No host mount or phone write occurs. The simulator substitutes the kernel's
@@ -16,7 +16,7 @@ from inspect_jackpotlte_hfsx import IOS16_FILES
 
 
 def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages=None):
-    users = mount in (b"v51", b"v52", b"v53", b"v54", b"v55")
+    users = mount in (b"v51", b"v52", b"v53", b"v54", b"v55", b"v56")
     paging = users or mount == b"v50"
     retained = users and outcome == "valid"
     user_ctx, other_ctx = ARGS + 160, ARGS + 184
@@ -378,9 +378,9 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
             assert (a, b, word(c), word(c + 40), integer(c + 80)) == (0, 88, secondary if mounted else mp, ops, 3)
             assert not word(c + 24) and not word(c + 72)
             assert word(c + 48) == int(bool(mounted) and not live)
-            file = len(live) == (5 if user_file == "cache" else 3 if user_file == "dyld" else 2)
+            file = len(live) == {"cache": 5, "dyld": 3, "SpringBoard": 5}.get(user_file, 2)
             assert integer(c + 8) == (1 if file else 2)
-            length = cache_size if user_file == "cache" else 922912 if user_file == "dyld" else 541600
+            length = cache_size if user_file == "cache" else {"dyld": 922912, "SpringBoard": 112960}.get(user_file, 541600)
             assert word(c + 64) == (length if file else 0)
             vp = scratch + 1024 + 256 * len(live)
             live[vp] = word(c + 32)
@@ -571,11 +571,14 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
         cpu.mem_write(cn + 40, struct.pack("<QI", cn + 64, len(part)))
         return op("lookup", vp, out, cn, user_ctx)
 
-    for user_file, parts, reference in (
-        ("launchd", (b"sbin", b"launchd"), "/sbin/a8launchd"),
-        ("dyld", (b"usr", b"lib", b"dyld"), "/usr/lib/dyld"),
-    ):
-        size, digest = IOS16_FILES[reference]
+    checks = [
+        ("launchd", (b"sbin", b"launchd"), IOS16_FILES["/sbin/a8launchd"]),
+        ("dyld", (b"usr", b"lib", b"dyld"), IOS16_FILES["/usr/lib/dyld"]),
+    ]
+    if mount == b"v56":
+        from check_jackpotlte_services import SPRING_PATH, SPRING_INFO
+        checks.append(("SpringBoard", SPRING_PATH[10:-1].split(b"/"), SPRING_INFO))
+    for user_file, parts, (size, digest) in checks:
         assert invoke(vfs["root"], secondary, out, other_ctx) == 6
         assert invoke(vfs["root"], secondary, out, user_ctx) == 0
         vp = word(out)
@@ -604,6 +607,8 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
                 break
             content.extend(cpu.mem_read(page, n))
         assert hashlib.sha256(content).hexdigest() == digest
+        if user_file == "SpringBoard":
+            print("PID 1 mounted SpringBoard, 112960 bytes, SHA-256, EOF and mmap denial OK")
         if user_file == "dyld":
             assert op("mmap", vp, 1, user_ctx) == 0
             # Invalid caller-owned requests must return before touching the UPL.
@@ -626,7 +631,7 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
         live.clear()
     print("348 retained, PID 1 launchd and dyld, permissions, clustered dyld page-ins and EOF OK")
 
-    if mount not in (b"v52", b"v53", b"v54", b"v55"):
+    if mount not in (b"v52", b"v53", b"v54", b"v55", b"v56"):
         return
 
     # Exercise every runtime path against p25. Compare both callbacks to
@@ -637,11 +642,11 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
     user_file = "cache"
     nodes = {}
     requests = list(enumerate(cache_pages))
-    if mount in (b"v53", b"v54", b"v55"):
+    if mount in (b"v53", b"v54", b"v55", b"v56"):
         assert len(cache_pages.libraries) == 11
         requests.extend((i, (*cache_pages[i][:2], samples))
                         for i, samples in cache_pages.libraries.items())
-    if mount in (b"v54", b"v55"):
+    if mount in (b"v54", b"v55", b"v56"):
         # Repeat both sets of VM faults without VNOP_READ after VNOP_CLOSE.
         requests.extend((i, (path, size, {p: chunk for p, chunk in samples.items() if len(chunk) == 4096}))
                         for i, (path, size, samples) in enumerate(cache_pages))
@@ -691,7 +696,7 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
                 assert pos == 0x2a7f0 and zlib.crc32(block) == 0xf588d14b
                 continue
             assert len(block) == (16384 if ordinal >= 97 else 4096)
-            size = 16384 if mount in (b"v53", b"v54", b"v55") else 4096
+            size = 16384 if mount in (b"v53", b"v54", b"v55", b"v56") else 4096
             base = pos & -size
             expected = cache_pages.windows[member, base] if size == 16384 else block
             upl.update(state="new", size=size, start=0)
@@ -713,9 +718,9 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
         if ordinal in (42, 96):
             assert len(nodes) == 43 and checks == 102 and crc == 0x0551508c
             crc, checks = 0, 0
-    if mount in (b"v54", b"v55"):
+    if mount in (b"v54", b"v55", b"v56"):
         assert checks == 119 and crc == 0xa8016026
         print("Post-close page-ins passed 102 range edges and 119 segment windows")
-    reads = 140 if mount in (b"v53", b"v54", b"v55") else 102
+    reads = 140 if mount in (b"v53", b"v54", b"v55", b"v56") else 102
     print(f"{mount.decode()} linked cache VFS passed 43 inodes, {reads} reads and "
           f"{size // 1024} KiB page-ins, EOF and access controls")
