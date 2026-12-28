@@ -1,6 +1,6 @@
 # Galaxy A8 iOS 16 handoff
 
-## December 27, 2026
+## December 28, 2026
 
 The SM-A530N (`jackpotlte`, Exynos 7885) mounted the full iPhone X
 20H392 HFSX copy from eMMC. **v44 panicked while executing launchd.**
@@ -11,6 +11,23 @@ December 31 is a target.
 There is no device evidence of Apple services or SpringBoard running.
 
 ### Current test
+
+**[v56 installed on the SM-A530N](docs/bringup-plan.md#v56-installation).** The full BOOT readback matched. Reboot requested, screen result pending. The [v56 screen guide](docs/bringup-plan.md#v56-screen-guide) separates the SpringBoard file read, Mach IPC, cleanup and launchd path tests. The project’s static PID 1 runs these checks. The iOS lock screen has yet to start.
+
+[Build #92](docs/bringup-plan.md#v56-build-and-verification) used `3240bec`.
+Keep `outputs/jackpotlte-v55-boot-32MiB-readback.img` for rollback.
+The installed v56 full partition hash starts `7a43b063243ee081`.
+Look for 455, 459, 468 → 462, 466, 467, 445, 447, 453 and 270.
+Record the policy result separately. Even 453 cannot prove that the
+system shared region populated or that an Apple process executed.
+
+The [display dependency check](docs/bringup-plan.md#v56-display-and-launch-jobs-on-the-pc)
+used the separate PC image. The phone keeps the older 530-job file.
+Track the [system startup requirements](docs/bringup-plan.md#what-remains-for-system-startup)
+and preserve the 16 GiB image. Use the A8 panel dimensions and the
+existing DECON_F mapping. The donor A5 address is wrong for this phone.
+
+### v55 hardware result
 
 **[v55 reached stage 446 on the SM-A530N](docs/bringup-plan.md#v55-device-result).** The private cache checks passed. The A8 reported no registered Sandbox policy, 4 KiB kernel and 16 KiB user pages, successful TLS restoration and a working guarded allocation. Port cleanup failed before the path test. The static PID 1 resumed its heartbeat. Apple launchd and SpringBoard remain unverified.
 

@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with the [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -2971,6 +2971,110 @@ XNU [rejects the last pinned send reference](https://github.com/apple-oss-distri
 This is a plausible cause, not a measured return code. The upstream
 [startup code](https://github.com/apple-oss-distributions/xnu/blob/xnu-8796.141.3/libsyscall/mach/mach_init.c#L132-L137)
 keeps a task-self reference for the process lifetime.
+
+### v56 Mach IPC and SpringBoard reads
+
+v56 keeps the first task-self send right, balances a second reference
+to the same port and checks the process ID via a Mach message. It
+reports VM and receive-right cleanup independently and continues to
+the path check after a port error. The separate SpringBoard check
+reads 112,960 bytes through a8hx, compares CRC32 `5935144f`, checks
+EOF and closes the file. Apple code cannot execute through this mount.
+The static diagnostic remains PID 1 on md0.
+
+#### v56 screen guide
+
+Read the bottom of the console and continue at the top after it wraps.
+Keep the version with each stage. Some v55 numbers changed meaning.
+
+| Stage | What to record |
+| --- | --- |
+| 349, 352, 357, 359, 365–370 | Read, mapping and private cache checks. At 361 the system shared region returned ENOMEM. |
+| 378–381 | Separate policy inventory. 379 means no registered Sandbox policy. |
+| 455 | SpringBoard read, CRC, EOF and close passed. 456 means open failed, 457 covers data and EOF, 458 means close failed. |
+| 382–398 | See the [v55 startup checks](#v55-screen-guide) for page sizes, scratch protection, ports, TLS and VM. |
+| 459 | Balanced the extra task send reference. 460 indicates a different name, 461 a release failure and 469 an invalid capability. |
+| 468 → 462 | PID 1 received a valid task_info audit token via mach_msg2. 463 means transport failure, 464 malformed or error reply and 465 unexpected PID. |
+| 466, 467 | Released Mach VM and the receive right. Look for 399 on VM failure, 446 on receive release failure or 470 on invalid right. |
+| 445, 447 | Temporary resources released and launchd path confirmed. 448–452 cover reopen, missing path, path syscall, mismatch and close. 454 means PID check failed. |
+| 453, 270 | Startup probe passed, then heartbeat resumed. 270 alone only shows the diagnostic survived. 453 does not require a Sandbox provider. |
+
+#### v56 build and verification
+
+[Run #92](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52128458002)
+built [3240bec](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/3240becaa204ce5a05cd21891939993f4c13bc2e).
+Use [host tools 9a92411](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/9a92411ac3961e3c365cbe977124b23fd11c176f)
+with the [v46 packaging sequence](#build-and-verification), v34 loader,
+v28 eMMC ADT and [v52 arguments](#v52-build-and-verification).
+
+```sh
+ci=outputs/jackpotlte-ci92
+kernel="$ci/kernel.development.a5xelte"
+init="$ci/jackpotlte-diag.mach"
+out=outputs/jackpotlte-xnu-v56-iphoneos-mach-ipc
+name='v56 A530N iPhoneOS 16 Mach IPC probe'
+```
+
+| Component | Bytes | SHA-256 |
+| --- | ---: | --- |
+| CI artifact 17984496215 | 14,525,971 | `4189b5d52bd919357a9e4ba79313711a7c834b18be24de85e68bf4b611fd665d` |
+| iPhoneOS kernel | 16,385,984 | `d1ebc3e6c27df63bd8b80d46485fcdaa52a741b7f20f6a7e3ef0cc0af7cadf5f` |
+| Static PID 1 | 16,635 | `1f62d3e3d1c4d51f8f48e98e6d7e69fbd788e788806ebbcf96f2745cd9379d23` |
+| Payload | 15,785,296 | `5bfc14de75171d25709972407386ef5dc3caeec1fb4747614999f6351cf61669` |
+| BOOT image | 16,709,648 | `7eefb69cf02df173a91755f80c042a01916a194031cde17363e5f58d18559694` |
+| TWRP ZIP | 6,213,838 | `724163a6be1cad02c882baa9b98dc12ad714cf00cd13c3a0bb457f9ff38aec00` |
+
+The CI digest and component checks passed. The independent local PID 1
+build matched byte for byte. Host checks included 48 unit tests, the
+installer simulation, catalog sanitizers, root, MockFS, console, cache
+and [Mach service tests](../tools/check_jackpotlte_services.py).
+The linked ARM64 task_info server accepted the request and rejected
+malformed messages in emulation. The harness simulates transport and
+the task query. Only the phone can confirm the complete trip through IPC.
+
+#### v56 display and launch jobs on the PC
+
+```sh
+python3 tools/check_jackpotlte_display.py "$kernel" "$out.img"
+python3 tools/check_jackpotlte_launch_reads.py "$kernel" "$reference" "$staging/os-root.tar" --programs --display
+```
+
+The first command runs the linked console renderer with simulated DECON
+registers and RAM. It checked the last glyph, wrap and surrounding memory.
+The A8 uses 1080 × 2220 pixels, stride 4320, or 9,590,400 visible bytes
+in 20 MiB at `0xec000000`. No IOCoreSurfaceRoot, AppleCLCD or
+IOMobileFramebufferUserClient name appeared in the v56 symbol table.
+
+The second command uses the [separate PC image](#restored-launch-cache-on-a-separate-pc-image).
+All 537 files and 532 jobs matched. Of 524 distinct paths, 520 programs
+matched bytes, ownership and mode. NFQRCoded, dietapplecamerad,
+dietappleh13camerad and sntpd were absent from both sources.
+fusiond requires FusionPluginKit outside the cache. The phone still has
+the 530-job version. Keep these datasets separate.
+
+| Job | Direct imports | Required cache images | Header pages | Segments | Boundary windows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SpringBoard | 4 | 1,003 | 1,597 | 4,902 | 3,348 |
+| backboardd | 45 | 265 | 336 | 1,289 | 931 |
+| runningboardd | 6 | 98 | 112 | 469 | 367 |
+
+The dependency graph includes 1,009 distinct required images across the
+three jobs. The table counts planned windows. Actual page-ins need device evidence.
+See [system startup requirements](#what-remains-for-system-startup).
+
+#### v56 installation
+
+On December 28, 2026, the SM-A530N BOOT partition matched the saved
+[v55 readback](#v55-installation). TWRP verified the 16 GiB file and
+wrote only BOOT. The ZIP matched in temporary storage. Installation
+returned RC=0. The full readback matched the new image and the unchanged
+tail. Local file `outputs/jackpotlte-v56-boot-32MiB-readback.img`
+has SHA-256 `7a43b063243ee081f38c750da3460b06947071a3d23848afd3aaf30d8e10ca38`.
+The layout checker sampled 1,397 p25 blocks both before installation
+and after a clean /data unmount. The linked ARM64 reader matched the
+SpringBoard file, enforced EOF and denied mapping in emulation.
+Immediately before reboot, BOOT matched again and p25 was still clean.
+ADB accepted the reboot and disconnected. **Screen evidence pending.**
 
 ### iOS 20H392 root-image preparation
 
