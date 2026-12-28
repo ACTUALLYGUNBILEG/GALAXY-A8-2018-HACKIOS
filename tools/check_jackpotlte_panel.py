@@ -65,22 +65,29 @@ def check_backboardd(reader):
     print("20H392 backboardd declares the display entitlement in its XML metadata")
 
 
+def cache_bytes(reader, members, forks, addr, length, protection):
+    """Read one range from a unique cache mapping with the requested permissions."""
+    matches = []
+    for i, (_, header, _) in enumerate(members):
+        off, count = struct.unpack_from("<II", header, 16)
+        assert count and off + 32 * count <= len(header)
+        for n in range(count):
+            va, span, pos, _, prot = struct.unpack_from("<QQQII", header, off + 32 * n)
+            if va <= addr < addr + length <= va + span and prot & protection == protection:
+                matches.append((forks[i], pos + addr - va))
+    (fork, offset), = matches
+    data = reader.read(fork, offset, length)
+    assert len(data) == length
+    return data
+
+
 def framework(reader):
     main, members, forks = cache_members(reader)
     images = image_table(main)
     assert images[FB] == BASE and images[IOKIT] + 0x1b74 == SCALAR_ENTRY
 
     def executable(addr, length, digest):
-        matches = []
-        for i, (_, header, _) in enumerate(members):
-            off, count = struct.unpack_from("<II", header, 16)
-            assert count and off + 32 * count <= len(header)
-            for n in range(count):
-                va, span, pos, _, prot = struct.unpack_from("<QQQII", header, off + 32 * n)
-                if va <= addr and addr + length <= va + span and prot & 4:
-                    matches.append((forks[i], pos + addr - va))
-        (fork, offset), = matches
-        data = reader.read(fork, offset, length)
+        data = cache_bytes(reader, members, forks, addr, length, 5)
         assert hashlib.sha256(data).hexdigest() == digest
         return data
 
