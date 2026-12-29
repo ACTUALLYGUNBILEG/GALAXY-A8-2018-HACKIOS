@@ -1,5 +1,5 @@
 /* Boot-only, read-only HFSX diagnostic. Keep the secondary
- * mount for the static md0 PID 1 only if the kernel self-test succeeds.
+ * mount for md0 PID 1 only if the kernel self-test succeeds.
  * No mountroot, executable mapping, block mapping or mutation. */
 #include <sys/fcntl.h>
 #include <sys/mount_internal.h>
@@ -191,11 +191,14 @@ a8_hx_vread(struct vnop_read_args *ap)
 	struct a8_hx_entry *file = vnode_fsnode(ap->a_vp);
 	uio_t uio = ap->a_uio;
 	uint8_t buf[512];
+	bool cache = file && file >= &a8_hx_entries[10] && file < &a8_hx_entries[53];
 	if (!a8_hx_active || !a8_hx_isfile(file) || uio_rw(uio) != UIO_READ ||
 	    (uio_isuserspace(uio) && !a8_hx_pid1(ap->a_context)) ||
-	    uio_resid(uio) < 0 || uio_resid(uio) > 4096) {
+	    uio_resid(uio) < 0 || uio_resid(uio) > (cache ? 16384 : 4096)) {
 		return EINVAL;
 	}
+	bool header = file == &a8_hx_entries[10] && uio_offset(uio) == 0 &&
+	    uio_resid(uio) == 16384;
 	while (uio_resid(uio)) {
 		size_t done, n = MIN(sizeof(buf), (size_t)uio_resid(uio));
 		lck_mtx_lock(&jackpotlte_emmc_lock);
@@ -208,6 +211,9 @@ a8_hx_vread(struct vnop_read_args *ap)
 		if (err || done < n) {
 			return err;
 		}
+	}
+	if (header) {
+		sweet_early_mark(500, "v62 main cache header 16K read");
 	}
 	return 0;
 }
@@ -266,11 +272,22 @@ a8_hx_pagein(struct vnop_pagein_args *ap)
 static int
 a8_hx_vopen(struct vnop_open_args *ap)
 {
-	if (!a8_hx_active || (!vfs_context_iskernel(ap->a_context) && !a8_hx_pid1(ap->a_context)) ||
-	    vnode_mount(ap->a_vp) != a8_hx_mp || !a8_hx_isfile(vnode_fsnode(ap->a_vp))) {
+	struct a8_hx_entry *entry = vnode_fsnode(ap->a_vp);
+	bool directory = entry == &a8_hx_entries[9];
+	if (!a8_hx_active || vnode_mount(ap->a_vp) != a8_hx_mp ||
+	    (!a8_hx_isfile(entry) && !directory) ||
+	    (!vfs_context_iskernel(ap->a_context) && !a8_hx_pid1(ap->a_context))) {
 		return EACCES;
 	}
-	return (ap->a_mode & (FREAD | FWRITE)) == FREAD ? 0 : EROFS;
+	if ((ap->a_mode & (FREAD | FWRITE | O_TRUNC)) != FREAD) {
+		return EROFS;
+	}
+	if (directory) {
+		sweet_early_mark(498, "v62 dyld cache directory opened");
+	} else if (entry == &a8_hx_entries[10]) {
+		sweet_early_mark(499, "v62 main cache opened");
+	}
+	return 0;
 }
 
 static int
