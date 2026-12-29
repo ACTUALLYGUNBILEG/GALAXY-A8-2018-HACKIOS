@@ -175,6 +175,30 @@ def add_pair(tree):
         ("#include <mach-o/fat.h>", """#include <mach-o/fat.h>
 #include <arm64/sweet_early.h>
 #include <pexpert/pexpert.h>"""),
+        ("struct vfsops mockfs_vfsops = {", """/* Report only the storage this mount actually owns. The backing
+ * device is allocated in 4 KiB pages, with 16 KiB-aligned extents.
+ * No block or node in the fixed tree is available for allocation. */
+static int
+a8_pair_stats(mount_t mp, struct vfs_attr *va, __unused vfs_context_t ctx)
+{
+	mockfs_mount_t data = (mockfs_mount_t)mp->mnt_data;
+	if (!data || !data->mockfs_root || !data->mockfs_root->pair) {
+		return ENOTSUP;
+	}
+	VFSATTR_RETURN(va, f_bsize, 4096);
+	VFSATTR_RETURN(va, f_iosize, 16384);
+	VFSATTR_RETURN(va, f_blocks, data->mockfs_memdev_size);
+	VFSATTR_RETURN(va, f_bused, data->mockfs_memdev_size);
+	VFSATTR_RETURN(va, f_bfree, 0);
+	VFSATTR_RETURN(va, f_bavail, 0);
+	VFSATTR_RETURN(va, f_files, MOCKFS_DYLD + 1);
+	VFSATTR_RETURN(va, f_ffree, 0);
+	VFSATTR_RETURN(va, f_fssubtype, 0);
+	return 0;
+}
+
+struct vfsops mockfs_vfsops = {
+	.vfs_getattr = a8_pair_stats,"""),
         ("int\nmockfs_mountroot(mount_t mp,", """static int
 a8_pair_header(vnode_t vp, uint32_t offset, uint32_t kind)
 {
@@ -877,8 +901,9 @@ sweet_early_map_final(void)
          r"""	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
 	/* Observe the first policy calls and root query without changing
 	 * arguments, return values or policy handling. */
-	if (pid == 1 && (code == SYS___mac_syscall || code == SYS_fsctl)) {
-		static unsigned int mac_count, root_seen;
+	if (pid == 1 && (code == SYS___mac_syscall || code == SYS_fsctl ||
+	    code == SYS_statfs64 || code == SYS_open)) {
+		static unsigned int mac_count, root_seen, stats_seen, opened, cache_seen;
 		int pair = 0;
 		if (PE_parse_boot_argn("a8pair", &pair, sizeof(pair)) && pair == 1) {
 			if (code == SYS___mac_syscall && mac_count < 2) {
@@ -889,8 +914,30 @@ sweet_early_map_final(void)
 			}
 			if (!root_seen && code == SYS_fsctl && uthread->uu_arg[1] == 0x40084a6aU) {
 				root_seen = 1;
-				sweet_early_mark(494, error == ENOTSUP ? "v60 root status ENOTSUP" :
+				sweet_early_mark(494, error == ENOTTY ? "v61 root status ENOTTY" :
+				    error == ENOTSUP ? "v60 root status ENOTSUP" :
 				    error == 0 ? "v60 root status returned OK" : "v60 root status error");
+			}
+			if (root_seen && !stats_seen && code == SYS_statfs64) {
+				stats_seen = 1;
+				sweet_early_mark(495, !error ? "v61 PID 1 statfs64 OK" :
+				    error == ENOTSUP ? "v61 statfs64 ENOTSUP" : "v61 statfs64 error");
+			}
+			if (stats_seen && !cache_seen && code == SYS_open) {
+				static const char directory[] = "/System/Library/Caches/com.apple.dyld/";
+				char path[sizeof(directory)];
+				size_t copied = 0;
+				if (copyinstr(uthread->uu_arg[0], path, sizeof(path), &copied) == 0 &&
+				    copied == sizeof(path) && !memcmp(path, directory, sizeof(path))) {
+					cache_seen = 1;
+					sweet_early_mark(497, error == ENOENT ? "v61 dyld cache directory ENOENT" :
+					    !error ? "v61 dyld cache directory OK" : "v61 dyld cache directory error");
+				}
+			}
+			if (stats_seen && !opened && code == SYS_open) {
+				opened = 1;
+				sweet_early_mark(496, !error ? "v61 open after statfs64 OK" :
+				    "v61 open after statfs64 error");
 			}
 		}
 	}
