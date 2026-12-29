@@ -15,7 +15,7 @@ INSTALLER = ROOT / "tools" / "twrp_installer_v12" / "update-binary"
 sys.path.insert(0, str(ROOT))
 from tools.a530n_boot import arm64_header, parse_boot, parse_dtbh
 from tools.check_jackpotlte_recovery import DIGEST, SIZE
-from tools.check_jackpotlte_target import CATALOG, CONTROL, control_args
+from tools.check_jackpotlte_target import CATALOG, CONTROL, PAIR_ARGS, valid_md0_command
 
 
 def file_root(data):
@@ -30,7 +30,10 @@ def render_installer(data, name):
     script = INSTALLER.read_text(encoding="utf-8")
     if CONTROL in data:
         args = parse_boot(data)["ramdisk"][72:680].rstrip(b"\0")
-        if args != control_args(data).encode():
+        if args == PAIR_ARGS.encode():
+            from jackpotlte_pair import check_payload
+            check_payload(parse_boot(data)["ramdisk"], data)
+        elif not valid_md0_command(data, args):
             raise SystemExit("wrong MockFS diagnostic command")
         anchor = 'ui_print "Writing only BOOT: $TARGET"'
         guard = ('[ "$(getprop ro.twrp.boot)" = 1 ] && [ "$(getprop ro.twrp.fastbootd)" != 1 ] && '
@@ -83,7 +86,15 @@ def main() -> None:
     if "__IMAGE_" in installer or "__CANDIDATE_NAME__" in installer:
         raise SystemExit("installer template has an unresolved value")
 
-    if CATALOG in boot_data:
+    if parse_boot(boot_data)["ramdisk"][72:680].rstrip(b"\0") == PAIR_ARGS.encode():
+        note = ("Private loader experiment with the original 20H392 launchd and dyld.\n"
+                "The verified 16 GiB /data/a8ios16.img must remain intact. Reboot cleanly.\n"
+                "Only two executables are present on the RAM root. A panic is possible.\n"
+                "Photograph 490/491, 297-304, 310-313, 492-501 and any panic.\n"
+                "Keep this ZIP private. Restore the v59 BOOT image to resume diagnostics.\n")
+        if b"v63 large kernel cache tail read\0" in boot_data:
+            note += "Stage 502 reports a kernel read of a cache tail larger than 16 KiB.\n"
+    elif CATALOG in boot_data:
         note = ("Uses the verified /data/a8ios16.img for four read-only file checks.\n"
                 "Keep /data intact and use a clean TWRP reboot. MockFS remains root.\n"
                 "Only the A8 diagnostic runs. No Apple services are launched.\n")

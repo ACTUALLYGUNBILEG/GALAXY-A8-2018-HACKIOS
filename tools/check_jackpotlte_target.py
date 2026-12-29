@@ -9,6 +9,19 @@ CONTROL = b"v45 iPhoneOS md0 control\0"
 CONTROL_ARGS = "debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT"
 CATALOG = b"v46 checking 20H392 via ext4\0"
 CATALOG_ARGS = CONTROL_ARGS + " a8catalog=1"
+PAIR_ARGS = CATALOG_ARGS + " a8pair=1"
+PAIR = b"v60 md0 launchd and dyld ready\0"
+
+
+def pair_capable(kernel):
+    return all(m in kernel for m in (CONTROL, CATALOG, PAIR, b"v60 rejected md0 pair\0",
+                                    b"v60 MAC syscall ENOPOLICY\0", b"v60 root status ENOTSUP\0",
+                                    b"iOS PID 1 dyld mapped\0", b"iOS PID 1 first syscall mprotect\0"))
+
+
+def valid_md0_command(kernel, command):
+    return command == control_args(kernel).encode() or (
+        command == PAIR_ARGS.encode() and pair_capable(kernel))
 
 
 DISPLAY_LABELS = {
@@ -329,6 +342,8 @@ def check(data, lines):
     display_driver(data)
     display_client(data)
     full_frame(data)
+    if PAIR in data and not pair_capable(data):
+        raise ValueError("incomplete two-file md0 support")
     platform, minimum, sdk = build_version(data)
     if (platform, minimum) != (2, 16 << 16):
         raise ValueError(f"expected iOS 16.0, got platform {platform}, min {minimum:#x}")

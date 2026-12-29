@@ -11,7 +11,7 @@ import struct
 import zipfile
 
 from a530n_boot import align, parse_boot
-from check_jackpotlte_target import (CATALOG, CONTROL, CONTROL_ARGS, control_args, display_client, display_driver, full_frame,
+from check_jackpotlte_target import (CATALOG, CONTROL, CONTROL_ARGS, PAIR_ARGS, control_args, display_client, display_driver, full_frame,
                                      check as check_target, check_control, check_secondary)
 from check_jackpotlte_recovery import DIGEST
 from inspect_jackpotlte_hfsx import IOS16_FILES, inspect
@@ -106,6 +106,7 @@ def main():
     roots = parser.add_mutually_exclusive_group()
     roots.add_argument("--hfsx", type=Path, help="expected local HFSX disk instead of CI HFS+")
     roots.add_argument("--mockfs", action="store_true", help="use the CI diagnostic itself as md0")
+    roots.add_argument("--pair", type=Path, help="private two-file md0, with the original launchd as diag")
     parser.add_argument("--emmc-root", action="store_true", help="check fixed BOOT slice")
     parser.add_argument("--manifest", type=Path, help="new JSON file recording validated inputs")
     parser.add_argument("--source-commit", help="CI source commit for the manifest")
@@ -118,13 +119,22 @@ def main():
                           not args.run_id or args.run_id < 1):
         parser.error("provide --source-commit and --run-id with --manifest")
     kernel = args.ci / "kernel.development.a5xelte"
-    disk = args.ci / "jackpotlte-diag.mach" if args.mockfs else args.hfsx or args.ci / "jackpotlte-root.cdr"
+    md0 = args.mockfs or args.pair is not None
+    disk = (args.ci / "jackpotlte-diag.mach" if args.mockfs else
+            args.pair or args.hfsx or args.ci / "jackpotlte-root.cdr")
     digest = hashlib.sha256(kernel.read_bytes()).hexdigest()
     sums = (args.ci / "SHA256SUMS").read_text().splitlines()
     require(any(line.split() == [digest, kernel.name] for line in sums), "kernel digest mismatch")
     root = disk.read_bytes()
-    require((CONTROL in kernel.read_bytes()) == args.mockfs, "kernel and root mode disagree")
-    if args.mockfs:
+    require((CONTROL in kernel.read_bytes()) == md0, "kernel and root mode disagree")
+    if args.pair:
+        from jackpotlte_pair import DYLD_OFFSET, check_pair, check_payload
+        check_pair(root)
+        require(args.diag.read_bytes() == root[:IOS16_FILES["/sbin/a8launchd"][0]],
+                "expected the original 20H392 launchd")
+        with (args.ci / "build.log").open(encoding="utf-8", errors="replace") as log:
+            check_target(kernel.read_bytes(), log)
+    elif args.mockfs:
         check_control(root)
         secondary = check_secondary(kernel.read_bytes(), root)
         require(any(line.split() == [hashlib.sha256(root).hexdigest(), disk.name] for line in sums),
@@ -155,7 +165,7 @@ def main():
                 inspect(args.hfsx, args.diag)
             except ValueError as exc:
                 raise SystemExit(f"invalid diagnostic root: {exc}") from exc
-        command = control_args(kernel.read_bytes()) if args.mockfs else CONTROL_ARGS
+        command = PAIR_ARGS if args.pair else control_args(kernel.read_bytes()) if md0 else CONTROL_ARGS
         payload, info = build(kernel, args.adt, tools, command, disk)
 
     installer = "META-INF/com/google/android/update-binary"
@@ -169,7 +179,7 @@ def main():
         validate_image(image, args.package)
         boot_sha = hashlib.sha256(image).hexdigest()
         expected = render_installer(image, args.name)
-        if args.mockfs:
+        if md0:
             catalog = CATALOG in kernel.read_bytes()
             require("requires SM-A530N TWRP" in expected and ("/data/" in expected) == catalog and
                     expected.index("requires SM-A530N TWRP") < expected.index('dd if="$IMG" of="$TARGET"'),
@@ -185,7 +195,9 @@ def main():
     boot = verify_boot(image, payload, args.base)
     if args.emmc_root:
         verify_slice(image, boot["ramdisk"], root, args.adt.read_bytes())
-    if args.mockfs:
+    if args.pair:
+        check_payload(boot["ramdisk"], kernel.read_bytes())
+    if md0:
         mapped = verify_control(boot["ramdisk"], root, tools, command)
     source = "BOOT slice" if args.emmc_root else "md0"
     print(f"Verified {len(info['segments'])} segments, {source}, PID 1, BOOT, installer and ZIP CRC")
@@ -198,7 +210,7 @@ def main():
         manifest = {
             "device": "SM-A530N", "label": args.name, "boot_args": command,
             "ci_source_commit": args.source_commit, "ci_run_id": args.run_id,
-            "filesystem": "MockFS" if args.mockfs else "HFSX" if root[1024:1026] == b"HX" else "HFS+",
+            "filesystem": "MockFS" if md0 else "HFSX" if root[1024:1026] == b"HX" else "HFS+",
             "kernel": record(kernel.read_bytes()), "adt": record(args.adt.read_bytes()),
             "shim": record(boot["kernel"]), "dtbh": record(boot["dt"]),
             "diagnostic": record(args.diag.read_bytes()),
@@ -215,7 +227,20 @@ def main():
                 }
         else:
             manifest["md0"] = record(root)
-            if args.mockfs:
+            if args.pair:
+                manifest.update(md0_mapped_bytes=mapped, root_mode="MockFS 20H392 two-file boot",
+                                platform="iPhoneOS", minimum="16.0", private=True,
+                                read_only_catalog_image_sha256=DIGEST,
+                                launchd=manifest.pop("diagnostic"),
+                                dyld=record(root[DYLD_OFFSET:DYLD_OFFSET + IOS16_FILES["/usr/lib/dyld"][0]]))
+                if b"v62 main cache header 16K read\0" in kernel.read_bytes():
+                    manifest["secondary_mount"] = {
+                        "path": "/dev/a8hx", "read_only": True, "noexec": True,
+                        "system_symlink": "/dev/a8hx/System", "cache_read_limit": 16384,
+                    }
+                    if b"v63 large kernel cache tail read\0" in kernel.read_bytes():
+                        manifest["secondary_mount"]["kernel_cache_tail_limit"] = 655360
+            elif args.mockfs:
                 manifest.update(md0_mapped_bytes=mapped, root_mode="MockFS diagnostic only",
                                 platform="iPhoneOS", minimum="16.0")
                 if catalog:

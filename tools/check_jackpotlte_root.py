@@ -20,7 +20,7 @@ from a530n_boot import parse_boot
 from check_jackpotlte_console import ARGS, SLIDE, TOP, machine, mount_version
 from check_jackpotlte_emmc import USERDATA_START, fixture
 from check_jackpotlte_recovery import DIGEST, SIZE, crc32c
-from check_jackpotlte_target import CATALOG, CONTROL, control_args
+from check_jackpotlte_target import CATALOG, CONTROL, valid_md0_command
 from mkpayload_jackpotlte import parse_macho, reference_tools_path
 from patch_v10_bootcpu_signal import parse_macho as read_symbols
 
@@ -109,7 +109,8 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         assert outer and case in ("valid", "mounted", "bad-launchd", "bad-range", *MOUNT_CASES)
         assert len(gpt) == 33 * 512
     overlay = fault_sectors(outer, case) if outer else {}
-    args = parse_boot(boot)["ramdisk"][72:680].split(b"\0", 1)[0].split()
+    command = parse_boot(boot)["ramdisk"][72:680].rstrip(b"\0")
+    args = command.split()
     catalog = probe and CATALOG in data
     vnode = catalog and b"v47 private vnode test\0" in data
     mount = vnode and mount_version(data)
@@ -128,7 +129,7 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
         cpu.mem_map(text["vmaddr"], text["vmsize"], UC_PROT_READ)
         cpu.mem_write(text["vmaddr"], data[off:off + text["filesize"]])
     if probe:
-        assert (not outer or catalog) and args == control_args(data).encode().split()
+        assert (not outer or catalog) and valid_md0_command(data, command)
         options = dict(arg.split(b"=", 1) for arg in args)
         if case == "wrong-part":
             options[b"emmcpart"] = b"USERDATA"
@@ -481,7 +482,7 @@ def main():
     segments = parse_macho(data)["segments"]
     cases = ("valid", "wrong-slot", "entries-crc", "alternate", "no-node", "bad-reg")
     if probe:
-        assert payload[72:680].rstrip(b"\0") == control_args(data).encode()
+        assert valid_md0_command(data, payload[72:680].rstrip(b"\0"))
         for case in ("valid", "bad-reg", "wrong-part", "wrong-root", "header-crc",
                      "entries-crc", "deleted", "duplicate", "size", "no-node"):
             check(data, symbols, segments, boot, bytes(16) if case == "bad-reg" else reg,

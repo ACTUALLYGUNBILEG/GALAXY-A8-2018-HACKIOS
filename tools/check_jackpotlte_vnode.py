@@ -21,6 +21,7 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
     retained = users and outcome == "valid"
     user_ctx, other_ctx = ARGS + 160, ARGS + 184
     user_file = None
+    system_link = "_a8_pair_readlink" in symbols
     mkdir = paging or mount == b"v49"
     scratch = ARGS + 0x3000
     ops, ctx, mp = scratch + 128, scratch + 256, scratch + 512
@@ -665,6 +666,14 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
             assert lookup(part.lower() if part[0] < 97 else part.upper()) == 2
             assert lookup(part) == 0
             vp = word(out)
+        if not nodes and system_link:
+            assert op("open", vp, 1, other_ctx) == 13
+            for mode in (2, 3, 0x401):
+                assert op("open", vp, mode, user_ctx) == 30
+            assert op("open", vp, 1, user_ctx) == 0
+            assert marks[-1] == (498, b"v62 dyld cache directory opened")
+            assert op("mmap_check", vp, 1, user_ctx) == 13
+            assert op("close", vp, 1, user_ctx) == 0
         if not nodes:
             for bad in (b".00", b".27", b".41", b".28", b".42", b".43", b".1", b".01a",
                         b".01.dylddata", b".27.dyldlinkedit", b".symbols", b".42.dyldlinkeditX"):
@@ -684,6 +693,16 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
         for prot in (0, 2, 4, 5):
             assert op("mmap_check", vp, prot, user_ctx) == 13
         assert op("mmap_check", vp, 1, user_ctx) == 0
+        if system_link and ordinal == 0:
+            assert marks[-1] == (499, b"v62 main cache opened")
+            io.update(buf=page, count=16385, offset=0, resid=stat + 3000)
+            assert op("read", vp, uio, 0, user_ctx) == 22 and io["count"] == 16385
+            io.update(count=16384)
+            assert op("read", vp, uio, 0, other_ctx) == 22 and io["count"] == 16384
+            assert op("read", vp, uio, 0, user_ctx) == 0 and io["count"] == 0
+            assert cpu.mem_read(page, 16384) == cache_pages.windows[0, 0]
+            assert marks[-1] == (500, b"v62 main cache header 16K read")
+            print("Linked PID 1 directory open and exact 16 KiB main cache header passed")
         post_close = ordinal >= 54
         if post_close:
             assert op("close", vp, 1, user_ctx) == 0

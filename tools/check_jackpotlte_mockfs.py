@@ -19,7 +19,7 @@ from a530n_boot import parse_boot
 from check_jackpotlte_console import ARGS, PATH, SLIDE, TOP, machine, read_symbols
 from check_jackpotlte_diag import check as run_pid1
 from check_jackpotlte_package import verify_control
-from check_jackpotlte_target import CONTROL, check_control, control_args
+from check_jackpotlte_target import CONTROL, PAIR, check_control, control_args
 from mkpayload_jackpotlte import parse_macho, reference_tools_path
 
 
@@ -91,8 +91,8 @@ def exercise(kernel, diag, boot=None, reference_tools=None):
     symbols = {name: addr - SLIDE for name, addr in read_symbols(kernel)[1].items()}
     stop, dev, buf = ARGS + 2048, ARGS + 64, ARGS + 384
     parent, component, output = ARGS + 768, ARGS + 1024, ARGS + 1152
-    directory, devdir, program = ARGS + 1280, ARGS + 1344, ARGS + 1408
-    mount_data, spec, file_vp = ARGS + 1472, ARGS + 1536, ARGS + 1664
+    directory, devdir, program = ARGS + 1280, ARGS + 1360, ARGS + 1440
+    mount_data, spec, file_vp = ARGS + 1520, ARGS + 1584, ARGS + 1664
     mapped = (len(diag) + 4095) & ~4095
     allocations = iter((mount_data, directory, devdir, program))
     calls = []
@@ -121,6 +121,11 @@ def exercise(kernel, diag, boot=None, reference_tools=None):
     def hook(mu, address, size, name):
         a, b, c, d, e = (mu.reg_read(reg) for reg in (UC_ARM64_REG_X0, UC_ARM64_REG_X1,
                          UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4))
+        if name == "_PE_parse_boot_argn":
+            assert mu.mem_read(a, 7) == b"a8pair\0" and c == 4
+            mu.reg_write(UC_ARM64_REG_X0, 0)
+            mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
+            return
         calls.append(name)
         result = 0
         if name == "_buf_meta_bread":
@@ -134,7 +139,9 @@ def exercise(kernel, diag, boot=None, reference_tools=None):
             assert a == buf
         elif name == "_kalloc_type_impl_internal":
             result = next(allocations)
-            mu.mem_write(result, bytes(64))
+            size, = struct.unpack("<I", mu.mem_read(a + 44, 4))
+            assert size in (48, 56, 64, 72)
+            mu.mem_write(result, bytes(size))
         elif name == "_VNOP_IOCTL":
             assert (a, b, d, e) == (dev, 0x4018645a, 0, 0)  # DKIOCGETMEMDEVINFO
             # IOFindBSDRoot registers a virtual RAM disk, size in 4 KiB pages.
@@ -158,7 +165,7 @@ def exercise(kernel, diag, boot=None, reference_tools=None):
         mu.reg_write(UC_ARM64_REG_X0, result)
         mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
 
-    for name in ("_buf_meta_bread", "_buf_dataptr", "_buf_markinvalid", "_buf_brelse",
+    for name in ("_PE_parse_boot_argn", "_buf_meta_bread", "_buf_dataptr", "_buf_markinvalid", "_buf_brelse",
                  "_kalloc_type_impl_internal", "_VNOP_IOCTL", "_lck_mtx_init",
                  "_mockfs_fsnode_vnode", "_cluster_read", "_cluster_pagein",
                  "_vfs_context_proc", "_lck_mtx_lock", "_lck_mtx_unlock"):
@@ -231,8 +238,9 @@ def exercise(kernel, diag, boot=None, reference_tools=None):
             break
         operations[key - SLIDE] = function - SLIDE
     for op in ("open", "close"):
-        assert operations[symbols[f"_vnop_{op}_desc"]] == symbols[f"_err_{op}"]
-        assert run(f"_err_{op}") == (stop, 45)  # ENOTSUP
+        impl = f"_a8_pair_{op}" if PAIR in kernel else f"_err_{op}"
+        assert operations[symbols[f"_vnop_{op}_desc"]] == symbols[impl]
+        assert run(impl) == (stop, 45)  # legacy diagnostic still returns ENOTSUP
     for op in ("lookup", "getattr", "read", "blockmap", "pagein"):
         assert operations[symbols[f"_vnop_{op}_desc"]] == symbols[f"_mockfs_{op}"]
     print("MockFS open and close return ENOTSUP as expected")

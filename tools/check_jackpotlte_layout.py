@@ -17,7 +17,7 @@ from check_jackpotlte_recovery import (DIGEST, IMAGE, PARTITION, SIZE, check_par
                                        inspect_super, require, survey)
 from check_jackpotlte_root import (DIRECTORY_CASES, MOUNT_CASES, PAGING_CASES, SLIDE, USERDATA_START, check,
                                   mount_version, parse_boot, parse_macho, read_symbols, reference_tools_path)
-from check_jackpotlte_target import CATALOG, CATALOG_ARGS
+from check_jackpotlte_target import CATALOG, PAIR_ARGS, valid_md0_command
 
 SECTORS = 52576256
 
@@ -118,8 +118,14 @@ def main():
     payload = parse_boot(boot)["ramdisk"]
     base = b"debug=0x14 cpus=1 keepsyms=1 rd=a8file"
     kernel = args.kernel.read_bytes()
-    modes = (CATALOG_ARGS.encode(),) if CATALOG in kernel else (base, base + b" a8ram=1")
-    require(payload[72:680].rstrip(b"\0") in modes, "unexpected BOOT mode")
+    command = payload[72:680].rstrip(b"\0")
+    if CATALOG in kernel:
+        require(valid_md0_command(kernel, command), "unexpected BOOT mode")
+        if command == PAIR_ARGS.encode():
+            from jackpotlte_pair import check_payload
+            check_payload(payload, kernel)
+    else:
+        require(command in (base, base + b" a8ram=1"), "unexpected BOOT mode")
     offset, length = struct.unpack_from("<QQ", payload, 32)
     tree, _ = adt.parse(payload[offset:offset + length])
     reg = next(node for node in tree.children if node.name == "jackpotlte-emmc").prop("reg")

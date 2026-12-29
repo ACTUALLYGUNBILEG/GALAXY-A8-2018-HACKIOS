@@ -14,7 +14,7 @@ import struct
 import sys
 from pathlib import Path
 
-from check_jackpotlte_target import CONTROL, control_args, check_control
+from check_jackpotlte_target import CONTROL, PAIR_ARGS, valid_md0_command, check_control
 from mkadt_jackpotlte import reference_tools_path
 
 
@@ -142,7 +142,8 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
           ) -> tuple[bytes, dict[str, object]]:
     data = bytearray(kernel_path.read_bytes())
     control = CONTROL in data
-    if control and (cmdline != control_args(data) or ramdisk_path is None):
+    if ("a8pair=" in cmdline and not control) or (control and (
+            not valid_md0_command(data, cmdline.encode()) or ramdisk_path is None)):
         raise SystemExit("expected the matching md0 MockFS diagnostic command and RAM disk")
     macho = parse_macho(data)
     segments = [segment for segment in macho["segments"] if segment["vmsize"]]
@@ -190,7 +191,10 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
         ramdisk = ramdisk_path.read_bytes()
         if not ramdisk:
             raise SystemExit("root RAM disk image is empty")
-        if control:
+        if cmdline == PAIR_ARGS:
+            from jackpotlte_pair import check_pair
+            check_pair(ramdisk)
+        elif control:
             check_control(ramdisk)
         ramdisk_va = kernel_end
         ramdisk_size = align(len(ramdisk), PAGE_SIZE)

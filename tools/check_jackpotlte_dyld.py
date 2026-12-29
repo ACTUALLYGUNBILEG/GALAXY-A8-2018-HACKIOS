@@ -5,7 +5,10 @@ By default stop at mprotect. With --kernel verify linked dispatch entries
 and model calls through the first Sandbox request. With --missing-sandbox
 feed back only the linked missing-policy error, then stop at the AMFI request.
 With --ignition, test the missing response for both, then trace device opens
-and the root status request made by libignition. Stop at the failure report.
+and the root status request made by libignition. Stop at the proposed abort
+or the first openat of the shared cache after a missing cache directory.
+With --catalog, also use the linked HFSX reader to trace to the original
+loader's file signature request. Stop without answering that request.
 Never grant a policy decision or dispatch guest calls to the host or a phone.
 """
 import argparse
@@ -21,6 +24,7 @@ from unicorn.arm64_const import (
 )
 
 from inspect_jackpotlte_hfsx import IOS16_FILES, require
+from check_jackpotlte_target import CATALOG_ARGS, PAIR_ARGS, pair_capable
 
 
 def map_image(cpu, data, slide):
@@ -48,7 +52,9 @@ def map_image(cpu, data, slide):
 BSD = {74: ("_mprotect", 3), 372: ("_thread_selfid", 0), 294: ("_shared_region_check_np", 1),
        20: ("_getpid", 0), 5: ("_open", 3), 92: ("_sys_fcntl", 3), 6: ("_sys_close", 1),
        381: ("___mac_syscall", 3), 4: ("_write", 3), 90: ("_sys_dup2", 2), 202: ("_sysctl", 6),
-       242: ("_fsctl", 4), 95: ("_fsync", 1)}
+       242: ("_fsctl", 4), 345: ("_statfs64", 2), 463: ("_openat", 4),
+       339: ("_sys_fstat64", 2), 153: ("_pread", 4),
+       95: ("_fsync", 1), 48: ("_sigprocmask", 3), 521: ("_abort_with_payload", 6)}
 MACH = {28: ("_task_self_trap", 0), 26: ("_mach_reply_port", 0),
         10: ("__kernelrpc_mach_vm_allocate_trap", 4), 14: ("__kernelrpc_mach_vm_protect_trap", 5),
         12: ("__kernelrpc_mach_vm_deallocate_trap", 3), 18: ("__kernelrpc_mach_port_deallocate_trap", 2),
@@ -163,6 +169,62 @@ def check_ignition_registry(data, symbols):
           "ENOENT after security.mac for the IMG4 lookup. Runtime registrations are outside this test.")
 
 
+def pair_stats(files=7):
+    """Expected Darwin statfs64 record for the immutable 20H392 RAM root."""
+    from jackpotlte_pair import SIZE, PAGE
+    return struct.pack("<Ii5Q2i4I16s1024s1024s8I", 4096, PAGE, SIZE // 4096, 0, 0, files, 0,
+                       0, 0, 0, 0x6d6f636b, 0x5001, 0, b"mockfs", b"/", b"root_device", *([0] * 8))
+
+
+def check_root_query(data, symbols):
+    """Run fsctl_internal through VNOP_IOCTL for a 64-bit process and thread.
+
+    Start with a directory vnode on the linked MockFS vfstable entry.
+    A separate direct err_ioctl test below isolates the method itself.
+    """
+    from check_jackpotlte_console import ARGS, SLIDE, TOP, PATH, machine, parse_macho
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm64_const import UC_ARM64_REG_LR
+    cpu = machine(data, parse_macho(data)["segments"])
+    tab = symbols["_vfstbllist"]
+    match, = (tab + i * 96 for i in range(16) if
+              cpu.mem_read(tab + i * 96, 15) == struct.pack("<Q", symbols["_mockfs_vfsops"] + SLIDE) + b"mockfs\0")
+    flags, = struct.unpack("<I", cpu.mem_read(match + 64, 4))
+    require(flags == 4, "expected VFC_VFSGENERICARGS without VFC_VFS64BITREADY")
+    stop, vp, mp, ctx = ARGS + 2048, ARGS + 128, ARGS + 512, ARGS + 768
+    cpu.mem_write(ARGS, struct.pack("<Q", vp))
+    cpu.mem_write(vp + 0x70, struct.pack("<H", 2))
+    cpu.mem_write(vp + 0xd8, struct.pack("<Q", mp))
+    cpu.mem_write(mp + 0x30, struct.pack("<Q", match))
+    cpu.mem_write(PATH, b"untouched")
+    seen = []
+
+    def hook(mu, addr, size, name):
+        seen.append(name)
+        if name == "_VNOP_IOCTL":
+            require(mu.reg_read(UC_ARM64_REG_X0) == vp and mu.reg_read(UC_ARM64_REG_X1) == 0x40084a6a,
+                    "unexpected root vnode or selector")
+        elif name in ("_proc_is64bit", "_uthread_is64bit", "_current_uthread"):
+            mu.reg_write(UC_ARM64_REG_X0, ctx + 128 if name == "_current_uthread" else 1)
+            mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
+
+    for name in ("_VNOP_IOCTL", "_proc_is64bit", "_uthread_is64bit", "_current_uthread", "_err_ioctl"):
+        cpu.hook_add(UC_HOOK_CODE, hook, name, begin=symbols[name], end=symbols[name])
+    for reg, value in ((UC_ARM64_REG_SP, TOP), (UC_ARM64_REG_LR, stop), (UC_ARM64_REG_X0, ctx + 64),
+                       (UC_ARM64_REG_X1, ARGS), (UC_ARM64_REG_X2, 0x40084a6a), (UC_ARM64_REG_X3, PATH),
+                       (UC_ARM64_REG_X4, 0), (UC_ARM64_REG_X5, ctx)):
+        cpu.reg_write(reg, value)
+    cpu.emu_start(symbols["_fsctl_internal"], stop, count=5000)
+    require(cpu.reg_read(UC_ARM64_REG_PC) == stop and cpu.reg_read(UC_ARM64_REG_SP) == TOP and
+            cpu.reg_read(UC_ARM64_REG_X0) == 25 and cpu.mem_read(PATH, 9) == b"untouched" and
+            seen == ["_proc_is64bit", "_VNOP_IOCTL", "_current_uthread", "_uthread_is64bit"],
+            f"unexpected 64-bit fsctl dispatch {seen}")
+    expected = symbols["_a8_pair_stats"] + SLIDE if "_a8_pair_stats" in symbols else 0
+    require(cpu.mem_read(symbols["_mockfs_vfsops"] + 40, 8) == struct.pack("<Q", expected),
+            "unrecognized MockFS vfs_getattr callback")
+    print("Linked arm64 fsctl_internal returned ENOTTY before the MockFS ioctl handler")
+
+
 def check_ignition_handlers(cpu, symbols):
     """Execute the actual empty environment and unsupported MockFS ioctl handlers."""
     from check_jackpotlte_console import ARGS, SLIDE, TOP
@@ -205,6 +267,7 @@ def check_kernel(data, ignition=False):
     if ignition:
         check_ignition_registry(data, symbols)
         check_ignition_handlers(cpu, symbols)
+        check_root_query(data, symbols)
     missing = check_missing_policy(cpu, symbols, b"Sandbox", 2)
     require(missing == check_missing_policy(cpu, symbols, b"AMFI", 90), "different missing-policy errors")
     print("Policy registration requires a runtime inventory, independent of kernel strings.")
@@ -213,7 +276,14 @@ def check_kernel(data, ignition=False):
 
 class Ignition:
     """Synthetic file descriptors, console sink and read-only boot argument lookup."""
-    def __init__(self, top, occupied):
+    def __init__(self, top, occupied, command, root_error, stats, region_errno, cache):
+        self.cache = cache
+        self.stats = stats
+        self.region_errno = region_errno
+        self.root_error = root_error
+        self.failure = (b"statfs failed: 45" if root_error == 25 else
+                        b"failed to query root device status: 45")
+        self.command = command
         self.top = top
         self.occupied = occupied
         self.output = bytearray()
@@ -229,15 +299,67 @@ class Ignition:
         self.calls += [(5, 3)] + [(4, None)] * 4 + [(202, 0), (202, 1)] + [(4, None)] * 8 + [(202, 2)]
 
         self.calls += [(4, None)] * 2 + [(202, i) for i in range(3, 7)]
-        self.calls += [(242, None), (-10, None), (5, 4), (95, 4), (202, 7)]
+        self.calls += [(242, None)]
+        if root_error == 25:
+            self.calls.append((345, None))
+        if stats:
+            # Pinned 20H392 writes configuration and a two-stage ramdisk log.
+            self.calls += [(4, None)] * 54 + [(5, "root")] + [(4, None)] * 6
+            self.calls += [(6, fd) for fd in (0, 1, 2, 4, 3)]
+            self.calls += [(5, "cache"), (294, None), (463, None)]
+            if cache:
+                self.calls += [(339, None), (153, None), (92, None)]
+            return
+        self.calls += [(-10, None), (5, 4), (95, 4), (202, 7)]
+        self.calls += [(4, 2), (4, 2), (48, None), (521, None)]
 
     def step(self, mu, index, nr, a, b, c, d, e):
         """Negative results are Darwin errno values. None stops the guest."""
 
-        from check_jackpotlte_target import CATALOG_ARGS
-
         expected, slot = self.calls[index]
         require(nr == expected, "unexpected libignition call")
+        if nr == 5 and slot == "root":
+            require(mu.mem_read(a, 2) == b"/\0" and (b, c) == (0x20100000, 0)
+                    and b" : ramdisk\n" in self.output, "unexpected ramdisk open")
+            return 4
+        if nr == 6 and index > 10 and self.stats:
+            require(a == slot, "unexpected descriptor cleanup")
+            return 0
+        if nr == 5 and slot == "cache":
+            path = b"/System/Library/Caches/com.apple.dyld/\0"
+            require(mu.mem_read(a, len(path)) == path and b == c == 0
+                    and self.output.endswith(b"goodbye: ignition sequence complete\n"),
+                    "unexpected post-ignition directory")
+            return 0 if self.cache else -2  # first free fd, or missing directory
+        if nr == 294:
+            require(self.top - 0x100000 <= a <= self.top - 8, "second shared-region output off stack")
+            return -self.region_errno
+        if nr == 463:
+            path = b"dyld_shared_cache_arm64\0"
+            require(a == (0 if self.cache else 0xffffffff) and mu.mem_read(b, len(path)) == path
+                    and c == d == 0, "unexpected main cache openat")
+            if self.cache:
+                return 1
+            mu.emu_stop()
+            return None
+        if nr == 339:
+            require(a == 1 and self.top - 0x100000 <= b <= self.top - 144, "unexpected fstat64")
+            # Synthetic stat metadata, using the verified fork length and vnode mode.
+            record = bytearray(144)
+            struct.pack_into("<IHHQ", record, 0, 1, 0o100400, 1, 10)
+            struct.pack_into("<qqi", record, 96, len(self.cache), len(self.cache) // 512, 4096)
+            mu.mem_write(b, bytes(record))
+            return 0
+        if nr == 153:
+            require((a, c, d) == (1, 16384, 0) and self.top - 0x100000 <= b <= self.top - c,
+                    "expected exact main cache header pread")
+            mu.mem_write(b, self.cache[:c])
+            return c
+        if nr == 92:
+            require((a, b) == (1, 97) and self.top - 0x100000 <= c <= self.top - 24 and
+                    mu.mem_read(c, 24) == bytes(8) + self.cache[40:56], "unexpected file signature request")
+            mu.emu_stop()
+            return None
         if nr == 5:
             path = b"/dev/null\0" if slot < 3 else b"/dev/console\0"
             flags = (0x20000, 0x20001, 0x20002, 0x20001, 1)[slot]
@@ -250,14 +372,33 @@ class Ignition:
             require(self.occupied and a == 3, "unexpected temporary descriptor")
             return 0
         if nr == 4:
-            require(a == 3 and 0 < c <= 32, "unexpected console write")
+            require(a == (2 if slot == 2 else 3) and 0 < c <= 32, "unexpected console write")
             self.output.extend(mu.mem_read(b, c))
             return c
 
+        if nr == 48:
+            require(self.output.endswith(b"failed to write BRA failure blob: 2\n"),
+                    "unexpected failure reporting log")
+            require(a == 2 and not c and self.top - 0x100000 <= b <= self.top - 4 and
+                    mu.mem_read(b, 4) == struct.pack("<I", 1 << 5), "expected SIG_UNBLOCK for SIGABRT")
+            return 0
+        if nr == 521:
+            reason = self.failure + b"\0"
+            require((a, b, c, d, e, mu.reg_read(UC_ARM64_REG_X5)) ==
+                    (35, 6, 0, 0, self.page + 40, 0x40) and mu.mem_read(e, len(reason)) == reason,
+                    "unexpected libignition abort reason")
+            mu.emu_stop()
+            return None
+        if nr == 345:
+            require(mu.mem_read(a, 2) == b"/\0" and self.root_error == 25, "unexpected statfs64 fallback")
+            if self.stats:
+                mu.mem_write(b, pair_stats(8 if self.cache else 7))
+                return 0
+            return -45
         if nr == 242:
             require(mu.mem_read(a, 2) == b"/\0" and b == 0x40084a6a and not d and
                     self.top - 0x100000 <= c <= self.top - 8, "unexpected root device query")
-            return -45
+            return -self.root_error
         if nr == -10:
             require((a, c, d) == (0x103, 0x4000, 1) and self.top - 0x100000 <= b <= self.top - 8,
                     "unexpected failure allocation")
@@ -283,10 +424,9 @@ class Ignition:
                         b"ignition level    : 0x5" in self.output, "unexpected ignition log")
                 return -2
             if slot == 7:
-                require(b"failed to query root device status: 45" in mu.mem_read(self.page, 0x4000),
+                require(self.failure in mu.mem_read(self.page, 0x4000),
                         "missing root device status failure")
-                mu.emu_stop()
-                return None
+                return -2  # no early failure-blob sysctl
             data = {0: self.oid, 3: self.env_oid, 5: self.target_oid}[slot]
         else:
             oid = {1: self.oid, 4: self.env_oid, 6: self.target_oid}[slot]
@@ -294,7 +434,7 @@ class Ignition:
             if slot == 4:
                 return -22
             # v28 ADT target-type, with no chosen/osenvironment value.
-            data = CATALOG_ARGS.encode() + b"\0" if slot == 1 else b"D22\0"
+            data = self.command.encode() + b"\0" if slot == 1 else b"D22\0"
         require(len(data) <= capacity, "sysctl result too large")
         mu.mem_write(c, data)
         mu.mem_write(d, struct.pack("<Q", len(data)))
@@ -302,7 +442,7 @@ class Ignition:
 
 
 def check(images, slide, executable, region_errno=None, path_case="normal", shift=12, missing=None,
-          occupied=None):
+          occupied=None, command=CATALOG_ARGS, root_error=25, stats=False, cache=None):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     map_image(cpu, images["/sbin/a8launchd"], 0)
     start, const = map_image(cpu, images["/usr/lib/dyld"], slide)
@@ -343,7 +483,10 @@ def check(images, slide, executable, region_errno=None, path_case="normal", shif
     prefix = len(expected)
     if occupied is not None:
         require(missing == 103, "ignition requires both missing-policy results")
-        ignition = Ignition(top, occupied)
+        require(root_error in (25, 45), "unsupported root status fixture")
+        require(not stats or (command == PAIR_ARGS and root_error == 25), "stats require pair and ENOTTY")
+        require(cache is None or (stats and len(cache) == 393216), "invalid cache fixture")
+        ignition = Ignition(top, occupied, command, root_error, stats, region_errno, cache)
         expected += tuple(n for n, _ in ignition.calls)
     traps = []
 
@@ -432,9 +575,19 @@ def check(images, slide, executable, region_errno=None, path_case="normal", shif
     require(tuple(traps) == expected, f"incomplete trace {traps}")
     pc = cpu.reg_read(UC_ARM64_REG_PC) - slide - 4
     if occupied is not None:
-        require(pc == 0x656a4, "unexpected ignition stop")
+        if cache:
+            require(pc == 0xfa9c, "unexpected fcntl position")
+            print(f"{executable.decode()} {slide:#x} shift {shift} errno {region_errno} {path_case} "
+                  f"stdio occupied={occupied}, ignition complete, pread 16K, F_ADDFILESIGS_RETURN +{pc:#x}")
+            return
+        if stats:
+            require(pc == 0x652f0, "unexpected cache openat location")
+            print(f"{executable.decode()} {slide:#x} shift {shift} errno {region_errno} {path_case} "
+                  f"stdio occupied={occupied}, ignition complete, cache directory ENOENT, openat +{pc:#x}")
+            return
+        require(pc == 0x64ee0, "unexpected ignition stop")
         print(f"{executable.decode()} {slide:#x} shift {shift} errno {region_errno} {path_case} "
-              f"stdio occupied={occupied}, libignition root status ENOTSUP, failure report at +{pc:#x}")
+              f"stdio occupied={occupied}, libignition root errno {root_error}, abort 35/6 at +{pc:#x}")
         return
     require(pc == (0x6798 if region_errno is None else 0x1011c), "unexpected trap position")
     msg = ("mprotect(__DATA_CONST, read)" if region_errno is None else
@@ -454,7 +607,11 @@ def main():
     parser.add_argument("--adt", type=Path, help="v28 A8 tree with target-type and chosen inputs")
     parser.add_argument("--ignition", action="store_true",
                         help="trace missing-policy responses through the MockFS failure report")
+    parser.add_argument("--catalog", type=Path, help="local 20H392 HFSX with the runtime caches")
     args = parser.parse_args()
+    cache = None
+    if args.catalog and not args.ignition:
+        parser.error("--catalog requires --ignition")
     if args.ignition:
         args.missing_sandbox = True
         if not args.adt or not args.adt.is_file():
@@ -469,8 +626,20 @@ def main():
                 all(key != "osenvironment" for key, _, _ in chosen.props), "unexpected A8 platform inputs")
     if args.missing_sandbox and not args.kernel:
         parser.error("--missing-sandbox and --ignition require --kernel")
+    command, stats = CATALOG_ARGS, False
     if args.kernel:
-        missing = check_kernel(args.kernel.read_bytes(), args.ignition)
+        data = args.kernel.read_bytes()
+        missing = check_kernel(data, args.ignition)
+        if args.ignition and pair_capable(data):
+            command = PAIR_ARGS
+            stats = b"v61 PID 1 statfs64 OK\0" in data
+            print("Using the v60 two-file boot arguments for kern.bootargs")
+    if args.catalog:
+        if not stats or b"v62 main cache header 16K read\0" not in data:
+            parser.error("--catalog requires the v62 cache reader")
+        from check_jackpotlte_cache_reads import Catalog, cache_members
+        with args.catalog.open("rb") as image:
+            cache, _, _ = cache_members(Catalog(data, image))
     images = {}
     for path, (size, sha) in IOS16_FILES.items():
         source = args.ios_bin / ("dyld" if path == "/usr/lib/dyld" else "launchd")
@@ -490,7 +659,15 @@ def main():
                                 check(images, slide, executable, error, case, shift, missing)
                             if args.ignition:
                                 for occupied in (False, True):
-                                    check(images, slide, executable, error, case, shift, missing, occupied)
+                                    for root_error in (25, 45):
+                                        check(images, slide, executable, error, case, shift, missing,
+                                              occupied, command, root_error)
+                                    if stats and executable == b"/sbin/launchd" and case != "unsupported":
+                                        check(images, slide, executable, error, case, shift, missing,
+                                              occupied, command, 25, stats=True)
+                                        if cache:
+                                            check(images, slide, executable, error, case, shift, missing,
+                                                  occupied, command, 25, stats=True, cache=cache)
 
 
 if __name__ == "__main__":
