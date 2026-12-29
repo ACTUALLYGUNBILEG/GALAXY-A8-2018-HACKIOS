@@ -124,6 +124,220 @@ a8_scanout_last_row(uint32_t *pixels, uint32_t length, int compare)
 """, before=True)
 
 
+def add_pair(tree):
+    """Optional virtual md0 with separate, immutable launchd and dyld extents."""
+    base = "bsd/miscfs/mockfs/"
+    patch(tree, base + "mockfs_fsnode.h", [
+        ("\tMOCKFS_FILE\n};", """\tMOCKFS_FILE,
+	MOCKFS_SBIN, MOCKFS_USR, MOCKFS_LIB, MOCKFS_DYLD
+};
+
+/* Logical sizes are the original arm64 Mach-O lengths. Each extent
+ * includes its own zero tail to the next user page. */
+#define A8_INIT_SIZE 541600U
+#define A8_DYLD_SIZE 922912U
+#define A8_DYLD_OFF  557056U
+#define A8_PAIR_SIZE 1490944U"""),
+        ("\tmount_t                mnt;", "\tuint8_t                pair;\n\tmount_t                mnt;"),
+        ("\tstruct mockfs_fsnode * child_b; /* TEMPORARY */",
+         "\tstruct mockfs_fsnode * child_b; /* TEMPORARY */\n\tstruct mockfs_fsnode * child_c;"),
+    ])
+    patch(tree, base + "mockfs_fsnode.c", [
+        ("case MOCKFS_DEV:\n\t\tbreak;", """case MOCKFS_DEV:
+	case MOCKFS_SBIN:
+	case MOCKFS_USR:
+	case MOCKFS_LIB:
+		break;
+	case MOCKFS_DYLD:
+		new_size = A8_DYLD_SIZE;
+		break;"""),
+        ("if (!fsnp || (((mockfs_mount_t)fsnp->mnt->mnt_data)->mockfs_root == fsnp))",
+         "if (!fsnp || (fsnp->mnt->mnt_data && ((mockfs_mount_t)fsnp->mnt->mnt_data)->mockfs_root == fsnp))"),
+        ("\tif (fsnp->parent) {", """\tif (fsnp->child_c && (rvalue = mockfs_fsnode_destroy(fsnp->child_c))) {
+		return rvalue;
+	}
+	if (fsnp->parent) {"""),
+        ("\t\tparent->child_b = child;", """\t\tparent->child_b = child;
+		child->parent = parent;
+	} else if (!parent->child_c) {
+		parent->child_c = child;"""),
+        ("\t\tparent->child_b = NULL;", """\t\tparent->child_b = NULL;
+		fsnp->parent = NULL;
+	} else if (parent->child_c == fsnp) {
+		parent->child_c = NULL;"""),
+        ("\t\t*child = parent->child_b;", """\t\t*child = parent->child_b;
+	} else if (parent->child_c && parent->child_c->type == type) {
+		*child = parent->child_c;"""),
+        ("(fsnp->type == MOCKFS_FILE) ? VREG : VDIR;",
+         "(fsnp->type == MOCKFS_FILE || fsnp->type == MOCKFS_DYLD) ? VREG : VDIR;"),
+    ])
+    patch(tree, base + "mockfs_vfsops.c", [
+        ("#include <mach-o/fat.h>", """#include <mach-o/fat.h>
+#include <arm64/sweet_early.h>
+#include <pexpert/pexpert.h>"""),
+        ("int\nmockfs_mountroot(mount_t mp,", """static int
+a8_pair_header(vnode_t vp, uint32_t offset, uint32_t kind)
+{
+	buf_t bp = NULL;
+	struct mach_header_64 h;
+	int error;
+	if (vp->v_specsize != DEV_BSIZE && vp->v_specsize != 4096) {
+		return EINVAL;
+	}
+	error = (int)buf_meta_bread(vp, offset / vp->v_specsize, DEV_BSIZE, NOCRED, &bp);
+	if (!error) {
+		memcpy(&h, (const void *)buf_dataptr(bp), sizeof(h));
+		if (h.magic != MH_MAGIC_64 || h.cputype != CPU_TYPE_ARM64 ||
+		    h.cpusubtype != 0 || h.filetype != kind) {
+			error = EINVAL;
+		}
+	}
+	if (bp) {
+		buf_markinvalid(bp);
+		buf_brelse(bp);
+	}
+	return error;
+}
+
+/* Only the explicit two-file boot may use this layout. Validate the
+ * virtual memory device and both headers before allocating any nodes. */
+static int
+a8_pair_mount(mount_t mp, vnode_t vp)
+{
+	dk_memdev_info_t info = { 0 };
+	mockfs_fsnode_t nodes[MOCKFS_DYLD + 1] = { 0 };
+	static const uint8_t parent[] = {
+		[MOCKFS_DEV] = MOCKFS_ROOT, [MOCKFS_SBIN] = MOCKFS_ROOT,
+		[MOCKFS_USR] = MOCKFS_ROOT, [MOCKFS_LIB] = MOCKFS_USR,
+		[MOCKFS_FILE] = MOCKFS_SBIN, [MOCKFS_DYLD] = MOCKFS_LIB
+	};
+	int error = VNOP_IOCTL(vp, DKIOCGETMEMDEVINFO, (caddr_t)&info, 0, NULL);
+	if (error || !info.mi_mdev || info.mi_phys || info.mi_size != (A8_PAIR_SIZE >> 12) ||
+	    vp != mp->mnt_devvp || vp->v_specdevsize != A8_PAIR_SIZE) {
+		return EINVAL;
+	}
+	error = a8_pair_header(vp, 0, MH_EXECUTE);
+	if (!error) {
+		error = a8_pair_header(vp, A8_DYLD_OFF, MH_DYLINKER);
+	}
+	if (error) {
+		return error;
+	}
+	mockfs_mount_t data = kalloc_type(struct mockfs_mount, Z_WAITOK | Z_ZERO | Z_NOFAIL);
+	data->mockfs_memdev_base = info.mi_base;
+	data->mockfs_memdev_size = info.mi_size;
+	for (unsigned i = 0; i <= MOCKFS_DYLD; ++i) {
+		error = mockfs_fsnode_create(mp, (uint8_t)i, &nodes[i]);
+		if (error) {
+			goto failed;
+		}
+		nodes[i]->pair = 1;
+	}
+	nodes[MOCKFS_FILE]->size = A8_INIT_SIZE;
+	for (unsigned i = 1; i <= MOCKFS_DYLD; ++i) {
+		error = mockfs_fsnode_adopt(nodes[parent[i]], nodes[i]);
+		if (error) {
+			goto failed;
+		}
+	}
+	lck_mtx_init(&data->mockfs_mnt_mtx, &mockfs_mtx_grp, LCK_ATTR_NULL);
+	data->mockfs_root = nodes[MOCKFS_ROOT];
+	mp->mnt_data = (typeof(mp->mnt_data))data;
+	sweet_early_mark(490, "v60 md0 launchd and dyld ready");
+	return 0;
+failed:
+	/* No live vnodes until publication. Detach children before freeing. */
+	for (unsigned i = 1; i <= MOCKFS_DYLD; ++i) {
+		if (nodes[i] && nodes[i]->parent) {
+			mockfs_fsnode_orphan(nodes[i]);
+		}
+	}
+	for (unsigned i = 0; i <= MOCKFS_DYLD; ++i) {
+		if (nodes[i]) {
+			mockfs_fsnode_destroy(nodes[i]);
+		}
+	}
+	kfree_type(struct mockfs_mount, data);
+	return error;
+}
+
+int
+mockfs_mountroot(mount_t mp,"""),
+        ("\tif ((rvalue = mockfs_check_macho(rvp))) {", """\tint a8pair = 0;
+	if (PE_parse_boot_argn("a8pair", &a8pair, sizeof(a8pair))) {
+		rvalue = a8pair == 1 ? a8_pair_mount(mp, rvp) : EINVAL;
+		if (rvalue) {
+			sweet_early_mark(491, "v60 rejected md0 pair");
+		}
+		return rvalue;
+	}
+	if ((rvalue = mockfs_check_macho(rvp))) {"""),
+    ])
+    patch(tree, base + "mockfs_vnops.c", [
+        ("#include <sys/ubc.h>", "#include <sys/ubc.h>\n#include <sys/fcntl.h>"),
+        ("\ttarget_fsnode = NULL;\n", """\ttarget_fsnode = NULL;
+
+	if (fsnode->pair) {
+		static const char *const names[] = {
+			[MOCKFS_DEV] = "dev", [MOCKFS_SBIN] = "sbin", [MOCKFS_USR] = "usr",
+			[MOCKFS_LIB] = "lib", [MOCKFS_FILE] = "launchd", [MOCKFS_DYLD] = "dyld"
+		};
+		*vpp = NULL;
+		if (op != LOOKUP) {
+			return EROFS;
+		}
+		for (unsigned i = 1; i <= MOCKFS_DYLD; ++i) {
+			size_t len = strlen(names[i]);
+			if ((size_t)cnp->cn_namelen == len && !memcmp(cnp->cn_nameptr, names[i], len) &&
+			    !mockfs_fsnode_child_by_type(fsnode, (uint8_t)i, &target_fsnode)) {
+				return mockfs_fsnode_vnode(target_fsnode, vpp);
+			}
+		}
+		return ENOENT;
+	}
+"""),
+        ("VATTR_RETURN(vap, va_mode, VREAD | VWRITE | VEXEC);",
+         "VATTR_RETURN(vap, va_mode, fsnode->pair ? 0555 : (VREAD | VWRITE | VEXEC));"),
+        ("\tblksize = vp->v_mount->mnt_devblocksize;", """\tblksize = vp->v_mount->mnt_devblocksize;
+	if (fsnode->pair) {
+		uint64_t start = fsnode->type == MOCKFS_DYLD ? A8_DYLD_OFF : 0;
+		uint64_t capacity = start ? A8_PAIR_SIZE - A8_DYLD_OFF : A8_DYLD_OFF;
+		if (ap->a_flags & VNODE_WRITE) {
+			return EROFS;
+		}
+		if (vp->v_type != VREG || (fsnode->type != MOCKFS_FILE && fsnode->type != MOCKFS_DYLD) ||
+		    (blksize != DEV_BSIZE && blksize != 4096) || foffset < 0 ||
+		    (uint64_t)foffset >= fsnode->size || foffset % blksize || !bpn || !run) {
+			return EINVAL;
+		}
+		/* Short runs are legal. Never map into the neighbouring file. */
+		*bpn = (start + (uint64_t)foffset) / blksize;
+		*run = capacity - (uint64_t)foffset;
+		return 0;
+	}"""),
+        ("int(**mockfs_vnodeop_p)(void *);", """static int
+a8_pair_open(struct vnop_open_args *ap)
+{
+	mockfs_fsnode_t node = (mockfs_fsnode_t)ap->a_vp->v_data;
+	if (!node->pair) {
+		return err_open(ap);
+	}
+	return (ap->a_mode & (FWRITE | O_TRUNC)) ? EROFS : 0;
+}
+
+static int
+a8_pair_close(struct vnop_close_args *ap)
+{
+	mockfs_fsnode_t node = (mockfs_fsnode_t)ap->a_vp->v_data;
+	return node->pair ? 0 : err_close(ap);
+}
+
+int(**mockfs_vnodeop_p)(void *);"""),
+        ("(VOPFUNC) err_open }", "(VOPFUNC) a8_pair_open }"),
+        ("(VOPFUNC) err_close }", "(VOPFUNC) a8_pair_close }"),
+    ])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("xnu_tree", type=Path)
@@ -131,6 +345,7 @@ def main() -> None:
     if not (tree / "osfmk/arm64/start.s").is_file():
         raise SystemExit(f"{tree}: not an XNU source tree")
 
+    add_pair(tree)
     patch(tree, "osfmk/arm64/sweet_early.c", [
         ("""/* The bootstrap TTBR0 maps DECON scanout VA=PA until arm_vm_init. */
 #define A5_FB ((volatile uint32_t *)(uintptr_t)0x67000000)
@@ -559,13 +774,19 @@ sweet_early_map_final(void)
 			int a8_child = p && proc_pid(p) > 1 && proc_ppid(p) == 1 &&
 			    PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) && !strcmp(a8_rd, "a8hfsx");
 			int a8_init = p && proc_pid(p) == 1 &&
-			    PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) && !strcmp(a8_rd, "a8file");
+			    PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) &&
+			    (!strcmp(a8_rd, "a8file") || !strcmp(a8_rd, "md0"));
 			if (a8_init) sweet_early_mark(297, "iOS PID 1 load_dylinker entered");
 			if (a8_child) sweet_early_mark(283, "child load_dylinker entered");
 			ret = load_dylinker(dlp, header->cputype, map, thread, depth,
 			    dyld_aslr_offset, result, imgp);
 			if (a8_init) sweet_early_mark(298, ret == LOAD_SUCCESS ?
-			    "iOS PID 1 dyld mapped" : "iOS PID 1 dyld failed");
+			    "iOS PID 1 dyld mapped" :
+			    ret == LOAD_BADMACHO ? "dyld bad Mach-O" :
+			    ret == LOAD_BADARCH ? "dyld bad architecture" :
+			    ret == LOAD_ENOENT ? "dyld not found" :
+			    ret == LOAD_PROTECT ? "dyld protection error" :
+			    ret == LOAD_IOERROR ? "dyld I/O error" : "iOS PID 1 dyld failed");
 			if (a8_child) sweet_early_mark(284, ret == LOAD_SUCCESS ? "child dyld mapped" :
 			    ret == LOAD_BADMACHO ? "child dyld bad Mach-O" :
 			    ret == LOAD_BADARCH ? "child dyld bad architecture" :
@@ -601,7 +822,10 @@ sweet_early_map_final(void)
 		static int root_mode, first, checked, mapped, aborted;
 		if (!root_mode) {
 			char rd[16] = { 0 };
-			root_mode = PE_parse_boot_argn("rd", rd, sizeof(rd)) && !strcmp(rd, "a8file") ? 1 : -1;
+			int pair = 0;
+			root_mode = PE_parse_boot_argn("rd", rd, sizeof(rd)) &&
+			    (!strcmp(rd, "a8file") || (!strcmp(rd, "md0") &&
+			    PE_parse_boot_argn("a8pair", &pair, sizeof(pair)) && pair == 1)) ? 1 : -1;
 		}
 		if (root_mode == 1) {
 			if (!first) {
@@ -651,6 +875,25 @@ sweet_early_map_final(void)
         ("\terror = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));\n"
          "\tAUDIT_SYSCALL_EXIT(code, proc, uthread, error);\n",
          r"""	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+	/* Observe the first policy calls and root query without changing
+	 * arguments, return values or policy handling. */
+	if (pid == 1 && (code == SYS___mac_syscall || code == SYS_fsctl)) {
+		static unsigned int mac_count, root_seen;
+		int pair = 0;
+		if (PE_parse_boot_argn("a8pair", &pair, sizeof(pair)) && pair == 1) {
+			if (code == SYS___mac_syscall && mac_count < 2) {
+				++mac_count;
+				sweet_early_mark(mac_count == 1 ? 492 : 493, error == ENOPOLICY ?
+				    "v60 MAC syscall ENOPOLICY" : error == 0 ?
+				    "v60 MAC syscall OK" : "v60 MAC syscall error");
+			}
+			if (!root_seen && code == SYS_fsctl && uthread->uu_arg[1] == 0x40084a6aU) {
+				root_seen = 1;
+				sweet_early_mark(494, error == ENOTSUP ? "v60 root status ENOTSUP" :
+				    error == 0 ? "v60 root status returned OK" : "v60 root status error");
+			}
+		}
+	}
 	if (pid == 1 && code == SYS_shared_region_map_and_slide_2_np) {
 		char rd[16] = { 0 };
 		if (PE_parse_boot_argn("rd", rd, sizeof(rd)) && !strcmp(rd, "a8file")) {
@@ -670,7 +913,7 @@ sweet_early_map_final(void)
 	int a8_child = proc_pid(p) > 1 && proc_ppid(p) == 1 &&
 	    PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) && !strcmp(a8_rd, "a8hfsx");
 	int a8_init = proc_pid(p) == 1 && PE_parse_boot_argn("rd", a8_rd, sizeof(a8_rd)) &&
-	    !strcmp(a8_rd, "a8file");
+	    (!strcmp(a8_rd, "a8file") || !strcmp(a8_rd, "md0"));
 	if (a8_child) sweet_early_mark(282, "v41 child execve entered");
 	err = __mac_execve(p, &muap, retval);
 	if (a8_init) sweet_early_mark(299, err == 0 ? "iOS PID 1 exec returned success" :
