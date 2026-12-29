@@ -262,8 +262,115 @@ def check_slide_pages(reader, members, forks, windows):
     print(f"Linked XNU slide checks matched {sampled} pages ({changed} with chains) at 0 and 16 KiB")
 
 
+def check_vnode_tails(reader, members, forks):
+    """Attempt one kernel read per cache tail using the linked vnode callback."""
+    cpu, sym = reader.cpu, reader.sym
+    if "_a8_pair_readlink" not in sym:
+        return
+    expanded = "_a8_hx_vread.seen" in sym
+    io, marks, hooks = {}, [], []
+    node, uio = ARGS + 0x100, ARGS + 0x180
+    active = sym["_a8_hx_active"]
+    entries = sym["_a8_hx_entries"] + 10 * 84
+    old = bytes(cpu.mem_read(entries, len(members)*84))
+    old_active = bytes(cpu.mem_read(active, 1))
+
+    def stub(mu, pc, size, name):
+        a, b, c = (mu.reg_read(reg) for reg in REGS[:3])
+        result = 0
+        if name == "_vnode_fsnode":
+            require(a == node, "unexpected cache vnode")
+            result = io["entry"]
+        elif name in ("_lck_mtx_lock", "_lck_mtx_unlock"):
+            require(a == sym["_jackpotlte_emmc_lock"] and io["locked"] == (name == "_lck_mtx_unlock"),
+                    "unbalanced cache lock")
+            io["locked"] = not io["locked"]
+        elif name == "_sweet_early_mark":
+            marks.append(a)
+        elif name == "_uiomove":
+            require(not io["locked"] and c == uio and 0 < b <= min(io["left"], 512),
+                    "unexpected cache copy")
+            io["data"].extend(mu.mem_read(a, b))
+            io["left"] -= b
+            io["pos"] += b
+        else:
+            require(a == uio, "unexpected uio")
+            result = {"_uio_isuserspace": 0, "_uio_resid": io["left"], "_uio_offset": io["pos"],
+                      "_uio_rw": 0}[name]
+        mu.reg_write(UC_ARM64_REG_X0, result)
+        mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
+
+    blocked = 0
+    try:
+        for name in ("_vnode_fsnode", "_lck_mtx_lock", "_lck_mtx_unlock", "_sweet_early_mark",
+                     "_uiomove", "_uio_isuserspace", "_uio_resid", "_uio_offset", "_uio_rw"):
+            hooks.append(cpu.hook_add(UC_HOOK_CODE, stub, name, begin=sym[name], end=sym[name]))
+        cpu.mem_write(active, b"\1")
+        for index, ((_, header, _), fork) in enumerate(zip(members, forks, strict=True)):
+            start, count = struct.unpack_from("<QQ", header, 40)
+            want = b"".join(reader.read(fork, start + i, 16384) for i in range(0, count, 16384))
+            entry = entries + index * 84
+            cpu.mem_write(entry + 4, fork)
+            io.update(entry=entry, pos=start, left=count, data=bytearray(), locked=False)
+            cpu.mem_write(ARGS, struct.pack("<5Q", 0, node, uio, 0, 0))
+            if count > 16384 and not expanded:
+                try:
+                    reader.invoke("_a8_hx_vread", ARGS)
+                except ValueError as error:
+                    require(str(error) == "_a8_hx_vread returned error 22" and not io["data"],
+                            "unexpected large read failure")
+                    blocked += 1
+                else:
+                    raise ValueError("unexpected large read accepted")
+            else:
+                reader.invoke("_a8_hx_vread", ARGS)
+                require(not io["left"] and not io["locked"] and io["data"] == want, "wrong kernel read")
+        require((blocked, marks) == ((0, [502]) if expanded else (23, [])), "unexpected kernel reads")
+        print(f"Linked VNOP_READ returned {43-blocked} complete tails and rejected {blocked} large reads")
+    finally:
+        for handle in hooks:
+            cpu.hook_del(handle)
+        cpu.mem_write(entries, old)
+        cpu.mem_write(active, old_active)
+
+
+def check_cache_tails(reader, members, forks):
+    """Check the file ranges needed by XNU's vn_rdwr, without interpreting the signatures."""
+    total, maximum, large = 0, 0, 0
+    for (_, header, size), fork in zip(members, forks, strict=True):
+        start, length = struct.unpack_from("<QQ", header, 40)
+        require(start and length and (start | length) % 16384 == 0
+                and start + length == size and length <= 655360, "bad cache tail bounds")
+        # Compute a separate byte reference from HFSX allocation blocks. The
+        # kernel uses its own sector reader and traverses the extent list.
+        ref = bytearray()
+        logical = 0
+        for block, count in struct.iter_unpack(">II", fork[16:]):
+            end = logical + count * 4096
+            if end > start and logical < size:
+                pos = max(start, logical)
+                n = min(size, end) - pos
+                where = block * 4096 + pos - logical
+                require(0 < where <= (16 << 30) - n, "bad reference extent")
+                reader.image.seek(where)
+                ref.extend(reader.image.read(n))
+            logical = end
+        require(len(ref) == length, "short reference extent")
+        for pos in range(0, length, 16384):
+            require(reader.read(fork, start + pos, 16384) == ref[pos:pos + 16384],
+                    "cache tail data mismatch")
+        total += length
+        maximum = max(maximum, length)
+        large += int(length > 16384)
+    print(f"{len(members)} cache tails matched {total} bytes in 16 KiB chunks, "
+          f"{large} larger than one chunk, maximum {maximum} bytes")
+    return total, maximum, large
+
+
 def check(reader):
     main, members, forks = cache_members(reader)
+    require(check_cache_tails(reader, members, forks) == (5783552, 655360, 23), "unexpected cache sizes")
+    check_vnode_tails(reader, members, forks)
     edges = set()
     pages = library_pages(reader, main, members, forks, edges=edges)
     used = {i for i, _ in pages}

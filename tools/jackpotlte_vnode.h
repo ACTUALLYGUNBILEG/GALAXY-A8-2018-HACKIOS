@@ -185,20 +185,42 @@ a8_hx_vlookup(struct vnop_lookup_args *ap)
 	return a8_hx_create(vnode_mount(ap->a_dvp), child, ap->a_vpp);
 }
 
+/* The code-signing path uses vn_rdwr(UIO_SYSSPACE) for one file
+ * tail at a time. The 43 pinned 20H392 caches end in 16 KiB-aligned
+ * ranges up to 640 KiB. Retain the normal ceiling everywhere else.
+ * This only supplies bytes. XNU handles all validation and errors. */
+static bool
+a8_hx_read_size(struct a8_hx_entry *file, uio_t uio, bool user)
+{
+	ssize_t count = uio_resid(uio);
+	if (count < 0) {
+		return false;
+	}
+	if (file < &a8_hx_entries[10] || file >= &a8_hx_entries[53]) {
+		return count <= 4096;
+	}
+	if (count <= 16384) {
+		return true;
+	}
+	uint32_t bytes = a8_be32(file->fork + 4);
+	return !user && count <= 655360 && !((count | bytes) & 16383) && (uint64_t)count < bytes &&
+	       uio_offset(uio) == (off_t)(bytes - (uint32_t)count);
+}
+
 static int
 a8_hx_vread(struct vnop_read_args *ap)
 {
 	struct a8_hx_entry *file = vnode_fsnode(ap->a_vp);
 	uio_t uio = ap->a_uio;
 	uint8_t buf[512];
-	bool cache = file && file >= &a8_hx_entries[10] && file < &a8_hx_entries[53];
+	bool user = uio_isuserspace(uio);
 	if (!a8_hx_active || !a8_hx_isfile(file) || uio_rw(uio) != UIO_READ ||
-	    (uio_isuserspace(uio) && !a8_hx_pid1(ap->a_context)) ||
-	    uio_resid(uio) < 0 || uio_resid(uio) > (cache ? 16384 : 4096)) {
+	    (user && !a8_hx_pid1(ap->a_context)) || !a8_hx_read_size(file, uio, user)) {
 		return EINVAL;
 	}
 	bool header = file == &a8_hx_entries[10] && uio_offset(uio) == 0 &&
 	    uio_resid(uio) == 16384;
+	bool large = uio_resid(uio) > 16384;
 	while (uio_resid(uio)) {
 		size_t done, n = MIN(sizeof(buf), (size_t)uio_resid(uio));
 		lck_mtx_lock(&jackpotlte_emmc_lock);
@@ -214,6 +236,11 @@ a8_hx_vread(struct vnop_read_args *ap)
 	}
 	if (header) {
 		sweet_early_mark(500, "v62 main cache header 16K read");
+	} else if (large) {
+		static bool seen;
+		if (!__atomic_exchange_n(&seen, true, __ATOMIC_RELAXED)) {
+			sweet_early_mark(502, "v63 large kernel cache tail read");
+		}
 	}
 	return 0;
 }

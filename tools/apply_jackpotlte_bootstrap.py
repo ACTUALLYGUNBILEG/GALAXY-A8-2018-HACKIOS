@@ -983,7 +983,10 @@ sweet_early_map_final(void)
 	}
 	if (pid == 1 && code == SYS_shared_region_map_and_slide_2_np) {
 		char rd[16] = { 0 };
-		if (PE_parse_boot_argn("rd", rd, sizeof(rd)) && !strcmp(rd, "a8file")) {
+		int pair = 0;
+		if (PE_parse_boot_argn("rd", rd, sizeof(rd)) &&
+		    (!strcmp(rd, "a8file") || (!strcmp(rd, "md0") &&
+		    PE_parse_boot_argn("a8pair", &pair, sizeof(pair)) && pair == 1))) {
 			sweet_early_mark(303, !error ? "iOS PID 1 cache map returned OK" :
 			    error == EINVAL ? "cache map EINVAL" : error == ENOMEM ?
 			    "cache map ENOMEM" : "cache map other error");

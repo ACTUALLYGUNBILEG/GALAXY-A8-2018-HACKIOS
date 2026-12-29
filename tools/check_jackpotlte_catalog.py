@@ -10,6 +10,41 @@ from check_jackpotlte_emmc import driver_source
 
 
 TEST = r"""
+static unsigned large_tails, total_tail_bytes;
+static void cache_tail(unsigned index, const uint8_t *rec) {
+    struct a8_hx_entry *file = &a8_hx_entries[index + 10];
+    memcpy(file->fork, rec + 88, 80);
+    uint8_t head[64];
+    uint64_t start, length;
+    size_t done;
+    assert(!a8_hx_read(file->fork, 0, head, sizeof(head), &done) && done==sizeof(head));
+    memcpy(&start, head + 40, 8);
+    memcpy(&length, head + 48, 8);
+    assert(start && length && length <= 655360 && start + length == a8_be32(file->fork + 4));
+    static uint8_t tail[655360], expected[655360];
+    assert(!a8_hx_read(file->fork, start, expected, length, &done) && done==length);
+    struct io io = { .pos=start, .count=length, .dest=tail };
+    struct vnop_read_args ap = { file, &io, 1 };
+    io.user = true;
+    if (length > 16384) {
+        unsigned before = reads;
+        assert(a8_hx_vread(&ap) == EINVAL && io.count == length);
+        io.user = false;
+        io.pos--;
+        assert(a8_hx_vread(&ap) == EINVAL);
+        io.pos++;
+        io.count = length-1;
+        assert(a8_hx_vread(&ap) == EINVAL);
+        io.count = 671744;
+        assert(a8_hx_vread(&ap) == EINVAL && reads == before);
+        io.count = length;
+        large_tails++;
+    }
+    io.user = false;
+    assert(!a8_hx_vread(&ap) && !io.count && io.pos == (int64_t)(start+length));
+    assert(!memcmp(expected, tail, length));
+    total_tail_bytes += length;
+}
 static void cache_links(void) {
     const char *dirs[] = {"System", "Library", "Caches", "com.apple.dyld"};
     uint32_t parent = 2, ids[43];
@@ -40,12 +75,15 @@ static void cache_links(void) {
         assert(a8_hx_resolve_link(a8_hx.root, &bad) == EINVAL && reads == before);
         /* Resolve directly from the reusable catalog node, like the vnode. */
         assert(!a8_hx_resolve_link(a8_hx.root, &rec));
+        cache_tail(i, rec);
         ids[i] = a8_be32(rec + 8);
         assert(ids[i] && a8_be32(rec + 44)==2 && a8_be32(rec + 92)>=4096);
         for (unsigned j=0; j<i; j++) assert(ids[j] != ids[i]);
         memset(alias + 44, 255, 4);
         assert(a8_hx_resolve_link(a8_hx.root, &bad) == ENOENT && bad == alias);
     }
+    assert(large_tails == 23 && total_tail_bytes == 5783552 && stage==502 && reports==6);
+    puts("43 kernel cache tails matched, 23 large user reads and invalid lengths rejected");
     puts("43 distinct cache inodes, exact names and malformed aliases OK");
 }
 
@@ -109,6 +147,7 @@ static int trial(const char *path) {
     assert(!emmc_ready && !a8_file_active && !emmc_nsectors);
     if (!result && !flip && !fail) {
         printf("four files OK, %u sector reads\n", reads);
+        assert(stage == 319 && reports == 5);
         ranges();
         cache_links();
     }
@@ -118,7 +157,7 @@ static int trial(const char *path) {
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    assert(!trial(argv[1]) && stage == 319 && reports == 5);
+    assert(!trial(argv[1]) && stage == 502 && reports == 6);
     /* Each offset affects only one host read. The disk remains unchanged. */
     const uint32_t sectors[] = {183682*8, 159446*8, 127542*8, 212871*8, 3049878*8};
     for (unsigned i=0; i<5; i++) {
@@ -156,6 +195,34 @@ def main():
     source = driver_source().replace("static int corrupt;", "static int corrupt; static unsigned flip, pos=8;")
     vnode = Path(__file__).with_name("jackpotlte_vnode.h").read_text(encoding="utf-8")
     source += vnode[vnode.index("static unsigned\na8_hx_cache_index"):vnode.index("/* All callers pass")]
+    source += """
+#undef dev_t
+#undef u_long
+#undef caddr_t
+#include <sys/types.h>
+struct io { int64_t pos, count; uint8_t *dest; bool user; };
+typedef struct io *uio_t;
+struct vnop_read_args { void *a_vp; uio_t a_uio; unsigned a_context; };
+#define vnode_fsnode(vp) (vp)
+#define UIO_READ 0
+#define uio_rw(uio) UIO_READ
+#define uio_isuserspace(uio) ((uio)->user)
+#define uio_resid(uio) ((uio)->count)
+#define uio_offset(uio) ((uio)->pos)
+#define a8_hx_pid1(ctx) ((ctx)==1)
+static bool a8_hx_active = true;
+static int uiomove(const char *data, int count, uio_t uio) {
+    assert(count > 0 && count <= 512 && count <= uio->count);
+    memcpy(uio->dest, data, count);
+    uio->dest += count;
+    uio->pos += count;
+    uio->count -= count;
+    return 0;
+}
+"""
+    source += vnode[vnode.index("static struct a8_hx_entry {"):vnode.index("/* Match the complete")]
+    source += vnode[vnode.index("static bool\na8_hx_mappable"):vnode.index("static bool\na8_hx_pid1")]
+    source += vnode[vnode.index("static bool\na8_hx_read_size"):vnode.index("/* The kernel samples")]
     source = source.replace("if (file_test && !emmc_ready)", "if (lba == flip) out[pos] ^= 255;\n"
                             "        if (file_test && !emmc_ready)")
     with tempfile.TemporaryDirectory() as tmp:
