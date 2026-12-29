@@ -1,8 +1,10 @@
 """Bounds and case-sensitivity tests for linked launch path checks."""
+import plistlib
 import struct
 import unittest
 
-from check_jackpotlte_launch_reads import CACHE, LIMIT, MissingComponent, paths
+from check_jackpotlte_launch_reads import (CACHE, DISPLAY_JOBS, LIMIT, MissingComponent,
+                                           check_display_metadata, paths)
 
 
 class FakeCatalog:
@@ -26,6 +28,60 @@ class FakeCatalog:
     def read(self, fork, offset, size):
         self.reads.append((offset, size))
         return b"x" * (size - int(self.short))
+
+
+class DisplayPrerequisites(unittest.TestCase):
+    def setUp(self):
+        spring, back, running = DISPLAY_JOBS
+        self.files = {
+            "/System/Library/CoreServices/SystemVersion.plist":
+                plistlib.dumps({"ProductVersion": "16.7.16", "ProductBuildVersion": "20H392"}),
+            DISPLAY_JOBS[spring].rsplit("/", 1)[0] + "/Info.plist": plistlib.dumps({
+                "CFBundleIdentifier": "com.apple.springboard", "CFBundleExecutable": "SpringBoard",
+                "NSPrincipalClass": "SpringBoard", "CFBundleSupportedPlatforms": ["iPhoneOS"],
+                "MinimumOSVersion": "16.7", "UIRequiredDeviceCapabilities": ["arm64"],
+                "UIApplicationShowsViewsWhileLocked": True}),
+            "/private/etc/passwd": b"mobile:*:501:501:Test:/var/mobile:/bin/sh\n",
+            "/private/etc/group": b"mobile:*:501:mobile\n",
+        }
+        ports = {spring: ["PurpleSystemAppPort", "com.apple.springboard.services"],
+                 back: ["PurpleSystemEventPort", "com.apple.CARenderServer", "com.apple.iohideventsystem"],
+                 running: ["com.apple.runningboard"]}
+        self.jobs = {}
+        for label, names in ports.items():
+            self.jobs[f"/System/Library/LaunchDaemons/{label}.plist"] = dict(
+                Label=label, RunAtLoad=True, KeepAlive=True, MachServices=dict.fromkeys(names, True),
+                UserName=None if label == running else "mobile")
+        self.app, self.back, _ = self.jobs.values()
+        self.app.update(EmbeddedHomeScreen=True, CFBundleIdentifier="com.apple.springboard")
+        self.app["MachServices"].update({f"test.{n}": {} for n in range(48)})
+
+    def check(self):
+        return check_display_metadata(self.files.__getitem__, self.jobs)
+
+    def test_owners(self):
+        self.assertEqual(self.check()["com.apple.CARenderServer"], "com.apple.backboardd")
+        self.back["MachServices"]["PurpleSystemAppPort"] = True
+        with self.assertRaisesRegex(ValueError, "duplicate service"):
+            self.check()
+
+    def test_bundle(self):
+        self.app["CFBundleIdentifier"] = "test"
+        with self.assertRaisesRegex(ValueError, "bundle and launch"):
+            self.check()
+
+    def test_render_server(self):
+        del self.back["MachServices"]["com.apple.CARenderServer"]
+        with self.assertRaisesRegex(ValueError, "missing service"):
+            self.check()
+
+    def test_account(self):
+        self.files["/private/etc/group"] = b"mobile:*:999:mobile\n"
+        with self.assertRaisesRegex(ValueError, "mobile identity"):
+            self.check()
+        self.files["/private/etc/passwd"] *= 2
+        with self.assertRaisesRegex(ValueError, "duplicate mobile"):
+            self.check()
 
 
 class TestLaunchReads(unittest.TestCase):

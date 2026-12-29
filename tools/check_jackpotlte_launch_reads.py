@@ -6,6 +6,7 @@ working image on the phone. The simulated controller reads a regular file.
 import argparse
 from functools import lru_cache
 import hashlib
+import plistlib
 from pathlib import Path
 import struct
 
@@ -93,6 +94,57 @@ DISPLAY_JOBS = {
 }
 
 
+def check_display_metadata(read_file, entries):
+    """Resolve bundle, service ownership and mobile account in the original image.
+
+    This is an inventory of prerequisites. No jobs or service ports are created.
+    """
+    version = plistlib.loads(read_file("/System/Library/CoreServices/SystemVersion.plist"))
+    require((version.get("ProductVersion"), version.get("ProductBuildVersion")) == ("16.7.16", "20H392"),
+            "unexpected SystemVersion")
+    spring = "com.apple.SpringBoard"
+    back = "com.apple.backboardd"
+    running = "com.apple.runningboardd"
+    # Check that the scheduled program and bundle metadata select the same app.
+    directory, executable = DISPLAY_JOBS[spring].rsplit("/", 1)
+    info = plistlib.loads(read_file(directory + "/Info.plist"))
+    require(info.get("CFBundleIdentifier") == "com.apple.springboard"
+            and info.get("CFBundleExecutable") == executable and info.get("NSPrincipalClass") == executable
+            and info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"] and info.get("MinimumOSVersion") == "16.7"
+            and info.get("UIRequiredDeviceCapabilities") == ["arm64"]
+            and info.get("UIApplicationShowsViewsWhileLocked") is True, "wrong SpringBoard metadata")
+    roles = {spring: {"PurpleSystemAppPort", "com.apple.springboard.services"},
+             back: {"PurpleSystemEventPort", "com.apple.CARenderServer", "com.apple.iohideventsystem"},
+             running: {"com.apple.runningboard"}}
+    owners = {}
+    for label, services in roles.items():
+        job = entries.get(f"/System/Library/LaunchDaemons/{label}.plist", {})
+        require(job.get("Label") == label and job.get("RunAtLoad") is True and job.get("KeepAlive") is True,
+                f"unexpected startup settings for {label}")
+        require(job.get("UserName") == (None if label == running else "mobile"), f"wrong user for {label}")
+        if label == spring:
+            require(job.get("EmbeddedHomeScreen") is True and job.get("CFBundleIdentifier") ==
+                    info["CFBundleIdentifier"], "bundle and launch job disagree")
+        provided = job.get("MachServices")
+        require(isinstance(provided, dict) and services <= provided.keys(), f"missing service for {label}")
+        for name, config in provided.items():
+            require(isinstance(name, str) and name and name not in owners and
+                    (config is True or isinstance(config, dict)), f"invalid or duplicate service for {label}")
+            owners[name] = label
+    require(len(owners) == 54, "unexpected 20H392 display service count")
+
+    def mobile(path):
+        rows = [row.split(b":") for row in read_file(path).splitlines() if row.startswith(b"mobile:")]
+        require(len(rows) == 1, f"missing or duplicate mobile record in {path}")
+        return rows[0]
+
+    account, group = mobile("/private/etc/passwd"), mobile("/private/etc/group")
+    require(len(account) == 7 and account[2:4] == [b"501", b"501"] and account[5] == b"/var/mobile"
+            and len(group) == 4 and group[2] == account[3], "unexpected mobile identity")
+    print("20H392 SpringBoard bundle, mobile UID/GID 501 and 54 display service declarations matched")
+    return owners
+
+
 def check_display_jobs(reader, entries, program):
     """Static prerequisites only. No launchd job is submitted to the host."""
     main, members, forks = cache_members(reader)
@@ -135,6 +187,7 @@ def main():
         require((len(jobs), len(programs)) == (532, 524), "unexpected job inventory")
         print(f"Linked ARM64 catalog, {len(jobs)} jobs, {len(programs)} paths, {reader.sectors} sectors")
         if args.display:
+            check_display_metadata(read_file, jobs)
             check_display_jobs(reader, jobs, program)
         if args.programs:
             require(args.os_tar.name == "os-root.tar", "expected staging/os-root.tar")
