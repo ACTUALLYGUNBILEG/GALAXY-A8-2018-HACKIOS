@@ -4,7 +4,11 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
-**[v58 installed on the SM-A530N](docs/bringup-plan.md#v58-installation).** BOOT readback passed and the phone accepted the reboot. The [screen result](docs/bringup-plan.md#v58-screen-guide) is pending. Stage 477 would establish panel discovery. The current kernel denies display client access. Apple launchd, SpringBoard and a lock screen remain unverified.
+**[v63 installed on the SM-A530N](docs/bringup-plan.md#v63-installation).** TWRP verified BOOT and ADB accepted the reboot. The screen result is pending. This trial attempts to launch the original iOS 16.7.16 launchd and dyld from a private RAM disk. It replaces the diagnostic heartbeat. Look for [490, 297–304 and 492–502](docs/bringup-plan.md#v62-cache-lookup). The [PC results](docs/bringup-plan.md#v63-pc-results) cover all 43 cache file tails. The [service files](docs/bringup-plan.md#v63-service-files) still need an integrated root before SpringBoard can start.
+
+**[v59 passed full-frame readback on the SM-A530N](docs/bringup-plan.md#v59-device-result).** The A8 reported 479, 480 and 270. The static diagnostic also confirmed that the kernel has no registered Sandbox or AMFI policy.
+
+**[v58 passed panel discovery on the SM-A530N](docs/bringup-plan.md#v58-device-result).** Stages 471, 477 and 270 confirm row readback, an active A8Display match for IOMobileFramebuffer and the diagnostic heartbeat. Apple launchd, SpringBoard and lock-screen rendering remain unverified.
 
 **[v57 passed the A8 display row check](docs/bringup-plan.md#v57-device-result).** The SM-A530N reported 453, 471 and 270. The kernel started A8Display, transferred an unchanged row and verified the framebuffer bytes. There is no evidence of an iOS compositor or lock screen yet.
 

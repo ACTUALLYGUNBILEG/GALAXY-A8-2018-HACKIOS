@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with the [v58 installation](#v58-installation), [v58 screen guide](#v58-screen-guide), [v58 panel queries](#v58-panel-queries), [IOSurface test](#v58-iosurface-test-on-the-pc), [v58 loader trace](#v58-loader-trace), [v57 device result](#v57-device-result), [v57 installation](#v57-installation), [v57 screen guide](#v57-screen-guide), [v57 display service](#v57-a8-display-service), [v56 device result](#v56-device-result), [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with [v63 installation](#v63-installation), [v63 cache reads](#v63-cache-reads), [v62 cache lookup](#v62-cache-lookup), [v61 filesystem statistics](#v61-filesystem-statistics), the [v60 loader trial](#v60-loader-trial), [v59 device result](#v59-device-result), [Ignition trace](#v59-ignition-trace-on-the-pc), [v58 device result](#v58-device-result), [v58 installation](#v58-installation), [v58 screen guide](#v58-screen-guide), [v58 panel queries](#v58-panel-queries), [IOSurface test](#v58-iosurface-test-on-the-pc), [v58 loader trace](#v58-loader-trace), [v57 device result](#v57-device-result), [v57 installation](#v57-installation), [v57 screen guide](#v57-screen-guide), [v57 display service](#v57-a8-display-service), [v56 device result](#v56-device-result), [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -3325,8 +3325,267 @@ image and unchanged tail. The local readback
 
 The linked reader sampled 1,397 blocks before installation and again
 after unmounting /data. The final partition and clean filesystem checks
-passed. ADB accepted the reboot and disconnected. The phone's
-[screen result](#v58-screen-guide) remains pending.
+passed. ADB accepted the reboot and disconnected. See the [device result](#v58-device-result).
+
+#### v58 device result
+
+The December 28 photos show stages 453, 471, 477 and 270 in the
+wrapped log. The running iPhoneOS kernel started A8Display, verified
+the transferred row and found the active driver through the
+IOMobileFramebuffer class. The diagnostic resumed its heartbeat.
+The test never opens a display connection or submits a compositor
+frame. It cannot establish a visible refresh or client access.
+
+The earlier result at 361 still means the region query returned
+`ENOMEM`. All 51 private mappings and the 173-segment survey passed.
+The kernel reported Sandbox absent at 379. The SpringBoard check at
+455 read and verified the file. The Mach call at 462 ran in the
+project's diagnostic PID 1. No Apple service startup is visible.
+
+### v59 full frame and policy inventory
+
+[Build 95](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52311099446)
+compiled `430e9e2`. The validated A530N BOOT image was 16,736,272 bytes.
+TWRP checked the 16 GiB HFSX copy and wrote only BOOT. The full readback
+matched the new image and the unchanged partition tail.
+
+| Local recovery file | SHA-256 |
+|---|---|
+| `outputs/jackpotlte-xnu-v59-iphoneos-surface-twrp.zip` | `27ad96ba391f51f0f947b5eeba6e086f92153487563905ea6d5a37d95ed5f32f` |
+| `outputs/jackpotlte-xnu-v59-iphoneos-surface.img` | `f739fcf16ee1b1e799182d976455d1ffe3641f83c3b5af5e2d965e0a7f1a2682` |
+| `outputs/jackpotlte-v59-boot-32MiB-readback.img` | `5bb4d71c5af7c8bdb01011a4bb756f4994ece697b156d118154ec2aa8fe714ff` |
+
+#### v59 device result
+
+The December 29 photos IMG_1736 and IMG_1737 show 471, 477, 479,
+480 and 270. The kernel captured the existing console into a 9,666,560-byte
+IOKit buffer with a 4,352-byte stride, transferred all 1,080 × 2,220
+visible pixels to the 4,320-byte-stride framebuffer and checked the
+result. The console stayed intact and the diagnostic resumed its
+heartbeat. This establishes full-frame memory transfer. Visible panel
+refresh, an IOSurface client and composition remain unverified.
+
+Stage 361 reported `ENOMEM` on the system region query. Private mappings
+passed through 370. The kernel reported no Sandbox or AMFI registration
+at 379 and 487. The static PID 1 completed the SpringBoard file check
+(455), Mach task query (462) and startup tests (453). Reading the file
+does not start SpringBoard.
+
+#### v59 Ignition trace on the PC
+
+Run `python tools/check_jackpotlte_dyld.py work/v41 --kernel KERNEL --ignition --adt ADT`
+with the local pinned binaries, kernel and v28 ADT. The ARM64 trace
+starts the 20H392 loader at offset `0x151b0` with a synthetic stack.
+It checks the linked MAC dispatcher and reconstructs the early sysctl
+list for XNU's name lookup. Both policy calls return `ENOPOLICY` in the
+missing-policy fixtures. The static registry lacks the IMG4 Ignition
+and failure blob keys. Dynamic driver registrations may differ.
+
+With the A8 target D22 and an empty OS environment, libignition queries
+`fsctl("/", 0x40084a6a, …, 0)`. The linked `fsctl_internal` and
+`VNOP_IOCTL` return 25 (`ENOTTY`) for the 64-bit fixture before reaching
+the MockFS handler. The loader then calls `statfs64("/")`. MockFS has no
+`vfs_getattr` callback, so the fixture returns 45 (`ENOTSUP`). The expected
+reason is `statfs failed: 45`. A second fixture models the direct
+`err_ioctl` reply of 45 and gets `failed to query root device status: 45`
+without the fallback. In both cases, after an unsuccessful failure report,
+the loader unblocks SIGABRT and calls `abort_with_payload` at offset
+`0x64ee0`, namespace 35 (`OS_REASON_LIBIGNITION`), code 6. All 96
+combinations per reply reached that call. The harness stops before
+dispatching the abort. These are predictions for the phone.
+
+### v60 loader trial
+
+The opt-in `a8pair=1` mode uses the existing XNU virtual md0 path.
+It provides the original 20H392 launchd and dyld as two distinct,
+read-only regular files with independent sizes, vnode identities and
+16 KiB-aligned extents. The diagnostic mode remains available with
+the CI executable and the original command. The private disk and any
+BOOT or ZIP containing it must stay local.
+
+| Stage | Meaning |
+|---|---|
+| 490 or 491 | The virtual disk and both headers were accepted or rejected. |
+| 297 and 298 | XNU entered the dynamic loader path and reported the mapping result. |
+| 310, 311, 312 and 299 | Read the activation, signature, process transition and exec results individually. The first missing init candidate can return ENOENT. |
+| 300 and 301 | PID 1 entered a BSD syscall and requested shared-region status. |
+| 492 and 493 | The first two MAC syscall results. The PC trace predicts Sandbox and AMFI in that order. |
+| 494 | The loader's root-device status request returned. Record the actual result. |
+| 304 | PID 1 requested an abort. Capture the panic reason, namespace and code. |
+
+The two-file boot has no diagnostic heartbeat. The secondary eMMC catalog
+is read-only and no-exec. The RAM root has no system library tree, shared
+cache, launch services or SpringBoard. This isolates the first loader
+failure before an integrated system boot. It leaves filesystem root
+authentication, policy return values, code signing and the user binaries
+unchanged.
+
+### v61 filesystem statistics
+
+[Build #97](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52483856945)
+adds a filesystem statistics callback for the two-file RAM disk. The
+original diagnostic mount still returns `ENOTSUP`. The new path reports
+364 allocated 4 KiB blocks, 16 KiB preferred transfers, seven nodes and
+zero free space. The linked XNU test compared all 2,168 bytes of the
+`statfs64` result. Both 512-byte and 4 KiB device sectors passed the
+memory-disk size query, 12 mount cases and 359 pages of file data.
+
+The 20H392 dyld trace on the PC printed `ignition sequence complete`
+in 32 cases with the new statistics and the expected `ENOTTY` response.
+It then tried to open the missing cache directory and requested the main
+cache by relative path. The trace uses synthetic process state and syscall
+responses. The binaries are original. Builds #96 and #97 were PC trials.
+
+### v62 cache lookup
+
+[Build #98](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52486142811)
+adds an eighth node. The RAM disk's `/System` symlink resolves through
+namei to `/dev/a8hx/System` after the read-only catalog self-test. PID 1
+can open the dyld cache directory for reading and issue a 16 KiB pread
+on cache files. Other file reads remain limited to 4 KiB. Catalog writes
+and executable mappings are still denied. The loader and launchd live on
+md0, separate from the catalog.
+
+| Stage | Observation to record |
+|---|---|
+| 490 / 491 | RAM disk accepted / rejected. Check 348 for the separate catalog. |
+| 297–300 | Entry into dyld loading, its mapping result, exec result and first syscall. |
+| 492 / 493 | Actual results of the first two MAC calls. |
+| 494 / 495 | Root status query and subsequent statfs64. The expected pair is ENOTTY then OK. |
+| 496 | First open after statfs64, expected to be the root directory. |
+| 498 then 497 | The catalog open callback ran, then the system call for the cache directory returned. Record both. |
+| 499 / 500 | The main cache opened and the full 16 KiB header was read. |
+| 501 | First F_ADDFILESIGS_RETURN result after directory lookup. It does not establish that all caches passed. |
+| 302 / 304 | A cache mapping was requested / PID 1 requested an abort. Record the exact panic and any reason text. |
+
+The two-file trial replaces the diagnostic PID 1. A missing stage 270 is
+expected. Record both ends of the wraparound console. A mapped loader,
+a successful read or even a successful first signature request alone
+cannot establish that launchd reached its entry point or started services.
+
+#### Reproducing the private loader tests
+
+Keep the local 20H392 executables, md0, HFSX file and resulting packages
+outside Git. The pair builder checks the size and SHA-256 of each file,
+and aligns both extents to 16 KiB with zero fill. The result is 1,490,944
+bytes with SHA-256
+`f6d78cae6e58a84802acdbf45a0fcbeb704aadeffac39f7dfe9acd21be26a7e6`.
+Use the v28 ADT and the exact command line printed by the builder.
+
+```sh
+python tools/jackpotlte_pair.py work/v41 PRIVATE.md0
+python tools/mkpayload_jackpotlte.py KERNEL ADT PRIVATE.payload --cmdline "debug=0x14 cpus=1 keepsyms=1 rd=md0 emmcprobe=3 emmcpart=BOOT a8catalog=1 a8pair=1" --ramdisk PRIVATE.md0
+python tools/a530n_boot.py pack BASE LOADER PRIVATE.img --ramdisk PRIVATE.payload
+python tools/check_jackpotlte_pair.py KERNEL PRIVATE.img work/v41
+python tools/check_jackpotlte_dyld.py work/v41 --kernel KERNEL --ignition --adt ADT --catalog HFSX
+python tools/check_jackpotlte_cache_reads.py KERNEL HFSX
+```
+
+`BASE` and `LOADER` are the v34 devfs BOOT and shim. Use the local
+`ios16-root-ro-test.img` as `HFSX`. The ARM64 tests use simulated kernel
+services. The dyld trace stops at the signature request and compares
+its descriptor against the real main cache header. The syscall observer
+test supplies artificial return values separately. These tests do not
+validate signatures or establish that dyld ran on the phone.
+
+### v63 cache reads
+
+[Build #99](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52533019644)
+uses kernel source `a7d3563688082cfb83fd66ed16f03c4a9120180c`. Use
+the [v62 loader procedure](#reproducing-the-private-loader-tests)
+and the [v62 stage table](#v62-cache-lookup) with two additions.
+
+* 502 appears once on the first completed kernel cache read larger than
+  16 KiB. It can precede 501 because the read runs inside the request.
+* 303 reports the result of the shared-region mapping call on md0 as
+  well as the older file-backed root. Record the exact text with 302.
+
+The 43 original cache files contain 5,783,552 bytes of trailing data
+requested by XNU during file validation. When exercised on the PC, the
+linked v62 vnode accepted 20 such requests and rejected 23 with EINVAL.
+v63 permits a larger read only for a kernel buffer on a cache vnode,
+with a 16 KiB aligned range ending at EOF and a maximum of 655,360 bytes.
+The 16 KiB limit for reads from user space and 4 KiB limit for unrelated
+files still apply. XNU decides whether to accept the bytes it receives.
+
+The md0 test checks the Mach-O file types, iOS target, dynamic linker
+path, segment boundaries and last byte of each file against its padded
+extent. The separate PC image with original launch configuration matched
+537 files and 532 job definitions in the OS archive. SpringBoard,
+backboardd and runningboardd together reference 1,009 cache images.
+The phone still uses the existing secondary catalog with read-only,
+noexec access. Those jobs are outside the current md0 namespace.
+
+#### v63 PC results
+
+The linked v63 `VNOP_READ` returned all 43 complete tails, totalling
+5,783,552 bytes, and raised 502 once. The separate reference read
+compared those bytes with the HFSX extents. Slide tests covered 246
+pages, including 227 chain pages. The original dyld reached its first
+`F_ADDFILESIGS_RETURN` at offset `0xfa9c` in 32 emulated cases with
+the cache present. Emulation stops at that request.
+
+The linked `shared_region_check_np` and `vm_shared_region_start_address`
+ran with synthetic task, lock and user-copy callbacks. A missing region
+returned EINVAL. A region with `sr_first_mapping == -1` returned ENOMEM.
+Two mapped cases returned the base plus the first offset. A copyout
+fault returned EFAULT. The v59 stage 361 result is consistent with an
+empty region and by itself does not establish memory pressure.
+
+The md0 reader checked all 359 file pages under both sector sizes.
+The PC also passed 58 unit tests, 17 isolated installer cases, the
+display transfer test and the syscall observation tests. The results
+describe the linked kernel in emulation. Device evidence is separate.
+
+| Local input or result | SHA-256 |
+|---|---|
+| Build #99 artifact 18150631498 | `5cba43fc236aff370734e858cf48c3aa7806061c117346a1b68d5ef173e8d121` |
+| iPhoneOS kernel | `d37d4e0b9cefa0e8fab193fe72664a15d6c15c8f047019c0451de27c9e244f2b` |
+| Private BOOT, 18,210,832 bytes | `ee97bd81e665bcd2c7960604e87ab308ba6caf3029987fb2c7eaf6dddf064967` |
+| Private v63 TWRP ZIP | `38e699f43997de5b90f6af42dfe8b99754354edf7cf62c000e726100898cda3d` |
+
+#### v63 service files
+
+Run `python tools/check_jackpotlte_launch_reads.py KERNEL REFERENCE OS_TAR --display --programs`
+against the original-launch PC image and `staging/os-root.tar`. The
+check follows the linked HFSX catalog reader. Among 524 distinct paths
+in the original jobs, 520 program files matched, four were absent in
+both the source and image and one program (fusiond) references a required
+library outside the cache. None of those five is one of the three
+display programs.
+
+The original 20H392 SpringBoard bundle identifies the executable and
+principal class as SpringBoard on iPhoneOS. Both SpringBoard and
+backboardd specify the mobile account, UID and GID 501, with home
+`/var/mobile`. The PC checker verifies 54 distinct Mach service
+declarations, including `PurpleSystemAppPort` in SpringBoard,
+`com.apple.CARenderServer` and `com.apple.iohideventsystem` in
+backboardd, and `com.apple.runningboard` in runningboardd. A job
+declaration is separate from a live port. The phone's current md0
+lacks the bundle metadata, account database, launch database and
+helper executables. The secondary catalog exposes only the SpringBoard
+executable for reading.
+
+#### v63 installation
+
+On December 29 the SM-A530N was in TWRP with the verified v59
+partition. The v63 layout test sampled 1,397 p25 blocks before
+installation and again with the actual clean, unmounted filesystem.
+The installer verified the existing 16 GiB file and wrote only BOOT
+on p12. TWRP reported success. A separate readback of all 33,554,432
+bytes matched the new image followed by the unchanged v59 tail. The
+saved `outputs/jackpotlte-v63-boot-32MiB-readback.img` has SHA-256
+`45b52b377c44df098b581039d71d736bbf0633f8af0a9844c216306022f804c6`.
+Keep this file and `outputs/jackpotlte-xnu-v63-iphoneos-dyld-twrp.zip`
+private. The [v59 backup and installer](#v59-full-frame-and-policy-inventory)
+remain available locally.
+
+After rechecking the entire partition and filesystem state, ADB
+accepted the reboot and disconnected. There is no post-reboot console
+capture yet. Look at both ends of the screen for the [loader
+stages](#v62-cache-lookup), [502 and 303](#v63-cache-reads) and
+any panic message. A return to the old heartbeat would be unexpected.
+The current trial cannot run a full SpringBoard session.
 
 ### iOS 20H392 root-image preparation
 

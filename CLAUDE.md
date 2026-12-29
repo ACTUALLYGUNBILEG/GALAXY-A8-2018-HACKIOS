@@ -1,25 +1,29 @@
 # Galaxy A8 iOS 16 handoff
 
-## December 28, 2026
+## December 29, 2026
 
-The SM-A530N (`jackpotlte`, Exynos 7885) mounted the full iPhone X
-20H392 HFSX copy from eMMC. **v44 panicked while executing launchd.**
-[Build #79](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/50443288221)
-linked iPhoneOS-targeted XNU 8796.141.3. [v45.1 passed on the A8](docs/bringup-plan.md#v451-device-result)
-with the project's static PID 1 on MockFS. It cannot mount the HFSX copy.
-December 31 is a target.
-There is no device evidence of Apple services or SpringBoard running.
+The target is an iOS 16 lock screen on the SM-A530N (`jackpotlte`,
+Exynos 7885). The last photographed result is v59. No photo has
+established service startup or a SpringBoard frame.
 
-### v58 hardware test
+### Current hardware result
 
-**[v58 installed on the SM-A530N](docs/bringup-plan.md#v58-installation).** BOOT readback passed and the phone accepted the reboot. The [screen result](docs/bringup-plan.md#v58-screen-guide) is pending. Stage 477 would establish panel discovery. The current kernel denies display client access. Apple launchd, SpringBoard and a lock screen remain unverified.
+**[v63 installed on the SM-A530N](docs/bringup-plan.md#v63-installation).** TWRP verified BOOT and ADB accepted the reboot. The screen result is pending. This trial attempts to launch the original iOS 16.7.16 launchd and dyld from a private RAM disk. It replaces the diagnostic heartbeat. Look for [490, 297–304 and 492–502](docs/bringup-plan.md#v62-cache-lookup). The [PC results](docs/bringup-plan.md#v63-pc-results) cover all 43 cache file tails. The [service files](docs/bringup-plan.md#v63-service-files) still need an integrated root before SpringBoard can start.
 
-Capture 471, 477 or 478, and 270 in the wrapped log. Keep the
+**[v59 passed full-frame readback on the SM-A530N](docs/bringup-plan.md#v59-device-result).** The A8 reported 479, 480 and 270. The static diagnostic also confirmed that the kernel has no registered Sandbox or AMFI policy.
+
+Keep the [verified v59 BOOT files](docs/bringup-plan.md#v59-full-frame-and-policy-inventory) available for recovery.
+
+### v58 hardware result
+
+**[v58 passed panel discovery on the SM-A530N](docs/bringup-plan.md#v58-device-result).** Stages 471, 477 and 270 confirm row readback, an active A8Display match for IOMobileFramebuffer and the diagnostic heartbeat. Apple launchd, SpringBoard and lock-screen rendering remain unverified.
+
+The A8 reported 471, 477 and 270. Keep the
 [v57 readback](docs/bringup-plan.md#v57-installation) for rollback.
 The [v58 loader trace](docs/bringup-plan.md#v58-loader-trace) reaches
 an AMFI query in emulation. The [IOSurface test](docs/bringup-plan.md#v58-iosurface-test-on-the-pc)
-validates metadata and a full frame on the PC only. The phone still
-has the static diagnostic and the same secondary read-only image.
+validates metadata and a full frame on the PC only. The v58 test used the
+static diagnostic and the secondary read-only image.
 
 ### v57 hardware result
 
