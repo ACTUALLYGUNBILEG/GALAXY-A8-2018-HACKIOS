@@ -128,7 +128,7 @@ def main():
     root = disk.read_bytes()
     require((CONTROL in kernel.read_bytes()) == md0, "kernel and root mode disagree")
     if args.pair:
-        from jackpotlte_pair import DYLD_OFFSET, check_pair, check_payload
+        from jackpotlte_pair import DYLD_OFFSET, FDT_START, FDT_END, check_fdt_gap, check_pair, check_payload
         check_pair(root)
         require(args.diag.read_bytes() == root[:IOS16_FILES["/sbin/a8launchd"][0]],
                 "expected the original 20H392 launchd")
@@ -197,10 +197,17 @@ def main():
         verify_slice(image, boot["ramdisk"], root, args.adt.read_bytes())
     if args.pair:
         check_payload(boot["ramdisk"], kernel.read_bytes())
+        check_fdt_gap(boot["ramdisk"])
         linked = kernel.read_bytes()
         trace = [f"v64 {field}\0".encode() in linked for field in
                  ("dyld entry", "main header", "EL0 PC", "FAR", "ESR", "EXC code", "SP", "LR")]
         require(all(trace) or not any(trace), "incomplete PID 1 trace")
+        fixups = [f"v65 {field}\0".encode() in linked for field in (
+            "prefault dyld data", "page CRC", "dyld fixup pages OK", "failed<<8 | mismatch",
+            "x16", "task name", "alloc size", "TLS base", "caller offset")]
+        require(not any(fixups) or (all(fixups) and all(trace)), "incomplete dyld fixup trace")
+        if args.name.startswith(("v65 ", "v66 ")):
+            require(all(fixups), "expected dyld fixup trace")
     if md0:
         mapped = verify_control(boot["ramdisk"], root, tools, command)
     source = "BOOT slice" if args.emmc_root else "md0"
@@ -237,10 +244,19 @@ def main():
                                 read_only_catalog_image_sha256=DIGEST,
                                 launchd=manifest.pop("diagnostic"),
                                 dyld=record(root[DYLD_OFFSET:DYLD_OFFSET + IOS16_FILES["/usr/lib/dyld"][0]]))
+                manifest["initrd_layout"] = {"reserved_start": FDT_START, "reserved_end": FDT_END,
+                                             "md0_source": info["ramdisk_source_offset"]}
                 if all(trace):
                     manifest["pid1_trace"] = {
                         "503": "dyld entry", "504": "main header", "505": "EL0 PC", "506": "FAR",
                         "507": "ESR", "508": "EXC code", "509": "SP", "510": "LR",
+                    }
+                if all(fixups):
+                    manifest["dyld_fixups"] = {
+                        "511": "prefault", "512-516": "mismatched CRC32 by page",
+                        "517": "all five pages matched", "518": "failed<<8 | mismatch",
+                        "519-526": "x16 low word", "527": "task name", "528": "alloc size",
+                        "529": "TLS base", "530-538": "dyld return offsets",
                     }
                 if b"v62 main cache header 16K read\0" in kernel.read_bytes():
                     manifest["secondary_mount"] = {

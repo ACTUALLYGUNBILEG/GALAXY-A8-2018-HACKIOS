@@ -95,13 +95,54 @@ def syndrome(esr):
     return f"{operation}, {status}" + (", FAR invalid" if esr & (1 << 10) else "")
 
 
-def report(directory, entry, header, pc, far, esr, code, sp, lr):
+def text_symbols(image):
+    """Index defined section symbols in the pinned dyld at unslid text offsets."""
+    text = image_layout(image, "dyld")[0][0]
+    pos = 32
+    result = {}
+    for _ in range(struct.unpack_from("<I", image, 16)[0]):
+        cmd, size = struct.unpack_from("<II", image, pos)
+        if cmd == 2:
+            require(size >= 24, "short LC_SYMTAB")
+            table, count, strings, length = struct.unpack_from("<4I", image, pos + 8)
+            require(table + 16 * count <= len(image) and strings + length <= len(image),
+                    "invalid dyld symbol table")
+            for i in range(count):
+                index, kind, section, _, addr = struct.unpack_from("<IBBHQ", image, table + 16 * i)
+                if kind & 0xee != 0xe or not section or not text.contains(addr):
+                    continue
+                start = strings + index
+                end = image.find(b"\0", start, strings + length)
+                require(end >= start, "invalid symbol name")
+                result[addr - text.start] = image[start:end].decode("utf-8")
+        pos += size
+    return result
+
+
+def nearest(symbols, offset):
+    start = max((a for a in symbols if a <= offset), default=None)
+    return "" if start is None else f"  nearest {symbols[start]}+{offset - start:#x}"
+
+
+def call_sites(callers):
+    require(len(callers) <= 9, "expected up to nine dyld return offsets")
+    for i, offset in enumerate(callers, 530):
+        require(4 <= offset < 0x80000 and offset % 4 == 0, f"invalid stage {i} return offset")
+    return [offset - 4 for offset in callers]
+
+
+def report(directory, entry, header, pc, far, esr, code, sp, lr, callers=()):
     images, segments = layout(make_pair(directory), entry, header)
+    symbols = text_symbols(images["dyld"])
+    for stage, site in enumerate(call_sites(callers), 530):
+        print(f"{stage} call at dyld+{site:#x}{nearest(symbols, site)}")
     print(f"EL0 {syndrome(esr)}, exception code {code:#x}")
     for label, address in (("PC", pc), ("FAR", far), ("SP", sp), ("LR", lr)):
         if label == "FAR" and esr & (1 << 10):
             continue
         where, seg, off = locate(segments, address)
+        if seg and seg.image == "dyld" and seg.name == "__TEXT" and label in ("PC", "LR"):
+            where += nearest(symbols, address - seg.start)
         print(f"{label} {address:#x}  {where}")
         if label == "PC" and seg and seg.prot & 4 and off is not None and not pc % 4:
             require(off + 4 <= seg.offset + seg.length, "truncated instruction")
@@ -127,4 +168,6 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path, help="private folder with launchd and dyld")
     for stage, name in enumerate(("entry", "header", "pc", "far", "esr", "code", "sp", "lr"), 503):
         parser.add_argument(name, type=screen_value, help=f"stage {stage}")
+    parser.add_argument("--callers", nargs="+", type=screen_value, default=(),
+                        help="stages 530-538, hex return offsets from one allocation")
     report(**vars(parser.parse_args()))

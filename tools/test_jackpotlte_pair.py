@@ -57,6 +57,31 @@ class PairTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             pair.make_pair(self.path)
 
+    def test_fdt_gap(self):
+        self.assertEqual(pair.pair_source_offset(16 << 20), 17 << 20)
+        with self.assertRaises(ValueError):
+            pair.pair_source_offset((16 << 20) + 1)
+        payload = bytearray(pair.FDT_END) + self.disk + b"tree"
+        struct.pack_into("<8sII", payload, 0, b"SWEETXNU", 1, 2)
+        struct.pack_into("<3Q", payload, 32, len(payload) - 4, 4, 4096 + pair.SIZE)
+        payload[72:680] = PAIR_ARGS.encode().ljust(608, b"\0")
+        struct.pack_into("<4Q", payload, 680, 0, 4096, 752, 4096)
+        struct.pack_into("<4Q", payload, 712, 4096, pair.SIZE, pair.FDT_END, pair.SIZE)
+        pair.check_fdt_gap(payload)
+        pair.check_payload(payload, self.kernel)
+        for field, value in ((32, pair.FDT_START), (40, 5), (696, 712),
+                             (696, pair.FDT_START - 4095), (728, pair.FDT_END - 16)):
+            old = bytes(payload[field:field + 8])
+            struct.pack_into("<Q", payload, field, value)
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                pair.check_fdt_gap(payload)
+            payload[field:field + 8] = old
+        payload[pair.FDT_START:pair.FDT_END] = b"X" * (1 << 20)
+        with self.assertRaises(ValueError):
+            pair.check_fdt_gap(payload)
+        # The shim never uses the bytes overwritten in transit.
+        pair.check_payload(payload, self.kernel)
+
     def test_payload(self):
         payload = bytearray(752) + self.disk
         struct.pack_into("<8sII", payload, 0, b"SWEETXNU", 1, 2)

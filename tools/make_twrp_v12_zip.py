@@ -31,7 +31,8 @@ def render_installer(data, name):
     if CONTROL in data:
         args = parse_boot(data)["ramdisk"][72:680].rstrip(b"\0")
         if args == PAIR_ARGS.encode():
-            from jackpotlte_pair import check_payload
+            from jackpotlte_pair import check_fdt_gap, check_payload
+            check_fdt_gap(parse_boot(data)["ramdisk"])
             check_payload(parse_boot(data)["ramdisk"], data)
         elif not valid_md0_command(data, args):
             raise SystemExit("wrong MockFS diagnostic command")
@@ -89,6 +90,7 @@ def main() -> None:
     if parse_boot(boot_data)["ramdisk"][72:680].rstrip(b"\0") == PAIR_ARGS.encode():
         note = ("Private loader experiment with the original 20H392 launchd and dyld.\n"
                 "The verified 16 GiB /data/a8ios16.img must remain intact. Reboot cleanly.\n"
+                "The physical md0 source follows the Samsung FDT gap at initrd +17 MiB.\n"
                 "Only two executables are present on the RAM root. A panic is possible.\n"
                 "Photograph 490/491, 297-304, 310-313, 492-501 and any panic.\n"
                 "Keep this ZIP private. Restore the v59 BOOT image to resume diagnostics.\n")
@@ -97,6 +99,9 @@ def main() -> None:
         if b"v64 dyld entry\0" in boot_data:
             note += ("Photograph 503-504 (dyld entry and main header) and any 505-510 values\n"
                      "(PC, FAR, ESR, exception code, SP and LR) with the complete panic.\n")
+        if b"v65 prefault dyld data\0" in boot_data:
+            note += ("Capture 511-518 (dyld page checks), 519-526 (trap numbers), 527-529\n"
+                     "(allocation inputs and TLS) and 530-538 (dyld caller offsets).\n")
     elif CATALOG in boot_data:
         note = ("Uses the verified /data/a8ios16.img for four read-only file checks.\n"
                 "Keep /data intact and use a clean TWRP reboot. MockFS remains root.\n"

@@ -213,7 +213,10 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
 
     output = bytearray(SEGMENT_TABLE_OFFSET + 32 * len(payload_segments))
     table: list[tuple[int, int, int, int]] = []
-    for vmaddr, vmsize, segment_data in payload_segments:
+    for index, (vmaddr, vmsize, segment_data) in enumerate(payload_segments):
+        if cmdline == PAIR_ARGS and index == len(payload_segments) - 1:
+            from jackpotlte_pair import pair_source_offset
+            output.extend(bytes(pair_source_offset(len(output)) - len(output)))
         file_offset = len(output)
         output.extend(segment_data)
         output.extend(b"\0" * (-len(output) & 0xF))
@@ -247,6 +250,10 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
         info["ramdisk_physical"] = ramdisk_pa
         info["ramdisk_size"] = ramdisk_size
         info["segments"].append(("__RAMDISK", ramdisk_va, ramdisk_size))
+    if cmdline == PAIR_ARGS:
+        from jackpotlte_pair import check_fdt_gap
+        check_fdt_gap(output)
+        info["ramdisk_source_offset"] = table[-1][2]
     return bytes(output), info
 
 

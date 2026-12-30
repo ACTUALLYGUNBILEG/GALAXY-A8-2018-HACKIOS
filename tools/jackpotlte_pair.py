@@ -12,6 +12,39 @@ PAGE = 16384
 FILES = (("launchd", *IOS16_FILES["/sbin/a8launchd"]), ("dyld", *IOS16_FILES["/usr/lib/dyld"]))
 DYLD_OFFSET, SIZE = 557056, 1490944
 
+# Samsung writes its live FDT inside the Android initrd. The A8 v65
+# trace places it at +16 MiB. Keep a full MiB clear, including growth
+# in /chosen. This concerns source offsets only, never XNU target VAs.
+FDT_START = 16 << 20
+FDT_END = 17 << 20
+
+
+def pair_source_offset(previous_end):
+    if previous_end > FDT_START:
+        raise ValueError("kernel sources reach the Samsung FDT window")
+    return FDT_END
+
+
+def check_fdt_gap(payload):
+    """Reject overlap by any source copied by the v34 shim, including the ADT."""
+    if len(payload) < FDT_END:
+        raise ValueError("missing Samsung FDT gap")
+    magic, version, count = struct.unpack_from("<8sII", payload)
+    tree, tree_size = struct.unpack_from("<QQ", payload, 32)
+    if (magic != b"SWEETXNU" or version != 1 or not 1 < count <= 32 or
+            not tree_size or tree_size > 1 << 20 or tree + tree_size > len(payload)):
+        raise ValueError("bad handoff table or ADT")
+    end = 680 + count * 32
+    for i in range(count - 1):
+        _, _, start, used = struct.unpack_from("<4Q", payload, 680 + 32*i)
+        if start < end or start + used > FDT_START:
+            raise ValueError("kernel source overlaps handoff table, segment or FDT")
+        end = start + used
+    _, size, start, used = struct.unpack_from("<4Q", payload, 680 + 32*(count - 1))
+    if (start != FDT_END or used != SIZE or size != SIZE or start + used != tree
+            or any(payload[end:start])):
+        raise ValueError("expected an unused Samsung FDT window followed by md0")
+
 
 def check_file(data, name, size, digest):
     if len(data) != size or hashlib.sha256(data).hexdigest() != digest:

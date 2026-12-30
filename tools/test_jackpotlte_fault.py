@@ -19,6 +19,25 @@ class FaultTests(unittest.TestCase):
             with self.subTest(raw=raw), self.assertRaises(argparse.ArgumentTypeError):
                 fault.screen_value(raw)
 
+    def test_return_offsets(self):
+        self.assertEqual(fault.call_sites([0x62cf8, 0x5bdc4]), [0x62cf4, 0x5bdc0])
+        for values in ([0], [0x80000], [0x212], [0x100] * 10):
+            with self.assertRaises(ValueError):
+                fault.call_sites(values)
+
+    def test_symbols(self):
+        text = struct.pack("<II16s4Q4I", 25, 72, b"__TEXT", 0x1000, 0x4000, 0, 128, 5, 5, 0, 0)
+        table = struct.pack("<6I", 2, 24, 128, 2, 160, 6)
+        data = (struct.pack("<16xII8x", 2, 96) + text + table +
+                struct.pack("<IBBHQ", 1, 15, 1, 0, 0x1234) +
+                struct.pack("<IBBHQ", 1, 1, 0, 0, 0x1238) + b"\0_foo\0")
+        symbols = fault.text_symbols(data)
+        self.assertEqual(symbols, {0x234: "_foo"})
+        self.assertEqual(fault.nearest(symbols, 0x230), "")
+        self.assertIn("_foo+0x8", fault.nearest(symbols, 0x23c))
+        with self.assertRaises(ValueError):
+            fault.text_symbols(data[:-1])
+
     def test_types(self):
         self.assertEqual(fault.syndrome(0x82000007), "instruction fetch, translation level 3")
         self.assertEqual(fault.syndrome(0x9200004f), "write, permission level 3")
@@ -68,6 +87,22 @@ class StartupTests(unittest.TestCase):
         self.assertEqual(fs.build(dict(reversed(list(self.nodes.items())))), self.disk)
         with self.assertRaises(ValueError):
             pair.check_pair(self.disk)
+
+    def test_compact_layout(self):
+        regular = self.nodes["/usr/test"]
+        program = fs.Node(stat.S_IFREG | 0o755, 0, 0, b"program")
+        nodes = {**self.nodes, "/usr/tool": program, "/usr/zzz": regular}
+        disk = fs.build(nodes, compact=True)
+        self.assertEqual(fs.parse(disk), nodes)
+        self.assertEqual(disk[:pair.SIZE], self.disk[:pair.SIZE])
+        self.assertLess(len(disk), len(fs.build(nodes)))
+        self.assertEqual(disk.index(program.data) % pair.PAGE, 0)
+        for offset in (pair.SIZE + 7, pair.SIZE + 20, disk.index(program.data) - 1,
+                       disk.index(regular.data) + len(regular.data), -1):
+            damaged = bytearray(disk)
+            damaged[offset] ^= 1
+            with self.assertRaises(ValueError):
+                fs.parse(damaged)
 
     def test_cache_alias(self):
         extra = {"/System": self.nodes["/usr"], "/System/Library": self.nodes["/usr"],

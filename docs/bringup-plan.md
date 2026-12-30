@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with [v64 PID 1 fault trace](#v64-pid-1-fault-trace), [v63 device result](#v63-device-result), [v63 installation](#v63-installation), [v63 cache reads](#v63-cache-reads), [v62 cache lookup](#v62-cache-lookup), [v61 filesystem statistics](#v61-filesystem-statistics), the [v60 loader trial](#v60-loader-trial), [v59 device result](#v59-device-result), [Ignition trace](#v59-ignition-trace-on-the-pc), [v58 device result](#v58-device-result), [v58 installation](#v58-installation), [v58 screen guide](#v58-screen-guide), [v58 panel queries](#v58-panel-queries), [IOSurface test](#v58-iosurface-test-on-the-pc), [v58 loader trace](#v58-loader-trace), [v57 device result](#v57-device-result), [v57 installation](#v57-installation), [v57 screen guide](#v57-screen-guide), [v57 display service](#v57-a8-display-service), [v56 device result](#v56-device-result), [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with [v66 Samsung FDT gap](#v66-samsung-fdt-gap), [v65 device result](#v65-device-result), [v65 dyld fixup pages](#v65-dyld-fixup-pages), [v64 device result](#v64-device-result), [v64 PID 1 fault trace](#v64-pid-1-fault-trace), [v63 device result](#v63-device-result), [v63 installation](#v63-installation), [v63 cache reads](#v63-cache-reads), [v62 cache lookup](#v62-cache-lookup), [v61 filesystem statistics](#v61-filesystem-statistics), the [v60 loader trial](#v60-loader-trial), [v59 device result](#v59-device-result), [Ignition trace](#v59-ignition-trace-on-the-pc), [v58 device result](#v58-device-result), [v58 installation](#v58-installation), [v58 screen guide](#v58-screen-guide), [v58 panel queries](#v58-panel-queries), [IOSurface test](#v58-iosurface-test-on-the-pc), [v58 loader trace](#v58-loader-trace), [v57 device result](#v57-device-result), [v57 installation](#v57-installation), [v57 screen guide](#v57-screen-guide), [v57 display service](#v57-a8-display-service), [v56 device result](#v56-device-result), [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -3696,6 +3696,219 @@ The standalone table reader assumes an immutable, independently
 verified image. It has no live vnode integration, writable state or
 service manager. The secondary mount remains read-only and noexec.
 The existing two-file installer and packager still reject this fixture.
+
+#### v64 installation
+
+On December 30 TWRP on the SM-A530N reported the expected bootloader
+and p12 BOOT geometry. The original v63 partition matched the local
+backup. A separate SHA-256 check verified the 16 GiB file on p25.
+The v64 test sampled 1,397 p25 blocks before installation. The staged
+ZIP matched its local digest. TWRP verified the image on p25 again,
+wrote only BOOT and reported a successful readback. The independent
+comparison of all 33,554,432 bytes confirmed that the tail was unchanged.
+The private file `outputs/jackpotlte-v64-boot-32MiB-readback.img` has
+SHA-256 `0f8f13e20c9ab30114c5c0e4a3f174026395cfcf2a91350756e910fde810c71f`.
+The private ZIP is `outputs/jackpotlte-xnu-v64-iphoneos-dyld-twrp.zip`.
+The [v59 diagnostic](#v59-full-frame-and-policy-inventory) and v63
+installer remain available locally.
+
+TWRP unmounted p25 cleanly. The linked test sampled 1,397 blocks
+again and the full partition comparison passed before reboot.
+
+#### v64 device result
+
+The A8 reached stages 503, 504, 299 (success), 243 and 505 through
+510. PID 1 died from signal 11. Relative to the matched local dyld,
+the PC was at `+0x67cf0` in `_mig_get_reply_port`, with a return
+address of `+0x7f58` in `_vm_allocate`. The load at the PC reads
+a word at x19 plus 16. The preceding register read takes x19 from
+TPIDRRO_EL0. A fault address of 16 and syndrome `0x92000005` imply
+a zero base and a level 1 translation fault on read. This confirms
+execution inside Apple's dynamic linker on the A8. It does not
+establish that launchd reached its main function.
+
+There is more than one path to this crash. On the PC,
+`python tools/check_jackpotlte_dyld.py work/v41 --faults` now also
+simulates two separate fixup errors in temporary Unicorn memory and
+a failed Mach allocation for a null task name. Each reaches the same
+PC, LR and fault address at two test slides. Neither error has been
+confirmed on the phone. The original local images are unchanged.
+
+### v65 dyld fixup pages
+
+[Build #101](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52664940673)
+uses the same two original 20H392 files and read-only secondary
+catalog. After exec's regular prefault step, the kernel asks VM for
+each 4 KiB page in the five 16 KiB regions at dyld offsets
+`0x80000` through `0x93fff`. The four data regions use read/write
+and the first link-edit region uses read access. The CRCs only
+compare data before the first user instruction. They cannot rule
+out subsequent changes to memory or a fault elsewhere.
+
+| Stage | Meaning |
+|---|---|
+| 511 | Start checking dyld data for the matched two-file boot |
+| 512–516 | Actual CRC32 of a region that differed, lowest offset first |
+| 517 | All five reads matched the original file |
+| 518 | Bits 8–12 mark failed reads or VM requests. Bits 0–4 mark CRC differences |
+| 519–526 | Low 32 bits of x16 at up to eight PID 1 traps in order |
+| 527–529 | Mach task name, requested size and TLS register on trap -10 (`fffffff6`) |
+| 530–538 | Return offsets inside dyld from up to nine user frames at the allocation trap |
+
+The frame walk uses copyin and stops on unreadable, unaligned,
+out-of-window or non-increasing frame pointers. It leaves the
+original call and trap result to XNU. Use the [v64 decoder](#v64-pid-1-fault-trace)
+with `--callers` followed by the hex values from 530 onward for one
+allocation. It subtracts four to show each ARM64 call site and
+reports the nearest defined symbol. A return pair of `62cf8 6d2f4`
+occurred during the simulated chain format failure. The simulated
+bind ordinal error gave `62cf8 5bdc4`. Other causes may share either
+pair. In a normal simulated startup, mprotect came first and the
+allocation followed TLS setup.
+
+
+#### v65 PC results
+
+The build artifact and checksums matched the source run. The linked
+ARM64 checks in `tools/check_jackpotlte_fixups.py` verified the twenty
+native page requests, the five checksums, error reporting for failed
+VM and copy operations and a one-byte difference. They also checked
+the PID gate, eight-call limit, frame bounds and saved thread state.
+These checks supply synthetic VM and copyin responses. The renderer
+accepted the stages through 538. The other checks passed 68 Python
+tests, 17 isolated TWRP installer cases, 359 file pages at both
+sector sizes, 43 cache tails and 2,397,600 simulated pixels.
+
+| Build #101 input or result | SHA-256 |
+|---|---|
+| Artifact 18204299855 | `92d248e8e0cfa18ea289d40b83fbffbb4f095a9ac4303060dbd060f000f8fe0f` |
+| iPhoneOS kernel | `1dbab9638df377bbc03e977354fc2c91a58c8583db0a4f928e735986c9b9e1d6` |
+| Private BOOT, 18,210,832 bytes | `bd0f3fb4210d1f6c404dd8095d7ed30d830785f283f4d58ca63fe9b7fdd6d036` |
+| Private v65 TWRP ZIP | `cb4ae3d5c2606ba622833a92a58eda1ce98c214325d857297cfda19f146c300c` |
+
+#### Startup directories on the PC
+
+For the [larger PC fixture](#pc-startup-disk-experiment), the C
+reader now supports case-sensitive directory enumeration with stable
+file numbers and byte offsets. It rejects offsets inside a record.
+The sanitizer test covered 70 directories, all 652 children, 489
+launch daemon entries and 77 immediate SpringBoard bundle entries.
+Use the C test above with an optional second output filename for a
+new private record stream. Then run
+`python tools/check_jackpotlte_dirents.py KERNEL101 PRIVATE.fixture RECORDS.fixture`.
+The linked `vnode_readdir64` converted all 792 entries including dot
+entries, in 133 batches. EOF, copy failure and malformed record tests
+passed. Vnode dispatch, allocation and uio are simulated. The larger
+fixture still needs integration with the mounted root. It is absent
+from the v65 phone image.
+
+
+#### v65 installation
+
+On December 30 TWRP verified the 16 GiB iOS image on the SM-A530N
+and wrote only BOOT. An independent read of the entire partition
+matched the new image and the unchanged tail. The 32 MiB readback
+has SHA-256 `613f319f1bdbf67b2d77b99140dae839cec95b7d550377a3d64a0f3eebab612c`.
+The linked storage check sampled 1,397 blocks before installation
+and again after unmount. Keep the v65 artifacts for comparison.
+This image reproduces the early loader crash.
+
+#### v65 device result
+
+The phone reported 511, all five mismatch stages and 518 with
+`0x001f`. All five regions were readable and every CRC differed.
+The first trap was -10 with a task name of `0x30303030`, a size of
+`0x6d69662f5a5c0000` and zero TLS. The nine return offsets were
+`62cf8 5bdc4 5bd90 526d4 4788 d034 302c 2fa4 13d0c`. The
+fourth return leads back to the load-command parser. The fault
+matched v64 at dyld +0x67cf0 with LR +0x7f58, FAR 0x10 and
+ESR 0x92000005.
+
+| Stage | A8 CRC32 | Simulated overlap |
+|---|---|---|
+| 512 | bb076163 | bb076163 |
+| 513 | 59aee92b | 5aaa939f |
+| 514 | 885bd56e | 885bd56e |
+| 515 | f947b50c | f947b50c |
+| 516 | ca5de65e | 2cbb84d4 |
+
+The two odd allocation arguments match bytes in Samsung's camera
+device tree. In v65, the file for dyld began at initrd +0xf972e0.
+A live device tree at initrd +16 MiB would overwrite it from
+dyld +0x68d20, including a switch table and data. A model using
+the revision 7 DTB, 16 extra bytes before it and 0x6ac extra
+bytes at the chosen node reproduced three CRCs, both allocation
+arguments, zero TLS, all nine caller offsets and the same read
+fault at two load addresses. Runtime properties are unknown.
+This is strong evidence for the overlap. It does not identify
+every byte of the live tree.
+
+### v66 Samsung FDT gap
+
+The v66 package uses the same kernel from build #101, loader, iOS
+executables, target addresses, arguments and Apple device tree as v65.
+The two-file md0 source moves from initrd +0xf0f2e0 to +17 MiB.
+The packer and installer generator reject new two-file images if
+a kernel source extends into the 16–17 MiB window or if md0 and
+the Apple tree are misplaced. Existing diagnostic ZIPs still work
+independently. The boot console retains the **v65** labels.
+
+Run the regression test locally with the private images and files.
+
+```sh
+python tools/check_jackpotlte_handoff.py BOOT65.img BOOT66.img work/v41
+```
+
+All eleven segments, their destinations and the Apple device tree
+matched after inserting any of the five DTBs, the expanded tree
+model or a full 1 MiB fill. The intact loader reached mprotect at
+both test slides. The other checks passed 70 Python tests, 17
+installer cases, the linked fixup checks, 359 file pages at both
+sector sizes, 43 cache tails and the display tests.
+
+| v66 private artifact | SHA-256 |
+|---|---|
+| BOOT, 20,246,544 bytes | `505ef20ad922696abea464e3e494438f54906232ea9abab99528175e7f32422a` |
+| TWRP ZIP | `3295ff2bf4a8baa5c2dca3a8f160eec4529f5e1dd744978e1d42617d64f01600` |
+| Full BOOT readback | `9943128f4fc581a50f96508955c98e00c478faf8e976f77570771057497d7524` |
+
+#### v66 installation
+
+The SM-A530N's previous BOOT matched the v65 readback. The staged
+ZIP matched the host digest. TWRP verified the 16 GiB iOS image,
+wrote only BOOT and verified the result. A separate 32 MiB read
+matched the new image plus the untouched tail. The private readback
+is `outputs/jackpotlte-v66-boot-32MiB-readback.img`. The installer
+is `outputs/jackpotlte-xnu-v66-iphoneos-dyld-twrp.zip`.
+
+The linked storage test sampled 1,397 p25 blocks before installation
+and again against the actual clean unmount. A final BOOT comparison
+passed. ADB accepted the reboot and disconnected. The on-screen
+result is pending.
+
+Look for **517** for five matching pages, then **519** with x16
+`4a` for mprotect, stage 300 and the [cache trace](#v62-cache-lookup).
+If 518 appears, capture its value and the CRCs above it. Photograph
+both ends of the console and any panic. This build still has a
+two-file root. Even a clean integrity check cannot establish service
+startup or a lock screen.
+
+#### Compact startup disk on the PC
+
+With the gap, the old startup fixture would exceed BOOT by
+1,011,728 bytes. Add `--compact` to the [startup disk test](#pc-startup-disk-experiment)
+to use A8FILES2. The six executable files retain 16 KiB alignment.
+The other files and links have separate zero-padded 4 KiB extents.
+The C reader checks alignment and caps paging reads at each extent.
+
+The compact disk preserved all 652 entries from the previous PC
+fixture. It used 8,884,224 bytes, leaving an estimated 5,914,608
+bytes in BOOT at v66 kernel size. Its SHA-256 is
+`2d6ce2c42002dac1ad65abcffa3c70e4c6333b2d17074b5408ce4c3e4c2e02e5`.
+The build #101 memory device read all 2,169 pages at both sector
+sizes. Both formats passed the C sanitizer tests and the linked
+directory conversion checks. The v66 phone kernel still accepts
+only the two-file layout.
 
 ### iOS 20H392 root-image preparation
 

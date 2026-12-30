@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a *private PC fixture* for read-only early iOS 16 startup files.
 
-Keep this off the phone. The v63 and v64 kernels accept only the original pair. No
+Keep this off the phone. The v63 through v66 kernels accept only the original pair. No
 extraction to host paths, execution of iOS programs or policy decisions.
 """
 import argparse
@@ -31,11 +31,17 @@ EXTRA = {"/dev", "/private/var/mobile", "/private/var/tmp", "/private/var/run", 
 HEADER = struct.Struct("<8s6I")
 ENTRY = struct.Struct("<4HII80s")  # parent, mode, uid, gid, offset, length, component
 MAGIC = b"A8FILES1"
+COMPACT = b"A8FILES2"
+NATIVE = 4096
 MAX_NODES = 768
 
 
-def rounded(n):
-    return (n + PAGE - 1) & -PAGE
+def rounded(n, unit=PAGE):
+    return (n + unit - 1) & -unit
+
+
+def alignment(mode, unit):
+    return PAGE if stat.S_ISREG(mode) and mode & 0o111 else unit
 
 
 @dataclass(frozen=True)
@@ -117,9 +123,10 @@ def collect(archive):
     return result
 
 
-def build(nodes):
+def build(nodes, compact=False):
     """Index by parent and basename. Entries 1..N, zero denotes the implicit root."""
     require(2 < len(nodes) <= MAX_NODES and all(p in nodes for p in PAIR), "wrong node count")
+    unit = NATIVE if compact else PAGE
     paths = sorted(nodes)
     indices = {p: i for i, p in enumerate(paths, 1)}
     disk = bytearray()
@@ -128,10 +135,13 @@ def build(nodes):
     def append(path):
         node = nodes[path]
         validate(path, node)
+        align = alignment(node.mode, unit)
+        if node.data:
+            disk.extend(bytes(-len(disk) % align))
         offsets[path] = len(disk) if node.data else 0
-        require(len(disk) + rounded(len(node.data)) <= TARGET_BOOT_SIZE, "too large")
+        require(len(disk) + rounded(len(node.data), align) <= TARGET_BOOT_SIZE, "too large")
         disk.extend(node.data)
-        disk.extend(bytes(-len(node.data) % PAGE))
+        disk.extend(bytes(-len(node.data) % align))
 
     for path in PAIR:
         append(path)
@@ -140,7 +150,7 @@ def build(nodes):
     for path in paths:
         if path not in PAIR:
             append(path)
-    HEADER.pack_into(disk, SIZE, MAGIC, len(paths), ENTRY.size, len(disk), PAGE,
+    HEADER.pack_into(disk, SIZE, COMPACT if compact else MAGIC, len(paths), ENTRY.size, len(disk), unit,
                      indices[PAIR[0]], indices[PAIR[1]])
     for i, p in enumerate(paths):
         node = nodes[p]
@@ -158,8 +168,8 @@ def parse(disk):
     require(SIZE + HEADER.size <= len(disk) <= TARGET_BOOT_SIZE, "invalid size")
     check_pair(disk[:SIZE])
     magic, count, unit, size, page, init, dyld = HEADER.unpack_from(disk, SIZE)
-    require(magic == MAGIC and size == len(disk) and 2 < count <= MAX_NODES and unit == ENTRY.size
-            and page == PAGE and 1 <= init <= count and 1 <= dyld <= count, "invalid header")
+    require((magic, page) in ((MAGIC, PAGE), (COMPACT, NATIVE)) and size == len(disk) and 2 < count <= MAX_NODES and unit == ENTRY.size
+            and 1 <= init <= count and 1 <= dyld <= count, "invalid header")
     end = SIZE + HEADER.size + count*unit
     require(end <= size and not any(disk[end:rounded(end)]), "bad table or padding")
     paths, nodes = [""], {}
@@ -169,14 +179,15 @@ def parse(disk):
         require(parent <= i and b"\0" in raw and b"/" not in raw, "invalid component")
         name = raw.split(b"\0", 1)[0].decode("ascii")
         path = paths[parent] + "/" + name
-        require(path > paths[-1] and off+length <= size and off % PAGE == 0, "bad node order or extent")
-        used += rounded(length)
+        align = alignment(mode, page)
+        require(path > paths[-1] and off+length <= size and off % align == 0, "bad node order or extent")
+        used += rounded(length, align)
         require(used <= size and length <= LIMIT, "excess data")
         node = Node(mode, uid, gid, disk[off:off+length])
         validate(path, node)
         paths.append(path)
         nodes[path] = node
-    require((paths[init], paths[dyld]) == PAIR and disk == build(nodes), "noncanonical extent table")
+    require((paths[init], paths[dyld]) == PAIR and disk == build(nodes, compact=magic == COMPACT), "noncanonical extent table")
     return nodes
 
 
@@ -211,6 +222,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("kernel", "boot", "archive", "reference", "output"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--compact", action="store_true", help="use 4 KiB extents for non-executables")
     args = parser.parse_args()
     if not __debug__:
         parser.error("enable assertions for emulation")
@@ -230,7 +242,7 @@ def main():
         nodes = collect(archive)
     require(CACHE_LINK not in nodes, "cache route would shadow an original entry")
     routed = {**nodes, CACHE_LINK: CACHE_ALIAS}
-    disk = build(routed)
+    disk = build(routed, compact=args.compact)
     require(parse(disk) == routed and parse_boot(boot)["ramdisk"].count(disk[:SIZE]) == 1, "wrong pair")
     projected = len(boot) - SIZE + len(disk)
     print(f"Private fixture {len(disk)} bytes, v63 size projection {projected}, margin {TARGET_BOOT_SIZE-projected}")
@@ -247,7 +259,7 @@ def main():
         f.write(disk)
     require(args.output.read_bytes() == disk, "fixture readback failed")
     print(f"{len(nodes)} original entries and one cache alias, {len(disk)//4096} pages at both sector sizes, SHA-256 {hashlib.sha256(disk).hexdigest()}")
-    print("Private PC data only. The v63 and v64 kernels cannot mount this fixture.")
+    print("Private PC data only. The v63 through v66 kernels cannot mount this fixture.")
 
 
 if __name__ == "__main__":

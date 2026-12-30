@@ -3,10 +3,14 @@
 ## December 30, 2026
 
 The target is an iOS 16 lock screen on the SM-A530N (`jackpotlte`,
-Exynos 7885). The last photographed result is v63. No photo has
+Exynos 7885). The last photographed result is v65. No photo has
 established service startup or a SpringBoard frame.
 
 ### Current hardware result
+
+**[v66 moved the RAM disk clear of Samsung's device tree](docs/bringup-plan.md#v66-samsung-fdt-gap).** TWRP verified the existing 16 GiB image and wrote only BOOT. The independent 32 MiB readback matched. ADB accepted the reboot. The screen result is pending. This uses build #101 with its v65 console labels. Look for 517 or 518, 519–538, the [cache trace](docs/bringup-plan.md#v62-cache-lookup) and any panic. The [compact startup disk](docs/bringup-plan.md#compact-startup-disk-on-the-pc) is PC-only. The phone still has a two-file RAM root. SpringBoard and the lock screen remain unverified.
+
+**[v65 showed corruption before dyld's first instruction](docs/bringup-plan.md#v65-device-result).** All five page checks failed. In emulation an overlapping Samsung device tree reproduced three CRCs, all nine return offsets, the bad allocation arguments and the [v64 crash](docs/bringup-plan.md#v64-device-result).
 
 **[v63 mapped dyld, then PID 1 died from SIGSEGV](docs/bringup-plan.md#v63-device-result).** On the SM-A530N, XNU successfully loaded the original iOS 16.7.16 executable and its dynamic linker. The console showed no first syscall from launchd before the panic. The [v64 trace](docs/bringup-plan.md#v64-pid-1-fault-trace) records addresses for the next test. SpringBoard and the lock screen remain unverified.
 

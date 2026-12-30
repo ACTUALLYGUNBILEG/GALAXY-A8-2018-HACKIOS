@@ -639,6 +639,66 @@ def check_early_faults(images, slide):
         print(f"Simulated {name} fault, dyld slide {slide:#x}, PC +{offset:#x}")
 
 
+def check_error_paths(images, slide):
+    """Test if two distinct fixup errors produce the same pre-TLS abort.
+
+    Change only disposable Unicorn pages. No image writes or syscall
+    dispatch. Use the observed XNU behavior for the null task name.
+    """
+    for name, offset, data, caller in (
+            ("chain format", 0x9003e, bytes(2), 0x6d2f4),
+            ("bind ordinal", 0x80010, struct.pack("<Q", 1 << 63), 0x5bdc4)):
+        check_error_case(images, slide, name, offset, data, [0x62cf8, caller])
+
+
+def check_error_case(images, slide, name, offset, data, expected, task=0, size=0):
+    """Apply a temporary overlay and verify trap arguments, callers and the fault."""
+    from unicorn import UC_HOOK_MEM_INVALID, UC_MEM_READ_UNMAPPED, UcError, UC_ERR_READ_UNMAPPED
+    from unicorn.arm64_const import UC_ARM64_REG_FP, UC_ARM64_REG_LR
+
+    cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    map_image(cpu, images["/sbin/a8launchd"], 0)
+    entry, _ = map_image(cpu, images["/usr/lib/dyld"], slide)
+    top = 0x166000000
+    sp = top - 512
+    cpu.mem_map(top - 0x100000, 0x100000, 3)
+    cpu.mem_map(0xfffffc000, 16384, UC_PROT_READ)
+    cpu.mem_write(sp, struct.pack("<9Q", 0x100000000, 1, sp + 100, 0, 0, 0, 0, 0, 0))
+    cpu.mem_write(sp + 100, b"/sbin/launchd\0")
+    cpu.reg_write(UC_ARM64_REG_SP, sp)
+    cpu.mem_write(slide + offset, data)
+    calls, frames, faults = [], [], []
+
+    def trap(mu, num, _):
+        regs = (UC_ARM64_REG_X16, UC_ARM64_REG_X0, UC_ARM64_REG_X2, UC_ARM64_REG_TPIDRRO_EL0)
+        require(num == 2 and [mu.reg_read(r) for r in regs] == [(1 << 64) - 10, task, size, 0],
+                "expected pre-TLS allocation with predicted arguments")
+        calls.append(mu.reg_read(UC_ARM64_REG_PC) - slide)
+        fp = mu.reg_read(UC_ARM64_REG_FP)
+        for _ in range(9):
+            require(mu.reg_read(UC_ARM64_REG_SP) <= fp <= top - 16 and fp % 16 == 0,
+                    "unexpected frame pointer")
+            fp, ret = struct.unpack("<QQ", mu.mem_read(fp, 16))
+            frames.append(ret - slide)
+        mu.reg_write(UC_ARM64_REG_X0, 0x10000003)  # MACH_SEND_INVALID_DEST
+
+    def invalid(mu, access, addr, length, value, data):
+        faults.append((access, addr, mu.reg_read(UC_ARM64_REG_PC) - slide,
+                       mu.reg_read(UC_ARM64_REG_LR) - slide))
+        return False
+
+    cpu.hook_add(UC_HOOK_INTR, trap)
+    cpu.hook_add(UC_HOOK_MEM_INVALID, invalid)
+    try:
+        cpu.emu_start(entry, 0, count=400000)
+    except UcError as exc:
+        require(exc.errno == UC_ERR_READ_UNMAPPED, f"unexpected {name} stop {exc}")
+    require(calls == [0x11990] and frames[:len(expected)] == expected, "unexpected call sequence")
+    require(faults == [(UC_MEM_READ_UNMAPPED, 0x10, 0x67cf0, 0x7f58)], "unexpected abort")
+    print(f"Simulated {name} error, dyld PC +0x67cf0 LR +0x7f58 FAR 0x10, "
+          f"return offsets {' '.join(format(i, 'x') for i in frames)}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ios_bin", type=Path, help="directory containing launchd and dyld")
@@ -692,6 +752,7 @@ def main():
     for slide in (0x140000000, 0x151238000):
         if args.faults:
             check_early_faults(images, slide)
+            check_error_paths(images, slide)
         for executable in (b"/sbin/a8launchd", b"/sbin/launchd"):
             check(images, slide, executable)
             if args.kernel:
