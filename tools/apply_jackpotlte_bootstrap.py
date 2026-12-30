@@ -1144,7 +1144,9 @@ sweet_early_map_final(void)
 	/* Observe the first policy calls and root query without changing
 	 * arguments, return values or policy handling. */
 	if (pid == 1 && (code == SYS___mac_syscall || code == SYS_fsctl ||
-	    code == SYS_statfs64 || code == SYS_open || code == SYS_fcntl)) {
+	    code == SYS_statfs64 || code == SYS_open || code == SYS_fcntl || code == SYS_mmap ||
+	    code == SYS_openat || code == SYS_pread || code == SYS_bsdthread_register ||
+	    code == SYS_posix_spawn || code == SYS_kqueue)) {
 		static unsigned int mac_count, root_seen, stats_seen, opened, cache_seen, sig_seen;
 		int pair = 0;
 		if (PE_parse_boot_argn("a8pair", &pair, sizeof(pair)) && pair == 1) {
@@ -1206,6 +1208,28 @@ sweet_early_map_final(void)
 					a8_pid1_value(547, "v68 cache mmap errno", (uint32_t)error);
 				}
 				if (error) failed = 1;
+			}
+			/* First new error and milestones only. Do not log paths, user
+			 * buffers or every successful read during cache startup. */
+			if (sig_seen) {
+				static unsigned int io_failed, registered, spawned, queued;
+				if (error && !io_failed && (code == SYS_openat || code == SYS_pread)) {
+					io_failed = 1;
+					a8_pid1_value(550, "v68 cache I/O syscall", (uint32_t)code);
+					a8_pid1_value(551, "v68 cache I/O errno", (uint32_t)error);
+				}
+				if (!registered && code == SYS_bsdthread_register) {
+					registered = 1;
+					a8_pid1_value(552, "v68 bsdthread_register errno", (uint32_t)error);
+				}
+				if (!queued && code == SYS_kqueue) {
+					queued = 1;
+					a8_pid1_value(553, "v68 kqueue errno", (uint32_t)error);
+				}
+				if (!spawned && code == SYS_posix_spawn) {
+					spawned = 1;
+					a8_pid1_value(554, "v68 first posix_spawn errno", (uint32_t)error);
+				}
 			}
 			if (stats_seen && !opened && code == SYS_open) {
 				opened = 1;

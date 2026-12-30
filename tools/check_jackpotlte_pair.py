@@ -332,6 +332,23 @@ def check_markers(kernel):
             observe(92, errno, (501, b"v62 cache signature " + label), arg=97, extra=extra)
             observe(92, errno, arg=97)
         print("Linked stage 501 reported seven simulated fcntl outcomes once each")
+        if b"v68 cache mmap errno\0" in kernel:
+            observe(197, 0, pid=2)
+            for n, errno in ((1, 0), (2, 13)):
+                observe(197, errno, extra=((546, f"v68 cache mmap call {n:016x}".encode()),
+                                            (547, f"v68 cache mmap errno {errno:016x}".encode())))
+            observe(197, 13)
+            print("Linked mmap observers report first result and first error once for PID 1")
+            if b"v68 cache I/O errno" in kernel:
+                observe(463, 0)
+                observe(153, 5, extra=((550, b"v68 cache I/O syscall 0000000000000099"),
+                                       (551, b"v68 cache I/O errno 0000000000000005")))
+                observe(463, 2)
+                for n, stage, label in ((366, 552, "bsdthread_register"), (362, 553, "kqueue"),
+                                        (244, 554, "first posix_spawn")):
+                    observe(n, 0, (stage, f"v68 {label} errno 0000000000000000".encode()))
+                    observe(n, 0)
+                print("Linked first post-signature file error, thread, kqueue and spawn traces passed")
     else:
         observe(5, 2, (497, b"v61 dyld cache directory ENOENT"), path=directory)
     observe(5, 2, path=directory)
