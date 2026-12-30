@@ -392,6 +392,69 @@ int(**mockfs_vnodeop_p)(void *);"""),
     ])
 
 
+def add_pid1_fault_trace(tree: Path) -> None:
+    """Report one unresolved EL0 abort on the paired RAM disk, after VM retries."""
+    prototype = "void sweet_early_mark(unsigned int stage, const char *label);"
+    patch(tree, "osfmk/arm64/sweet_early.h", [
+        (prototype, prototype + "\nvoid a8_pid1_entry(uint64_t entry, uint64_t main_header);")
+    ])
+    include = "#include <arm64/proc_reg.h>\n"
+    abort = "\nstatic void\nhandle_user_abort(arm_saved_state_t *state, uint32_t esr, vm_offset_t fault_addr,\n"
+    failure = "\tcodes[1] = fault_addr;\n#if __has_feature(ptrauth_calls)\n"
+    patch(tree, "osfmk/arm64/sleh.c", [
+        (include, include + "#include <arm64/sweet_early.h>\n#include <kern/task.h>\n"),
+        (abort, r"""
+/* Armed only by paired PID 1. Never read the faulting user address here. */
+static unsigned int a8_pid1_armed;
+
+static void
+a8_pid1_value(unsigned int stage, const char *name, uint64_t value)
+{
+	char buf[44];
+	unsigned int n = 0;
+	while (*name && n < sizeof(buf) - 18) {
+		buf[n++] = *name++;
+	}
+	buf[n++] = ' ';
+	for (int shift = 60; shift >= 0; shift -= 4) {
+		buf[n++] = "0123456789abcdef"[(value >> shift) & 15];
+	}
+	buf[n] = 0;
+	sweet_early_mark(stage, buf);
+}
+
+void
+a8_pid1_entry(uint64_t entry, uint64_t main_header)
+{
+	a8_pid1_value(503, "v64 dyld entry", entry);
+	a8_pid1_value(504, "v64 main header", main_header);
+	__atomic_store_n(&a8_pid1_armed, 1, __ATOMIC_RELEASE);
+}
+
+static __attribute__((noinline)) void
+a8_pid1_fault(uint64_t pc, uint64_t far, uint32_t esr, uint64_t code, uint64_t sp, uint64_t lr)
+{
+	if (!__atomic_exchange_n(&a8_pid1_armed, 0, __ATOMIC_ACQ_REL)) {
+		return;
+	}
+	a8_pid1_value(505, "v64 EL0 PC", pc);
+	a8_pid1_value(506, "v64 FAR", far);
+	a8_pid1_value(507, "v64 ESR", esr);
+	a8_pid1_value(508, "v64 EXC code", code);
+	a8_pid1_value(509, "v64 SP", sp);
+	a8_pid1_value(510, "v64 LR", lr);
+}
+""" + abort),
+        (failure, r"""	codes[1] = fault_addr;
+	if (__atomic_load_n(&a8_pid1_armed, __ATOMIC_ACQUIRE) && task_pid(current_task()) == 1) {
+		a8_pid1_fault(get_saved_state_pc(state), fault_addr, esr, codes[0],
+		    get_saved_state_sp(state), get_saved_state_lr(state));
+	}
+#if __has_feature(ptrauth_calls)
+""")
+    ])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("xnu_tree", type=Path)
@@ -400,6 +463,7 @@ def main() -> None:
         raise SystemExit(f"{tree}: not an XNU source tree")
 
     add_pair(tree)
+    add_pid1_fault_trace(tree)
     patch(tree, "osfmk/arm64/sweet_early.c", [
         ("""/* The bootstrap TTBR0 maps DECON scanout VA=PA until arm_vm_init. */
 #define A5_FB ((volatile uint32_t *)(uintptr_t)0x67000000)
@@ -841,6 +905,13 @@ sweet_early_map_final(void)
 			    ret == LOAD_ENOENT ? "dyld not found" :
 			    ret == LOAD_PROTECT ? "dyld protection error" :
 			    ret == LOAD_IOERROR ? "dyld I/O error" : "iOS PID 1 dyld failed");
+			if (a8_init && ret == LOAD_SUCCESS && !strcmp(a8_rd, "md0")) {
+				int a8_pair_mode = 0;
+				if (PE_parse_boot_argn("a8pair", &a8_pair_mode, sizeof(a8_pair_mode)) &&
+				    a8_pair_mode == 1) {
+					a8_pid1_entry(result->entry_point, result->mach_header);
+				}
+			}
 			if (a8_child) sweet_early_mark(284, ret == LOAD_SUCCESS ? "child dyld mapped" :
 			    ret == LOAD_BADMACHO ? "child dyld bad Mach-O" :
 			    ret == LOAD_BADARCH ? "child dyld bad architecture" :
