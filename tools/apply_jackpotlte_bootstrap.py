@@ -396,7 +396,8 @@ def add_pid1_fault_trace(tree: Path) -> None:
     """Report one unresolved EL0 abort on the paired RAM disk, after VM retries."""
     prototype = "void sweet_early_mark(unsigned int stage, const char *label);"
     patch(tree, "osfmk/arm64/sweet_early.h", [
-        (prototype, prototype + "\nvoid a8_pid1_entry(uint64_t entry, uint64_t main_header);")
+        (prototype, prototype + "\nvoid a8_pid1_entry(uint64_t entry, uint64_t main_header);\n"
+         "void a8_pid1_value(unsigned int stage, const char *name, uint64_t value);")
     ])
     include = "#include <arm64/proc_reg.h>\n"
     abort = "\nstatic void\nhandle_user_abort(arm_saved_state_t *state, uint32_t esr, vm_offset_t fault_addr,\n"
@@ -407,7 +408,7 @@ def add_pid1_fault_trace(tree: Path) -> None:
 /* Armed only by paired PID 1. Never read the faulting user address here. */
 static unsigned int a8_pid1_armed;
 
-static void
+void
 a8_pid1_value(unsigned int stage, const char *name, uint64_t value)
 {
 	char buf[44];
@@ -423,9 +424,60 @@ a8_pid1_value(unsigned int stage, const char *name, uint64_t value)
 	sweet_early_mark(stage, buf);
 }
 
+/* Only collect the first eight calls on this one-CPU bring-up path.
+ * XNU still dispatches every trap normally. Limit stack reads to the
+ * current frame chain and emit only return offsets inside dyld text. */
+static unsigned int a8_calls;
+static uint64_t a8_entry;
+
+static __attribute__((noinline)) void
+a8_pid1_call(arm_saved_state_t *state, int trap)
+{
+	if (!__atomic_load_n(&a8_pid1_armed, __ATOMIC_ACQUIRE) ||
+	    __atomic_load_n(&a8_calls, __ATOMIC_RELAXED) >= 8 ||
+	    task_pid(current_task()) != 1) {
+		return;
+	}
+	unsigned int n = __atomic_fetch_add(&a8_calls, 1, __ATOMIC_RELAXED);
+	if (n >= 8) {
+		return;
+	}
+	a8_pid1_value(519 + n, "v65 x16", (uint32_t)trap);
+	if (trap != -10) {
+		return;
+	}
+
+	uint64_t tls;
+	__asm__ volatile("mrs %0, TPIDRRO_EL0" : "=r"(tls));
+	a8_pid1_value(527, "v65 task name", (uint32_t)get_saved_state_reg(state, 0));
+	a8_pid1_value(528, "v65 alloc size", get_saved_state_reg(state, 2));
+	a8_pid1_value(529, "v65 TLS base", tls);
+
+	uint64_t sp = get_saved_state_sp(state), fp = get_saved_state_fp(state);
+	uint64_t base = a8_entry - 0x151b0;
+	if (get_saved_state_pc(state) != base + 0x11990 || sp >> 36) {
+		return;
+	}
+	for (unsigned int i = 0; i < 9; ++i) {
+		uint64_t frame[2];
+		if ((fp & 15) || fp < sp || fp - sp > 0x4000 - sizeof(frame) ||
+		    copyin(fp, (char *)frame, sizeof(frame)) ||
+		    frame[1] < base || frame[1] - base >= 0x80000 || (frame[1] & 3)) {
+			break;
+		}
+		a8_pid1_value(530 + i, "v65 caller offset", frame[1] - base);
+		if (frame[0] <= fp) {
+			break;
+		}
+		fp = frame[0];
+	}
+}
+
 void
 a8_pid1_entry(uint64_t entry, uint64_t main_header)
 {
+	a8_entry = entry;
+	__atomic_store_n(&a8_calls, 0, __ATOMIC_RELAXED);
 	a8_pid1_value(503, "v64 dyld entry", entry);
 	a8_pid1_value(504, "v64 main header", main_header);
 	__atomic_store_n(&a8_pid1_armed, 1, __ATOMIC_RELEASE);
@@ -445,6 +497,10 @@ a8_pid1_fault(uint64_t pc, uint64_t far, uint32_t esr, uint64_t code, uint64_t s
 	a8_pid1_value(510, "v64 LR", lr);
 }
 """ + abort),
+        ("\tint      trap_no = get_saved_state_svc_number(state);\n\tthread_t thread  = current_thread();\n\tstruct   proc *p;\n",
+         "\tint      trap_no = get_saved_state_svc_number(state);\n\tthread_t thread  = current_thread();\n\tstruct   proc *p;\n"
+         "\tif (__atomic_load_n(&a8_pid1_armed, __ATOMIC_RELAXED)) {\n"
+         "\t\ta8_pid1_call(state, trap_no);\n\t}\n"),
         (failure, r"""	codes[1] = fault_addr;
 	if (__atomic_load_n(&a8_pid1_armed, __ATOMIC_ACQUIRE) && task_pid(current_task()) == 1) {
 		a8_pid1_fault(get_saved_state_pc(state), fault_addr, esr, codes[0],
@@ -1067,7 +1123,69 @@ sweet_early_map_final(void)
 """)
     ])
 
+    prefault = "static void exec_prefault_data(proc_t, struct image_params *, load_result_t *);\n"
     patch(tree, "bsd/kern/kern_exec.c", [
+        (prefault, prefault + "static void a8_prefault_dyld(uint64_t base);\n"),
+        ("static int\nsysctl_libmalloc_experiments SYSCTL_HANDLER_ARGS", r"""/* Only the fixed 20H392 pair. Materialize the native private pages
+ * used by dyld's initial fixups before its first store. Use the same
+ * protections as the load commands, without modifying any user bytes.
+ * The 16K checksums are diagnostic only, never a trust decision. */
+static __attribute__((noinline)) void
+a8_prefault_dyld(uint64_t base)
+{
+	static const uint32_t expected[] = {
+		0x82aae298U, 0x6252129eU, 0x833edf03U, 0xfd86cde3U, 0x1eaad156U
+	};
+	uint8_t buf[256];
+	uint32_t mismatch = 0, failed = 0;
+	for (unsigned int i = 0; i < 5; ++i) {
+		uint64_t page = base + 0x80000 + i * 0x4000;
+		vm_prot_t prot = i == 4 ? VM_PROT_READ : (VM_PROT_READ | VM_PROT_WRITE);
+		uint32_t crc = ~0U;
+		for (unsigned int off = 0; off < 0x4000; off += sizeof(buf)) {
+			if (((off & 0xfff) == 0 && vm_fault(current_map(), page + off, prot,
+			    FALSE, VM_KERN_MEMORY_NONE, THREAD_UNINT, NULL, 0) != KERN_SUCCESS) ||
+			    copyin(page + off, buf, sizeof(buf))) {
+				failed |= 1u << i;
+				break;
+			}
+			for (unsigned int j = 0; j < sizeof(buf); ++j) {
+				crc ^= buf[j];
+				for (unsigned int bit = 0; bit < 8; ++bit) {
+					crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320U : 0);
+				}
+			}
+		}
+		if (!(failed & (1u << i)) && ~crc != expected[i]) {
+			mismatch |= 1u << i;
+			a8_pid1_value(512 + i, "v65 page CRC", ~crc);
+		}
+	}
+	if (!failed && !mismatch) {
+		sweet_early_mark(517, "v65 dyld fixup pages OK");
+	} else {
+		a8_pid1_value(518, "v65 failed<<8 | mismatch", (failed << 8) | mismatch);
+	}
+}
+
+""" + "static int\nsysctl_libmalloc_experiments SYSCTL_HANDLER_ARGS"),
+        ("\t/* Avoid immediate VM faults back into kernel */\n\texec_prefault_data(p, imgp, &load_result);\n",
+         r"""	/* Avoid immediate VM faults back into kernel */
+	exec_prefault_data(p, imgp, &load_result);
+	if (proc_pid(p) == 1 && load_result.dynlinker && load_result.entry_point >= 0x151b0 &&
+	    load_result.all_image_info_addr == load_result.entry_point - 0x151b0 + 0x8c000) {
+		int pair = 0;
+		char rd[16] = { 0 };
+		if (PE_parse_boot_argn("rd", rd, sizeof(rd)) && !strcmp(rd, "md0") &&
+		    PE_parse_boot_argn("a8pair", &pair, sizeof(pair)) && pair == 1) {
+			uint64_t base = load_result.entry_point - 0x151b0;
+			if (!(base & 0x3fff) && base <= (1ULL << 36) - 0xe4000) {
+				sweet_early_mark(511, "v65 prefault dyld data");
+				a8_prefault_dyld(base);
+			}
+		}
+	}
+"""),
         ("#include <pexpert/pexpert.h>\n",
          "#include <pexpert/pexpert.h>\n#include <arm64/sweet_early.h>\n"),
         ("\terr = __mac_execve(p, &muap, retval);\n", r"""	char a8_rd[16] = { 0 };
