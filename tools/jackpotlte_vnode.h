@@ -258,7 +258,7 @@ a8_hx_pagein(struct vnop_pagein_args *ap)
 	}
 	struct a8_hx_entry *file = vnode_fsnode(ap->a_vp);
 	bool sample = a8_hx_paging && ap->a_vp == a8_hx_paging &&
-	    file == &a8_hx_entries[2] && ap->a_size == 4096 && !ap->a_pl_offset;
+	    file == &a8_hx_entries[2] && ap->a_size == (size_t)PAGE_SIZE && !ap->a_pl_offset;
 	bool mapped = a8_hx_user && a8_hx_mappable(file);
 	if ((sample || mapped) && a8_hx_active && a8_hx_mp && vnode_mount(ap->a_vp) == a8_hx_mp &&
 	    ap->a_f_offset >= 0 && ap->a_f_offset < a8_be32(file->fork + 4) &&
@@ -522,11 +522,12 @@ a8_hx_stream(vnode_t vp, vfs_context_t ctx)
 static int
 a8_hx_check_page(vnode_t vp, off_t offset, uint32_t expected)
 {
-	static uint8_t page[4096];
-	int status = -1, remaining = sizeof(page);
+	static uint8_t page[16384];
+	const int bytes = PAGE_SIZE;
+	int status = -1, remaining = bytes;
 	unsigned int before = a8_hx_pageins;
 	a8_hx_paging = vp;
-	int err = vnode_pagein(vp, NULL, 0, offset, sizeof(page), UPL_IOSYNC, &status);
+	int err = vnode_pagein(vp, NULL, 0, offset, bytes, UPL_IOSYNC, &status);
 	a8_hx_paging = NULLVP;
 	if (err || status || a8_hx_pageins != before + 1) {
 		return EIO;
@@ -535,18 +536,18 @@ a8_hx_check_page(vnode_t vp, off_t offset, uint32_t expected)
 	if (!uio) {
 		return ENOMEM;
 	}
-	memset(page, 0xa5, sizeof(page));
-	err = uio_addiov(uio, CAST_USER_ADDR_T(page), sizeof(page));
+	memset(page, 0xa5, bytes);
+	err = uio_addiov(uio, CAST_USER_ADDR_T(page), bytes);
 	if (!err) {
 		err = cluster_copy_ubc_data(vp, uio, &remaining, 0);
 	}
 	if (!err && (remaining || uio_resid(uio) ||
-	    (emmc_crc32(~0u, page, sizeof(page)) ^ ~0u) != expected)) {
+	    (emmc_crc32(~0u, page, bytes) ^ ~0u) != expected)) {
 		err = EIO;
 	}
 	uio_free(uio);
 	if (offset == 540672) {
-		for (size_t i = 928; i < sizeof(page); i++) {
+		for (int i = 928; i < bytes; i++) {
 			if (page[i]) {
 				return EIO;
 			}
@@ -558,18 +559,19 @@ a8_hx_check_page(vnode_t vp, off_t offset, uint32_t expected)
 static int
 a8_hx_pages(vnode_t vp)
 {
-	if (PAGE_SIZE != 4096 || ubc_getsize(vp) != 541600) {
+	if ((PAGE_SIZE != 4096 && PAGE_SIZE != 16384) || ubc_getsize(vp) != 541600) {
 		return EINVAL;
 	}
+	const bool big = PAGE_SIZE == 16384;
 	sweet_early_mark(344, "v56 UBC first page");
-	int err = a8_hx_check_page(vp, 0, 0xad73af8eu);
+	int err = a8_hx_check_page(vp, 0, big ? 0xd74d2b8fu : 0xad73af8eu);
 	if (!err) {
 		sweet_early_mark(345, "v56 UBC middle page");
-		err = a8_hx_check_page(vp, 270336, 0xb1b6ca06u);
+		err = a8_hx_check_page(vp, big ? 262144 : 270336, big ? 0x01396a92u : 0xb1b6ca06u);
 	}
 	if (!err) {
 		sweet_early_mark(346, "v56 UBC last page");
-		err = a8_hx_check_page(vp, 540672, 0xc71c0011u);
+		err = a8_hx_check_page(vp, 540672, big ? 0xab54d286u : 0xc71c0011u);
 	}
 	return err;
 }

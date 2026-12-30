@@ -745,6 +745,20 @@ sweet_early_map_final(void)
     ])
 
     patch(tree, "osfmk/arm/arm_init.c", [
+        ("\t\tif (args->memSize > 1ULL * 1024 * 1024 * 1024) {",
+         """		/* The paired iOS 16 root needs 16 KiB VM pages, even on the
+		 * 512 MiB A8 test bank. XNU groups four native 4 KiB translation
+		 * granules using PAGE_RATIO. Do not change the RAM size or TCR.
+		 */
+		int a8pair = 0;
+		bool a8_large_pages = PE_parse_boot_argn("a8pair", &a8pair, sizeof(a8pair)) && a8pair == 1;
+		if (a8_large_pages || args->memSize > 1ULL * 1024 * 1024 * 1024) {"""),
+        ("\t\t/* 32-bit apps always see 16KB page size */",
+         """		if (a8_large_pages) {
+			sweet_early_mark(539, PAGE_SHIFT == 14 && ARM_PGSHIFT == 12 ?
+			    "v67 VM 16K hardware 4K" : "v67 unexpected VM geometry");
+		}
+		/* 32-bit apps always see 16KB page size */"""),
         ("""	kprintf("kprintf initialized\\n");
 	sweet_early_mark(20, "kprintf startup complete");
 	if (serial_exists) {
@@ -1092,6 +1106,18 @@ sweet_early_map_final(void)
 				}
 			}
 			/* Observe the first F_ADDFILESIGS_RETURN after the directory lookup. */
+			if (cache_seen && code == SYS_fcntl && uthread->uu_arg[1] == 97) {
+				static unsigned int requests, failed;
+				++requests;
+				if (error && !failed) {
+					failed = 1;
+					a8_pid1_value(540, "v67 cache call", requests);
+					a8_pid1_value(541, "v67 fcntl errno", (uint32_t)error);
+				}
+				if (requests == 43 && !failed) {
+					sweet_early_mark(542, "v67 43 cache calls returned OK");
+				}
+			}
 			if (cache_seen && !sig_seen && code == SYS_fcntl && uthread->uu_arg[1] == 97) {
 				sig_seen = 1;
 				sweet_early_mark(501, !error ? "v62 cache signature call returned OK" :
@@ -1114,6 +1140,9 @@ sweet_early_map_final(void)
 		if (PE_parse_boot_argn("rd", rd, sizeof(rd)) &&
 		    (!strcmp(rd, "a8file") || (!strcmp(rd, "md0") &&
 		    PE_parse_boot_argn("a8pair", &pair, sizeof(pair)) && pair == 1))) {
+			if (error) {
+				a8_pid1_value(543, "v67 map errno", (uint32_t)error);
+			}
 			sweet_early_mark(303, !error ? "iOS PID 1 cache map returned OK" :
 			    error == EINVAL ? "cache map EINVAL" : error == ENOMEM ?
 			    "cache map ENOMEM" : "cache map other error");
@@ -1143,7 +1172,7 @@ a8_prefault_dyld(uint64_t base)
 		vm_prot_t prot = i == 4 ? VM_PROT_READ : (VM_PROT_READ | VM_PROT_WRITE);
 		uint32_t crc = ~0U;
 		for (unsigned int off = 0; off < 0x4000; off += sizeof(buf)) {
-			if (((off & 0xfff) == 0 && vm_fault(current_map(), page + off, prot,
+			if (((off & PAGE_MASK) == 0 && vm_fault(current_map(), page + off, prot,
 			    FALSE, VM_KERN_MEMORY_NONE, THREAD_UNINT, NULL, 0) != KERN_SUCCESS) ||
 			    copyin(page + off, buf, sizeof(buf))) {
 				failed |= 1u << i;
@@ -1180,6 +1209,7 @@ a8_prefault_dyld(uint64_t base)
 		    PE_parse_boot_argn("a8pair", &pair, sizeof(pair)) && pair == 1) {
 			uint64_t base = load_result.entry_point - 0x151b0;
 			if (!(base & 0x3fff) && base <= (1ULL << 36) - 0xe4000) {
+				a8_pid1_value(544, "v67 VM page bytes", PAGE_SIZE);
 				sweet_early_mark(511, "v65 prefault dyld data");
 				a8_prefault_dyld(base);
 			}

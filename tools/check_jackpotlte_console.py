@@ -67,7 +67,7 @@ def check_renderer(data, symbols, segments):
     output = symbols["_sweet_early_putc"]
     cpu.hook_add(UC_HOOK_CODE, putc, begin=output, end=output)
     limit = 999 if fixture_version(data) == b"v41" else 271
-    for stage in (*range(270, 539), 999, 1000):
+    for stage in (*range(270, 545), 999, 1000):
         line.clear()
         cpu.reg_write(UC_ARM64_REG_SP, TOP)
         cpu.reg_write(UC_ARM64_REG_LR, stop)
@@ -79,7 +79,7 @@ def check_renderer(data, symbols, segments):
         assert line.rstrip(b"\n") == expected, (stage, line, expected)
         assert cpu.reg_read(UC_ARM64_REG_PC) == stop
         assert cpu.mem_read(symbols["_a5_row"], 4) == struct.pack("<I", int(bool(expected)))
-    print(f"Linked renderer OK at 270-538, 999 and 1000, limit {limit}")
+    print(f"Linked renderer OK at 270-544, 999 and 1000, limit {limit}")
 
 
 def check_exec(data, symbols, segments):
