@@ -20,10 +20,12 @@ from jackpotlte_pair import DYLD_OFFSET, make_pair
 from mkpayload_jackpotlte import parse_macho
 
 
-def exercise(kernel, directory):
+def exercise(kernel, directory, shift=12):
     image = make_pair(directory)[DYLD_OFFSET:]
     cpu = machine(kernel, parse_macho(kernel)["segments"])
     symbols = {k: v - SLIDE for k, v in read_symbols(kernel)[1].items()}
+    cpu.mem_write(symbols["_PAGE_SHIFT_CONST"], struct.pack("<I", shift))
+    page = 1 << shift
     base, sp = 0x140000000, 0x160000000
     thread, state, vm, task = ARGS, ARGS + 2048, ARGS + 3400, ARGS + 3600
     stop = ARGS + 4000
@@ -83,17 +85,17 @@ def exercise(kernel, directory):
         assert cpu.reg_read(UC_ARM64_REG_PC) == stop and cpu.reg_read(UC_ARM64_REG_SP) == TOP
 
     run("_a8_prefault_dyld", base)
-    assert pages == [(i, 3 if i < 0x90000 else 1) for i in range(0x80000, 0x94000, 4096)], pages
+    assert pages == [(i, 3 if i < 0x90000 else 1) for i in range(0x80000, 0x94000, page)], pages
     assert reads == list(range(base + 0x80000, base + 0x94000, 256))
     assert events == [(517, "v65 dyld fixup pages OK")], events
     events.clear()
-    fault, error, flip = 0x81000, 0x8c200, 0x90000
+    fault, error, flip = 0x81000 if shift == 12 else 0x80000, 0x8c200, 0x90000
     changed = bytearray(image[flip:flip + 0x4000])
     changed[0] ^= 1
     run("_a8_prefault_dyld", base)
     assert events == [(516, f"v65 page CRC {zlib.crc32(changed):016x}"),
                       (518, "v65 failed<<8 | mismatch 0000000000000910")], events
-    print("Linked v65 checked 20 native pages, permissions, CRC, VM and copyin errors")
+    print(f"Linked dyld check passed for {0x14000 // page} x {page} bytes, permissions, CRC, VM and copyin errors")
 
     cpu.mem_write(state, struct.pack("<IIQQQ", 21, 68, 0x103, sp, 0x44000))
     cpu.mem_write(state + 0xf0, struct.pack("<QQQQ", sp + 112, 0, sp, base + 0x11990))
@@ -139,4 +141,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if not __debug__:
         parser.error("enable assertions")
-    exercise(args.kernel.read_bytes(), args.directory)
+    kernel = args.kernel.read_bytes()
+    exercise(kernel, args.directory)
+    if b"v67 VM 16K hardware 4K\0" in kernel:
+        exercise(kernel, args.directory, 14)

@@ -335,7 +335,9 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
                 finally:
                     reference.seek(position)
             check_vnodes(cpu, symbols, call, marks, case if retained else "skip",
-                         mount=mount, cache_pages=cache_pages)
+                         mount=mount, cache_pages=cache_pages,
+                         page_bytes=16384 if b"v67 VM 16K hardware 4K\0" in data
+                         and b"a8pair=1" in command.split() else 4096)
             if case in ("bad-range", "bad-stream", "page-io"):
                 assert len(corrupted) == 1
         before = len(reads)

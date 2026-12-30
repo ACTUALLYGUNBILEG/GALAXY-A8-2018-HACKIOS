@@ -50,7 +50,8 @@ def check_handoff(kernel, disk):
 
     lc_main, lc_thread = command(main, 0x80000028), command(dyld, 5)
     assert len(lc_main) == 24 and len(lc_thread) == 288
-    cpu.mem_write(symbols["_PAGE_SHIFT_CONST"], struct.pack("<I", 12))
+    shift = 14 if b"v67 VM 16K hardware 4K\0" in kernel else 12
+    cpu.mem_write(symbols["_PAGE_SHIFT_CONST"], struct.pack("<I", shift))
     cpu.mem_write(thread + 0x110, struct.pack("<Q", state))
     cpu.mem_write(state, struct.pack("<I", 21))  # ARM_SAVED_STATE64
 
@@ -253,7 +254,9 @@ def check_markers(kernel):
     for name in ("_PE_parse_boot_argn", "_copyinstr", "_sweet_early_mark"):
         cpu.hook_add(UC_HOOK_CODE, hook, name, begin=symbols[name], end=symbols[name])
 
-    def observe(number, error, label=None, *, arg=0, path=b"/\0", pid=1):
+    detailed = b"v67 fcntl errno\0" in kernel
+
+    def observe(number, error, label=None, *, arg=0, path=b"/\0", pid=1, extra=()):
         cpu.mem_write(PATH, path)
         args = struct.pack("<3Q", PATH if number == 5 else 1, arg, PATH)
         cpu.mem_write(ARGS, args)
@@ -265,7 +268,12 @@ def check_markers(kernel):
         cpu.emu_start(start, stop, count=2000)
         assert cpu.reg_read(UC_ARM64_REG_PC) == stop
         assert cpu.reg_read(saved_error) == error and cpu.mem_read(ARGS, len(args)) == args
-        assert marks == ([] if label is None else [label]), (number, error, marks, label)
+        expected = list(extra)
+        if detailed and label and label[0] == 303 and error:
+            expected.append((543, f"v67 map errno {error:016x}".encode()))
+        if label:
+            expected.append(label)
+        assert marks == expected, (number, error, marks, expected)
 
     # Stage 303 was originally restricted to the historical file root.
     pair = False
@@ -296,10 +304,32 @@ def check_markers(kernel):
     if "_unix_syscall.sig_seen" in symbols:
         observe(5, 0, (497, b"v61 dyld cache directory OK"), path=directory)
         observe(92, 0, arg=96)
+        if detailed:
+            # Scope counts to the paired PID 1 and cache operation, verify
+            # first failure reporting after a successful main-cache call.
+            observe(92, 85, arg=97, pid=2)
+            observe(92, 0, (501, b"v62 cache signature call returned OK"), arg=97)
+            observe(92, 85, arg=97, extra=((540, b"v67 cache call 0000000000000002"),
+                                          (541, b"v67 fcntl errno 0000000000000055")))
+            for _ in range(41):
+                observe(92, 85, arg=97)
+            for var in ("requests", "failed"):
+                cpu.mem_write(symbols["_unix_syscall." + var], bytes(4))
+            for _ in range(42):
+                observe(92, 0, arg=97)
+            observe(92, 0, (542, b"v67 43 cache calls returned OK"), arg=97)
+            print("Linked 540-543 distinguished later failure, full count and map errors")
         for errno, label in ((13, b"EACCES"), (1, b"EPERM"), (22, b"EINVAL"), (45, b"ENOTSUP"),
                              (5, b"EIO"), (9, b"error"), (0, b"call returned OK")):
             cpu.mem_write(symbols["_unix_syscall.sig_seen"], bytes(4))
-            observe(92, errno, (501, b"v62 cache signature " + label), arg=97)
+            extra = ()
+            if detailed:
+                for var in ("requests", "failed"):
+                    cpu.mem_write(symbols["_unix_syscall." + var], bytes(4))
+                if errno:
+                    extra = ((540, b"v67 cache call 0000000000000001"),
+                             (541, f"v67 fcntl errno {errno:016x}".encode()))
+            observe(92, errno, (501, b"v62 cache signature " + label), arg=97, extra=extra)
             observe(92, errno, arg=97)
         print("Linked stage 501 reported seven simulated fcntl outcomes once each")
     else:
@@ -536,7 +566,7 @@ def exercise(kernel, boot, directory):
             if name == "_cluster_read":
                 assert (c, d) == (lengths[file_node], 0)
             else:
-                assert (c, d, e, f, g) == (0, offset, 4096, lengths[file_node], 0)
+                assert (c, d, e, f, g) == (0, offset, page_bytes, lengths[file_node], 0)
             cluster.append(name)
             result = cluster_error
         else:
@@ -569,6 +599,8 @@ def exercise(kernel, boot, directory):
     put(dev + 0x78, "Q", spec)
     cases = ("option", "not-md", "physical", "pages", "ioctl", "size", "sector",
              "bad-init", "bad-dyld", "bad-cpu", "io-error", "valid")
+    page_bytes = 16384 if b"v67 VM 16K hardware 4K\0" in kernel else 4096
+    cpu.mem_write(symbols["_PAGE_SHIFT_CONST"], struct.pack("<I", page_bytes.bit_length() - 1))
     requests = {512: [], 4096: []}
     for sector, pages in requests.items():
         # Exercise the same block-size round trip as spec_open before mountroot.
@@ -674,12 +706,12 @@ def exercise(kernel, boot, directory):
                 cluster.clear()
                 put(args, "4Q", 0, vp, cache, 0)
                 assert call("_mockfs_read", args) == cluster_error
-                for offset in range(0, size, 4096):
-                    put(args, "7Q", 0, vp, cache, 0, offset, 4096, 0)
+                for offset in range(0, size, page_bytes):
+                    put(args, "7Q", 0, vp, cache, 0, offset, page_bytes, 0)
                     assert call("_mockfs_pagein", args) == cluster_error
-                assert cluster == ["_cluster_read"] + ["_cluster_pagein"] * ((size + 4095) // 4096)
+                assert cluster == ["_cluster_read"] + ["_cluster_pagein"] * ((size + page_bytes - 1) // page_bytes)
         print(f"Linked md0 at {sector} bytes per sector: {len(cases)} mounts, exact paths, read-only "
-              f"opens and {len(pages)} file pages passed")
+              f"opens and {len(pages)} 4 KiB block maps and {page_bytes}-byte page-ins passed")
     check_memdev(cpu, symbols, disk, requests)
 
 

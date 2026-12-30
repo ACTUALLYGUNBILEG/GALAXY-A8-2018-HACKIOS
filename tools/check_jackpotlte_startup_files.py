@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a *private PC fixture* for read-only early iOS 16 startup files.
 
-Keep this off the phone. The v63 through v66 kernels accept only the original pair. No
+Keep this off the phone. The v63 through v67 kernels accept only the original pair. No
 extraction to host paths, execution of iOS programs or policy decisions.
 """
 import argparse
@@ -259,7 +259,7 @@ def main():
         f.write(disk)
     require(args.output.read_bytes() == disk, "fixture readback failed")
     print(f"{len(nodes)} original entries and one cache alias, {len(disk)//4096} pages at both sector sizes, SHA-256 {hashlib.sha256(disk).hexdigest()}")
-    print("Private PC data only. The v63 through v66 kernels cannot mount this fixture.")
+    print("Private PC data only. The v63 through v67 kernels cannot mount this fixture.")
 
 
 if __name__ == "__main__":

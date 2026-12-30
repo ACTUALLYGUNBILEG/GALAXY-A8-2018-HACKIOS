@@ -40,7 +40,7 @@ a8_files_round(uint32_t n)
 }
 
 /* Executables keep their original 16 KiB boundaries. The compact
- * format pads data and link extents to the A8 kernel's native page.
+ * format pads data and link extents to a 4 KiB storage block.
  */
 static inline uint32_t
 a8_files_extent(const struct a8_file_table *t, const struct a8_file_entry *e)
@@ -157,6 +157,33 @@ a8_files_range(const struct a8_file_table *t, uint32_t id, uint64_t off,
 	uint32_t remaining = (paging ? a8_files_extent(t, e) : e->length) - (uint32_t)off;
 	*disk_offset = e->offset + (uint32_t)off;
 	*count = requested < remaining ? requested : remaining;
+	return 1;
+}
+
+/* A compact data extent can end partway through a 16 KiB VM page.
+ * Read only file bytes from the backing store. Never expose the following
+ * extent as padding. The reader must return zero only on an exact read.
+ * Destination and immutable table must be disjoint. */
+typedef int (*a8_files_reader)(void *, uint32_t, void *, uint32_t);
+
+static inline int
+a8_files_pagein(const struct a8_file_table *t, uint32_t id, uint64_t off,
+    uint32_t page_size, void *dst, uint32_t length, a8_files_reader read_exact,
+    void *context)
+{
+	uint32_t disk_offset, count;
+	if (!t || !dst || !read_exact ||
+	    (page_size != A8_FILES_NATIVE && page_size != A8_FILES_PAGE) ||
+	    !length || length > 1048576u || (off & (page_size - 1)) || (length & (page_size - 1)) ||
+	    !a8_files_range(t, id, off, length, 0, &disk_offset, &count) ||
+	    disk_offset > t->size || count > t->size - disk_offset) {
+		return 0;
+	}
+	if (read_exact(context, disk_offset, dst, count)) {
+		memset(dst, 0, length);
+		return 0;
+	}
+	memset((unsigned char *)dst + count, 0, length - count);
 	return 1;
 }
 

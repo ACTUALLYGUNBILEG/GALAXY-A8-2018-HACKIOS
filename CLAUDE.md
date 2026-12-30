@@ -3,12 +3,14 @@
 ## December 30, 2026
 
 The target is an iOS 16 lock screen on the SM-A530N (`jackpotlte`,
-Exynos 7885). The last photographed result is v65. No photo has
+Exynos 7885). The last photographed result is v66. No photo has
 established service startup or a SpringBoard frame.
 
 ### Current hardware result
 
-**[v66 moved the RAM disk clear of Samsung's device tree](docs/bringup-plan.md#v66-samsung-fdt-gap).** TWRP verified the existing 16 GiB image and wrote only BOOT. The independent 32 MiB readback matched. ADB accepted the reboot. The screen result is pending. This uses build #101 with its v65 console labels. Look for 517 or 518, 519–538, the [cache trace](docs/bringup-plan.md#v62-cache-lookup) and any panic. The [compact startup disk](docs/bringup-plan.md#compact-startup-disk-on-the-pc) is PC-only. The phone still has a two-file RAM root. SpringBoard and the lock screen remain unverified.
+**[v67 installed on the SM-A530N](docs/bringup-plan.md#v67-installation).** [Build #102](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52706323390) selects 16 KiB VM pages for the iOS pair. TWRP verified the 16 GiB image and wrote only BOOT. The independent 32 MiB readback matched. ADB accepted the reboot. The screen result is pending. Capture 544, 501, 540–543, 303 and any panic. The [compact startup disk](docs/bringup-plan.md#compact-startup-disk-on-the-pc) is still PC-only. Service startup and the lock screen remain unverified.
+
+**[v66 reached the iOS 16 shared cache](docs/bringup-plan.md#v66-device-result).** The A8 passed all five dyld page checks, made its first system calls and read the cache header. Stage 501 reported a signature request error. With no usable cache, dyld aborted while resolving libSystem for launchd. The [PC test](docs/bringup-plan.md#v67-vm-page-size) found libSystem in the cache and reproduced a page-size mismatch in the kernel’s metadata validator.
 
 **[v65 showed corruption before dyld's first instruction](docs/bringup-plan.md#v65-device-result).** All five page checks failed. In emulation an overlapping Samsung device tree reproduced three CRCs, all nine return offsets, the bad allocation arguments and the [v64 crash](docs/bringup-plan.md#v64-device-result).
 

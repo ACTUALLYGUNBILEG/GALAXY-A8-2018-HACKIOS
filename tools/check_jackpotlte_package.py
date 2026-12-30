@@ -206,6 +206,15 @@ def main():
             "prefault dyld data", "page CRC", "dyld fixup pages OK", "failed<<8 | mismatch",
             "x16", "task name", "alloc size", "TLS base", "caller offset")]
         require(not any(fixups) or (all(fixups) and all(trace)), "incomplete dyld fixup trace")
+        vm_trace = [f"v67 {field}\0".encode() in linked for field in (
+            "VM 16K hardware 4K", "cache call", "fcntl errno",
+            "43 cache calls returned OK", "map errno", "VM page bytes")]
+        require(not any(vm_trace) or (all(vm_trace) and all(fixups)), "incomplete VM page trace")
+        if args.name.startswith("v67 "):
+            require(all(vm_trace), "expected VM and cache call trace")
+        if all(vm_trace):
+            require(all(addr % 16384 == size % 16384 == 0 for _, addr, size in info["segments"])
+                    and info["ramdisk_physical"] % 16384 == 0, "expected 16 KiB segment alignment")
         if args.name.startswith(("v65 ", "v66 ")):
             require(all(fixups), "expected dyld fixup trace")
     if md0:
@@ -246,6 +255,13 @@ def main():
                                 dyld=record(root[DYLD_OFFSET:DYLD_OFFSET + IOS16_FILES["/usr/lib/dyld"][0]]))
                 manifest["initrd_layout"] = {"reserved_start": FDT_START, "reserved_end": FDT_END,
                                              "md0_source": info["ramdisk_source_offset"]}
+                if all(vm_trace):
+                    manifest["paired_vm"] = {
+                        "expected_vm_bytes": 16384, "translation_bytes": 4096,
+                        "539": "VM geometry", "540": "first failing cache call number",
+                        "541": "first fcntl errno", "542": "43 calls returned OK",
+                        "543": "shared region map errno", "544": "VM page bytes at exec",
+                    }
                 if all(trace):
                     manifest["pid1_trace"] = {
                         "503": "dyld entry", "504": "main header", "505": "EL0 PC", "506": "FAR",

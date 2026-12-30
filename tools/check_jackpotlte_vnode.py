@@ -15,7 +15,8 @@ from check_jackpotlte_console import ARGS, SLIDE, TOP
 from inspect_jackpotlte_hfsx import IOS16_FILES
 
 
-def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages=None):
+def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages=None, page_bytes=4096):
+    assert page_bytes in (4096, 16384)
     users = mount in (b"v51", b"v52", b"v53", b"v54", b"v55", b"v56")
     paging = users or mount == b"v50"
     retained = users and outcome == "valid"
@@ -119,11 +120,11 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
         pl, page = stat + 0xb00, stat + 4096
         cpu.mem_map(page, 0x20000 if users else 4096)
         upl, cache = {}, {}
-        offsets = (0, 270336, 540672)
-        # Model boot's 4 KiB setting and the VFS vector registration.
+        offsets = tuple(pos & -page_bytes for pos in (0, 541600 // 2, 541599))
+        # Model the selected VM page size separately from 4 KiB storage blocks.
         # Let the real vnode_pagein and VNOP_PAGEIN build the argument
         # record, walk the one-page list and propagate callback errors.
-        cpu.mem_write(symbols["_PAGE_SHIFT_CONST"], struct.pack("<I", 12))
+        cpu.mem_write(symbols["_PAGE_SHIFT_CONST"], struct.pack("<I", page_bytes.bit_length() - 1))
         desc = symbols["_vnop_pagein_desc"]
         cpu.mem_write(desc, bytes(4))
         cpu.mem_write(ops, struct.pack("<Q", entries[desc]))
@@ -291,7 +292,7 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
             assert a == max(live) and upl["state"] == "held"
             result = 1
         elif name == "_ubc_create_upl_kernel":
-            assert (a, b, c, f) == (max(live), offsets[len(cache)], 4096, 0x08000100)
+            assert (a, b, c, f) == (max(live), offsets[len(cache)], page_bytes, 0x08000100)
             upl.update(offset=b, state="new")
             mu.mem_write(d, struct.pack("<Q", pl))
             mu.mem_write(e, struct.pack("<Q", pl + 16))
@@ -312,18 +313,18 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
             upl.clear()
         elif name in ("_ubc_upl_map", "_ubc_upl_map_range"):
             if users:
-                assert (b, c, d) == (upl.get("start", 0), upl.get("size", 4096), 3)
+                assert (b, c, d) == (upl.get("start", 0), upl.get("size", page_bytes), 3)
                 b = e
             assert a == pl and upl["state"] == "new"
             if outcome == "map-failed":
                 result = 5
             else:
-                mu.mem_write(page, b"\xa5" * upl.get("size", 4096))
+                mu.mem_write(page, b"\xa5" * upl.get("size", page_bytes))
                 mu.mem_write(b, struct.pack("<Q", page))
                 upl["state"] = "mapped"
         elif name in ("_ubc_upl_unmap", "_ubc_upl_unmap_range"):
             if users:
-                assert (b, c) == (upl.get("start", 0), upl.get("size", 4096))
+                assert (b, c) == (upl.get("start", 0), upl.get("size", page_bytes))
             assert a == pl and upl["state"] == "mapped"
             upl["state"] = "unmapped"
         elif user_file and name == "_ubc_upl_commit_range":
@@ -331,19 +332,19 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
             assert upl["state"] == "unmapped"
             upl["state"] = "committed"
         elif name == "_ubc_upl_commit_range":
-            assert (a, b, c, d) == (pl, 0, 4096, 3) and upl["state"] == "unmapped"
+            assert (a, b, c, d) == (pl, 0, page_bytes, 3) and upl["state"] == "unmapped"
             pos = upl["offset"]
-            data = bytes(mu.mem_read(page, 4096))
-            assert data == bytes(stream[pos:pos + 4096]).ljust(4096, b"\0")
+            data = bytes(mu.mem_read(page, page_bytes))
+            assert data == bytes(stream[pos:pos + page_bytes]).ljust(page_bytes, b"\0")
             if outcome == "bad-padding" and pos == offsets[-1]:
                 data = data[:-1] + b"\x01"
             cache[pos] = data
             upl["state"] = "committed"
         elif name == "_ubc_upl_abort_range":
-            assert (a, b, c, d) == (pl, 0, 4096, 12)
+            assert (a, b, c, d) == (pl, 0, page_bytes, 12)
             assert (outcome, upl["state"]) in (("map-failed", "new"), ("page-io", "unmapped"))
             if outcome == "page-io":
-                assert not any(mu.mem_read(page, 4096))
+                assert not any(mu.mem_read(page, page_bytes))
             upl["state"] = "aborted"
         elif name == "_uio_create":
             assert (a, c, d) == (1, 2, 0) and b in cache and not upl and not io.get("allocated")
@@ -351,7 +352,7 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
             mu.mem_write(uio + 24, struct.pack("<QI", b, c))
             result = uio
         elif name == "_uio_addiov":
-            assert a == uio and c == 4096 and io["allocated"] and not io["count"]
+            assert a == uio and c == page_bytes and io["allocated"] and not io["count"]
             io.update(buf=b, count=c)
         elif name == "_ubc_getobject":
             assert a == max(live) and not b and io["allocated"]
@@ -359,10 +360,10 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
         elif name == "_memory_object_control_uiomove":
             # Run the linked cluster_copy_ubc_data, including the physical
             # segment conversion and residual accounting on a short copy.
-            assert (a, b, c, d, e, f, g) == (pl + 64, io["offset"], uio, 0, 4096, 0, 1)
+            assert (a, b, c, d, e, f, g) == (pl + 64, io["offset"], uio, 0, page_bytes, 0, 1)
             assert integer(uio + 32) == 4
-            assert io["count"] == 4096 and io["allocated"]
-            count = 4095 if outcome == "cache-short" else 4096
+            assert io["count"] == page_bytes and io["allocated"]
+            count = page_bytes - 1 if outcome == "cache-short" else page_bytes
             mu.mem_write(io["buf"], cache[io["offset"]][:count])
             io["offset"] += count
             io["count"] -= count
@@ -618,10 +619,10 @@ def check_vnodes(cpu, symbols, call, marks, outcome, *, mount=False, cache_pages
                 assert op("pagein", vp, pl, start, off, length, 2, ctx) == 5 and not upl
             # Alternate caller-owned and pager-owned commits. Return the
             # mapped subrange address as ubc_upl_map_range does in XNU.
-            end = (size + 4095) & ~4095
+            end = (size + page_bytes - 1) & -page_bytes
             for pos in range(0, end, 65536):
                 length = min(end - pos, 65536)
-                start = 4096 if pos else 0
+                start = page_bytes if pos else 0
                 flags_in = 2 if (pos // 65536) % 2 else 0
                 upl.update(state="new", size=length, start=start)
                 assert op("pagein", vp, pl, start, pos, length, flags_in, ctx) == 0

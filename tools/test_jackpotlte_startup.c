@@ -81,6 +81,62 @@ check_directories(const struct a8_file_table *t, FILE *stream)
 	    dirs, entries);
 }
 
+struct backing {
+	const unsigned char *disk;
+	uint32_t expected_offset, expected_bytes;
+	unsigned int reads;
+	int fail;
+};
+
+static int
+read_extent(void *context, uint32_t offset, void *dst, uint32_t bytes)
+{
+	struct backing *b = context;
+	assert(offset == b->expected_offset && bytes == b->expected_bytes && bytes);
+	b->reads++;
+	memcpy(dst, b->disk + offset, b->fail ? bytes / 2 : bytes);
+	return b->fail;
+}
+
+static void
+check_pages(const struct a8_file_table *t, const unsigned char *disk)
+{
+	unsigned char buf[65536 + 2];
+	struct backing b = { .disk = disk };
+	uint32_t total = 0, short_extents = 0;
+	for (uint32_t id = 1; id <= t->count; ++id) {
+		const struct a8_file_entry *e = &t->entries[id - 1];
+		if ((e->mode & A8_FILES_KIND) != A8_FILES_REG) {
+			assert(!a8_files_pagein(t, id, 0, 16384, buf, 16384, read_extent, &b));
+			continue;
+		}
+		if (a8_files_extent(t, e) < a8_files_round(e->length)) ++short_extents;
+		for (uint32_t size = 4096; size <= 16384; size *= 4) {
+			assert(!a8_files_pagein(t, id, 1, size, buf, size, read_extent, &b));
+			assert(!a8_files_pagein(t, id, 0, size, buf, size - 1, read_extent, &b));
+			assert(!a8_files_pagein(t, id, a8_files_round(e->length), size, buf, size, read_extent, &b));
+			for (uint32_t span = size; span <= 65536; span *= 4) {
+				for (uint32_t off = 0; off < e->length; off += span) {
+					uint32_t n = e->length - off < span ? e->length - off : span;
+					b.expected_offset = e->offset + off;
+					b.expected_bytes = n;
+					for (b.fail = 0; b.fail <= 1; b.fail++) {
+						memset(buf, 0xa5, span + 2);
+						assert(a8_files_pagein(t, id, off, size, buf + 1, span, read_extent, &b) == !b.fail);
+						assert(buf[0] == 0xa5 && buf[span + 1] == 0xa5);
+						if (!b.fail) assert(!memcmp(buf + 1, disk + e->offset + off, n));
+						for (uint32_t j = b.fail ? 0 : n; j < span; ++j) assert(!buf[j + 1]);
+						++total;
+					}
+				}
+			}
+		}
+	}
+	assert(b.reads == total && (t->page == A8_FILES_NATIVE) == (short_extents > 0));
+	printf("%u reads with EOF and partial I/O, %u compact extents shorter than VM span\n",
+	    total, short_extents);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -88,10 +144,11 @@ main(int argc, char **argv)
 	FILE *fp = fopen(argv[1], "rb");
 	assert(fp && !fseek(fp, 0, SEEK_END));
 	long size = ftell(fp);
-	assert((size == 15810560 || size == 8884224) && !fseek(fp, A8_FILES_BASE, SEEK_SET));
+	assert(size == 15810560 || size == 8884224);
 	size_t available = (size_t)size - A8_FILES_BASE;
-	struct a8_file_table *t = malloc(available);
-	assert(t && fread(t, 1, available, fp) == available && !fclose(fp));
+	unsigned char *disk = malloc((size_t)size);
+	assert(disk && !fseek(fp, 0, SEEK_SET) && fread(disk, 1, (size_t)size, fp) == (size_t)size && !fclose(fp));
+	struct a8_file_table *t = (struct a8_file_table *)(disk + A8_FILES_BASE);
 	assert(a8_files_valid(t, available, (uint32_t)size) && t->count == 652);
 	assert(!a8_files_valid(t, sizeof(*t) + t->count * t->unit - 1, (uint32_t)size));
 	assert(!a8_files_valid(t, available, (uint32_t)size - 1));
@@ -164,6 +221,7 @@ main(int argc, char **argv)
 	}
 	printf("%u nodes, %u regular files, %u logical pages and %u corruptions passed\n",
 	    t->count, files, pages, 3 * t->count);
-	free(t);
+	check_pages(t, disk);
+	free(disk);
 	return 0;
 }

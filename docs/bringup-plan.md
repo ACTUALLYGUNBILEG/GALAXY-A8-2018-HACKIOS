@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with [v66 Samsung FDT gap](#v66-samsung-fdt-gap), [v65 device result](#v65-device-result), [v65 dyld fixup pages](#v65-dyld-fixup-pages), [v64 device result](#v64-device-result), [v64 PID 1 fault trace](#v64-pid-1-fault-trace), [v63 device result](#v63-device-result), [v63 installation](#v63-installation), [v63 cache reads](#v63-cache-reads), [v62 cache lookup](#v62-cache-lookup), [v61 filesystem statistics](#v61-filesystem-statistics), the [v60 loader trial](#v60-loader-trial), [v59 device result](#v59-device-result), [Ignition trace](#v59-ignition-trace-on-the-pc), [v58 device result](#v58-device-result), [v58 installation](#v58-installation), [v58 screen guide](#v58-screen-guide), [v58 panel queries](#v58-panel-queries), [IOSurface test](#v58-iosurface-test-on-the-pc), [v58 loader trace](#v58-loader-trace), [v57 device result](#v57-device-result), [v57 installation](#v57-installation), [v57 screen guide](#v57-screen-guide), [v57 display service](#v57-a8-display-service), [v56 device result](#v56-device-result), [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with [v67 VM page size](#v67-vm-page-size), [v66 device result](#v66-device-result), [v66 Samsung FDT gap](#v66-samsung-fdt-gap), [v65 device result](#v65-device-result), [v65 dyld fixup pages](#v65-dyld-fixup-pages), [v64 device result](#v64-device-result), [v64 PID 1 fault trace](#v64-pid-1-fault-trace), [v63 device result](#v63-device-result), [v63 installation](#v63-installation), [v63 cache reads](#v63-cache-reads), [v62 cache lookup](#v62-cache-lookup), [v61 filesystem statistics](#v61-filesystem-statistics), the [v60 loader trial](#v60-loader-trial), [v59 device result](#v59-device-result), [Ignition trace](#v59-ignition-trace-on-the-pc), [v58 device result](#v58-device-result), [v58 installation](#v58-installation), [v58 screen guide](#v58-screen-guide), [v58 panel queries](#v58-panel-queries), [IOSurface test](#v58-iosurface-test-on-the-pc), [v58 loader trace](#v58-loader-trace), [v57 device result](#v57-device-result), [v57 installation](#v57-installation), [v57 screen guide](#v57-screen-guide), [v57 display service](#v57-a8-display-service), [v56 device result](#v56-device-result), [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -3883,15 +3883,28 @@ is `outputs/jackpotlte-xnu-v66-iphoneos-dyld-twrp.zip`.
 
 The linked storage test sampled 1,397 p25 blocks before installation
 and again against the actual clean unmount. A final BOOT comparison
-passed. ADB accepted the reboot and disconnected. The on-screen
-result is pending.
+passed. ADB accepted the reboot and disconnected.
 
-Look for **517** for five matching pages, then **519** with x16
-`4a` for mprotect, stage 300 and the [cache trace](#v62-cache-lookup).
-If 518 appears, capture its value and the CRCs above it. Photograph
-both ends of the console and any panic. This build still has a
-two-file root. Even a clean integrity check cannot establish service
-startup or a lock screen.
+#### v66 device result
+
+The December 30 photos show one wrapped trace. The five dyld pages
+matched at **517**. The first BSD call was mprotect at 300. PID 1
+queried the shared region at 301. Its allocation request was 0x44000
+bytes and the thread-local storage base was nonzero. The bad arguments
+from v65 disappeared after moving the RAM disk source.
+
+Both MAC calls returned ENOPOLICY. The console opened and accepted
+a write. The root ioctl returned ENOTTY, statfs64 succeeded and dyld
+opened the cache directory and main file. Stage 500 confirmed the
+16 KiB header read. **501** reported a generic signature call error.
+This label combines several possible errors. It does not identify
+the errno or establish that the signature bytes were damaged.
+
+The subsequent abort at 304 carried namespace 6, subcode 1. Dyld could
+not resolve `/usr/lib/libSystem.B.dylib` for `/sbin/launchd` without
+a usable cache. The earlier ENOENT occurred on the first exec attempt.
+The following exec succeeded. Neither the start of launchd's own main
+function nor service startup has been established.
 
 #### Compact startup disk on the PC
 
@@ -3909,6 +3922,75 @@ The build #101 memory device read all 2,169 pages at both sector
 sizes. Both formats passed the C sanitizer tests and the linked
 directory conversion checks. The v66 phone kernel still accepts
 only the two-file layout.
+
+### v67 VM page size
+
+[Build #102](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52706323390)
+uses [60bf9fb](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/commit/60bf9fb11404f317928e9194304a936f6ecd1efc).
+The main cache indexes 2,710 images including libSystem. All 43 runtime
+cache members use a CodeDirectory page shift of 14. The original validator
+in `bsd/kern/ubc_subr.c` accepts shift 12 or the configured kernel shift.
+The A8 memory window is 512 MiB, so the earlier configuration selected
+12. With `a8pair=1`, arm_init now uses XNU's 16 KiB VM page mode over
+4 KiB hardware translations. The physical memory window, translation
+granule, storage blocks and original system files stay unchanged.
+
+The linked ARM64 test exercised the page selection branch under six
+configurations. It fed each original primary CodeDirectory to the
+compiled format validator in builds #101 and #102. Every member returned
+85 (EBADEXEC) at 4 KiB and 0 at 16 KiB. This isolates one format issue.
+It does not verify the complete fcntl operation, trust chain, cache
+mapping or service startup. The [volume requirements](#what-remains-for-system-startup)
+still apply. The source checks preserve the upstream UBC, VM and policy code.
+
+```sh
+python tools/check_jackpotlte_vm_pages.py KERNEL IMAGE
+python tools/check_jackpotlte_fixups.py KERNEL work/v41
+python tools/check_jackpotlte_pair.py KERNEL BOOT67.img work/v41
+```
+
+The two-file root still supplies only the original launchd and dyld.
+The secondary read-only a8hx mount serves the cache. The VM page change
+also updates the three UBC samples and dyld prefault spacing. The first,
+middle and final launchd VM samples start at 0, 262144 and 540672.
+The compiled pair tests checked 359 block mappings at both sector sizes,
+16 KiB page-ins, clipped reads and error propagation.
+
+| Stage | What the screen measures |
+|---|---|
+| 539 | Early VM selection. It can scroll off the display. |
+| 544 | VM bytes at exec. Expect hexadecimal 4000. |
+| 517 or 518 | Five fixup pages matched, or a read or checksum failed. |
+| 501 | First cache signature request result. |
+| 540 and 541 | First failed request number and exact errno, both in hexadecimal. |
+| 542 | 43 observed requests returned zero. |
+| 543 and 303 | Mapping errno on error and the shared-region syscall result. |
+
+The PC-only startup reader now builds zero-filled VM pages from compact
+file extents. For 567 files the allocated 4 KiB blocks end before the
+last 16 KiB page boundary. Both disk formats passed 10,778 read and
+partial failure cases each with address and undefined behavior sanitizers.
+The linked directory conversion test matched 792 records. No startup
+fixture was installed.
+
+#### v67 installation
+
+The private ZIP is `outputs/jackpotlte-xnu-v67-iphoneos-dyld-twrp.zip`.
+The SM-A530N matched the v66 readback before installation. TWRP verified
+the 16 GiB image, wrote only BOOT and verified its prefix. An independent
+full read matched the new image followed by the unchanged tail and was saved
+as `outputs/jackpotlte-v67-boot-32MiB-readback.img`. The linked filesystem
+tests sampled 1,397 p25 blocks before installation and after the clean
+unmount. A final BOOT comparison passed. Recovery accepted the reboot
+and disconnected. The screen result is pending.
+
+| Object | SHA-256 |
+|---|---|
+| GitHub archive | `06caf1984c53aa25921bce5ccef0bddcb932eaacbdd8ad413b06e5b8bef60232` |
+| Kernel | `e75db9164f9ed20707f1e5306fb192a60daca27a62ced132008d4d28089dda03` |
+| BOOT, 20,246,544 bytes | `8739cd8b0d91935b49c9e01e26998c7fd421075bc3455306d4a0ffba4d799acf` |
+| TWRP ZIP | `ebc5cd89eb04445be50100b7e59bb9e810e5acf99b6f0f349590443abbce7e55` |
+| Full BOOT readback | `d1a6b20c57274b688fe964fe6599fdbeac85ce53118bc8474d14a5279ca854fa` |
 
 ### iOS 20H392 root-image preparation
 
