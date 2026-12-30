@@ -29,8 +29,8 @@ def check_memdev(cpu, symbols, disk, requests):
     stop = ARGS + 2048
     cpu.mem_map(base, len(disk))
     cpu.mem_write(base, disk)
-    cpu.mem_map(sink, 8192)
-    blank = b"\xa5" * 8192
+    cpu.mem_map(sink, 65536)
+    blank = b"\xa5" * 65536
 
     def buffer(mu, address, size, name):
         nonlocal count, resid, error, done
@@ -69,6 +69,11 @@ def check_memdev(cpu, symbols, disk, requests):
         cpu.mem_write(symbols["_mdev"], struct.pack("<QIII", base >> 12, len(disk) >> 12, 1, block))
         eof = len(disk) // block
         cases = [(n, 4096, disk[pos:pos + 4096], 0) for pos, n in pages]
+        # VM pages and cluster runs over the same sector map. Include
+        # partial final runs and verify untouched bytes beyond the result.
+        for width in (16384, 65536):
+            cases.extend((n, width, disk[pos:pos + width], 0)
+                         for pos, n in pages if pos % width == 0)
         cases.extend(((eof - 1, 8192, disk[-block:], 0), (eof, 4096, b"", 0),
                       (eof + 1, 4096, b"", 22)))
         for number, count, expected, expected_error in cases:
@@ -77,12 +82,12 @@ def check_memdev(cpu, symbols, disk, requests):
             cpu.reg_write(UC_ARM64_REG_X0, ARGS)
             cpu.reg_write(UC_ARM64_REG_SP, TOP)
             cpu.reg_write(UC_ARM64_REG_LR, stop)
-            cpu.emu_start(symbols["_mdevstrategy"], stop, count=6000)
+            cpu.emu_start(symbols["_mdevstrategy"], stop, count=50000)
             assert cpu.reg_read(UC_ARM64_REG_PC) == stop and done
             assert (error, resid) == (expected_error, 0 if expected else count)
             assert cpu.mem_read(sink, len(blank)) == expected + blank[len(expected):]
     assert cpu.mem_read(base, len(disk)) == disk
-    print("Linked md0 reader matched every page, clipped reads, EOF and EINVAL")
+    print("Linked md0 reader matched 4/16/64 KiB requests, clipped reads, EOF and EINVAL")
 
 
 def exercise(kernel, diag, boot=None, reference_tools=None):

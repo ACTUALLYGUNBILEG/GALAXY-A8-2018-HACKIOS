@@ -5,9 +5,14 @@
 #ifndef JACKPOTLTE_STARTUP_H
 #define JACKPOTLTE_STARTUP_H
 
-#include <stdint.h>
 #include <stddef.h>
+#ifdef KERNEL
+#include <sys/types.h>
+#include <libkern/libkern.h>
+#else
+#include <stdint.h>
 #include <string.h>
+#endif
 
 #define A8_FILES_BASE 1490944u
 #define A8_FILES_PAGE 16384u

@@ -983,5 +983,23 @@ jackpotlte_emmc_rootdev(dev_t *dev, int mode)
 	return 0;
 }
 
+/* Only the startup filesystem supplies pinned 20H392 file forks.
+ * This storage read shares the sector buffer and controller mutex. */
+int jackpotlte_cache_read(const uint8_t *, uint32_t, uint8_t *);
+
+int
+jackpotlte_cache_read(const uint8_t *fork, uint32_t pos, uint8_t *dst)
+{
+	size_t done = 0;
+	if (!emmc_diag || !emmc_ready || emmc_catalog_stage != 320 || !a8_nruns ||
+	    pos % 16384 || a8_be32(fork) || pos >= a8_be32(fork + 4)) {
+		return EIO;
+	}
+	lck_mtx_lock(&jackpotlte_emmc_lock);
+	int err = a8_hx_read(fork, pos, dst, 16384, &done);
+	lck_mtx_unlock(&jackpotlte_emmc_lock);
+	return !err && done == 16384 ? 0 : EIO;
+}
+
 #include "jackpotlte_vnode.h"
 #endif /* ARM64_BOARD_CONFIG_A5XELTE */

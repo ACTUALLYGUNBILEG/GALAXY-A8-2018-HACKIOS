@@ -125,8 +125,32 @@ a8_scanout_last_row(uint32_t *pixels, uint32_t length, int compare)
 
 
 def add_pair(tree):
-    """Optional virtual md0 with separate, immutable launchd and dyld extents."""
+    """Optional private md0 with a two-file control or indexed startup tree."""
     base = "bsd/miscfs/mockfs/"
+    for name in ("jackpotlte_startup.h", "jackpotlte_startup_mount.h", "jackpotlte_startup_vnops.h"):
+        (tree / base / name).write_text(Path(__file__).with_name(name).read_text(encoding="utf-8"),
+                                       encoding="utf-8", newline="\n")
+    patch(tree, base + "mockfs.h", [
+        ("typedef struct mockfs_mount * mockfs_mount_t;", """typedef struct mockfs_mount * mockfs_mount_t;
+
+#define A8_LOCAL_COUNT 652u
+#define A8_CACHE_DIR (A8_LOCAL_COUNT + 1)
+#define A8_STARTUP_COUNT (A8_CACHE_DIR + 43)
+struct a8_cache_record {
+	char name[80];
+	uint8_t fork[80];
+	uint32_t first, size;
+};
+_Static_assert(sizeof(struct a8_cache_record) == 168, "cache record size");
+#define A8_STARTUP 2u
+struct a8_startup {
+	struct mockfs_mount common;
+	const uint8_t *disk;
+	struct a8_file_table *index;
+	struct a8_cache_record *records;
+	mockfs_fsnode_t nodes[A8_STARTUP_COUNT + 1];
+};"""),
+    ])
     patch(tree, base + "mockfs_fsnode.h", [
         ("\tMOCKFS_FILE\n};", """\tMOCKFS_FILE,
 	MOCKFS_SBIN, MOCKFS_USR, MOCKFS_LIB, MOCKFS_DYLD, MOCKFS_SYSTEM
@@ -139,7 +163,7 @@ def add_pair(tree):
 #define A8_DYLD_SIZE 922912U
 #define A8_DYLD_OFF  557056U
 #define A8_PAIR_SIZE 1490944U"""),
-        ("\tmount_t                mnt;", "\tuint8_t                pair;\n\tmount_t                mnt;"),
+        ("\tmount_t                mnt;", "\tuint8_t                pair;\n\tuint16_t               startup_id;\n\tmount_t                mnt;"),
         ("\tstruct mockfs_fsnode * child_b; /* TEMPORARY */",
          "\tstruct mockfs_fsnode * child_b; /* TEMPORARY */\n\tstruct mockfs_fsnode * child_c;\n\tstruct mockfs_fsnode * child_d;"),
     ])
@@ -206,7 +230,7 @@ a8_pair_stats(mount_t mp, struct vfs_attr *va, __unused vfs_context_t ctx)
 	VFSATTR_RETURN(va, f_bused, data->mockfs_memdev_size);
 	VFSATTR_RETURN(va, f_bfree, 0);
 	VFSATTR_RETURN(va, f_bavail, 0);
-	VFSATTR_RETURN(va, f_files, MOCKFS_SYSTEM + 1);
+	VFSATTR_RETURN(va, f_files, data->mockfs_root->pair == A8_STARTUP ? A8_STARTUP_COUNT + 1 : MOCKFS_SYSTEM + 1);
 	VFSATTR_RETURN(va, f_ffree, 0);
 	VFSATTR_RETURN(va, f_fssubtype, 0);
 	return 0;
@@ -238,8 +262,10 @@ a8_pair_header(vnode_t vp, uint32_t offset, uint32_t kind)
 	return error;
 }
 
-/* Only the explicit two-file boot may use this layout. Validate the
- * virtual memory device and both headers before allocating any nodes. */
+#include "jackpotlte_startup.h"
+#include "jackpotlte_startup_mount.h"
+
+/* Validate the virtual memory device and both Mach-O headers first. */
 static int
 a8_pair_mount(mount_t mp, vnode_t vp)
 {
@@ -252,8 +278,9 @@ a8_pair_mount(mount_t mp, vnode_t vp)
 		[MOCKFS_SYSTEM] = MOCKFS_ROOT
 	};
 	int error = VNOP_IOCTL(vp, DKIOCGETMEMDEVINFO, (caddr_t)&info, 0, NULL);
-	if (error || !info.mi_mdev || info.mi_phys || info.mi_size != (A8_PAIR_SIZE >> 12) ||
-	    vp != mp->mnt_devvp || vp->v_specdevsize != A8_PAIR_SIZE) {
+	if (error || !info.mi_mdev || info.mi_phys || vp != mp->mnt_devvp ||
+	    (info.mi_size != (A8_PAIR_SIZE >> 12) && info.mi_size != (A8_DISK_MAPPED >> 12)) ||
+	    vp->v_specdevsize != ((uint64_t)info.mi_size << 12)) {
 		return EINVAL;
 	}
 	error = a8_pair_header(vp, 0, MH_EXECUTE);
@@ -262,6 +289,9 @@ a8_pair_mount(mount_t mp, vnode_t vp)
 	}
 	if (error) {
 		return error;
+	}
+	if (info.mi_size == (A8_DISK_MAPPED >> 12)) {
+		return a8_startup_mount(mp, vp, &info);
 	}
 	mockfs_mount_t data = kalloc_type(struct mockfs_mount, Z_WAITOK | Z_ZERO | Z_NOFAIL);
 	data->mockfs_memdev_base = info.mi_base;
@@ -312,11 +342,41 @@ mockfs_mountroot(mount_t mp,"""),
 		return rvalue;
 	}
 	if ((rvalue = mockfs_check_macho(rvp))) {"""),
+        ("\trvalue = mockfs_fsnode_destroy(root_fsnode);", """\tif (root_fsnode->pair == A8_STARTUP) {
+		lck_mtx_destroy(&mockfs_mnt->mockfs_mnt_mtx, &mockfs_mtx_grp);
+		a8_startup_free((struct a8_startup *)mockfs_mnt);
+		mp->mnt_data = NULL;
+		return 0;
+	}
+	rvalue = mockfs_fsnode_destroy(root_fsnode);"""),
     ])
     patch(tree, base + "mockfs_vnops.c", [
         ("#include <sys/ubc.h>", "#include <sys/ubc.h>\n#include <sys/fcntl.h>\n#include <sys/uio.h>"),
+        ("#include <kern/debug.h>", """#include <kern/debug.h>
+#include "jackpotlte_startup.h"
+#include "jackpotlte_startup_vnops.h\""""),
+        ("(VOPFUNC) err_mmap },", """(VOPFUNC) nop_mmap },
+	{ .opve_op = &vnop_mmap_check_desc, .opve_impl = (VOPFUNC) a8_startup_mmap_check },"""),
+        ("(VOPFUNC) err_readdir }", "(VOPFUNC) a8_startup_readdir }"),
+        ("\tbzero(vap, sizeof(*vap));", """\tif (fsnode->pair == A8_STARTUP) {
+		return a8_startup_getattr(fsnode, vap);
+	}
+	bzero(vap, sizeof(*vap));"""),
+        ("\t\trvalue = cluster_read(vp,", """\t\tif (fsnode->pair == A8_STARTUP &&
+		    (fsnode->startup_id > A8_CACHE_DIR || !(a8_startup_entry(fsnode)->mode & 0111))) {
+			return a8_startup_read(fsnode, ap->a_uio);
+		}
+		rvalue = cluster_read(vp,"""),
+        ("\treturn cluster_pagein(ap->a_vp,", """\tif (fsnode->pair == A8_STARTUP &&
+	    (fsnode->startup_id > A8_CACHE_DIR || fsnode->type != MOCKFS_FILE || !(a8_startup_entry(fsnode)->mode & 0111))) {
+		return a8_startup_pagein(fsnode, ap);
+	}
+	return cluster_pagein(ap->a_vp,"""),
         ("\ttarget_fsnode = NULL;\n", """\ttarget_fsnode = NULL;
 
+	if (fsnode->pair == A8_STARTUP) {
+		return a8_startup_lookup(fsnode, cnp, vpp);
+	}
 	if (fsnode->pair) {
 		static const char *const names[] = {
 			[MOCKFS_DEV] = "dev", [MOCKFS_SBIN] = "sbin", [MOCKFS_USR] = "usr",
@@ -351,6 +411,14 @@ mockfs_mountroot(mount_t mp,"""),
 		    (uint64_t)foffset >= fsnode->size || foffset % blksize || !bpn || !run) {
 			return EINVAL;
 		}
+		if (fsnode->pair == A8_STARTUP) {
+			const struct a8_file_entry *e = a8_startup_entry(fsnode);
+			if (!e || fsnode->startup_id > A8_CACHE_DIR || !(e->mode & 0111)) {
+				return ENOTSUP;
+			}
+			start = e->offset;
+			capacity = a8_files_extent(a8_startup_data(fsnode)->index, e);
+		}
 		/* Short runs are legal. Never map into the neighbouring file. */
 		*bpn = (start + (uint64_t)foffset) / blksize;
 		*run = capacity - (uint64_t)foffset;
@@ -364,6 +432,9 @@ a8_pair_readlink(struct vnop_readlink_args *ap)
 	mockfs_fsnode_t node = (mockfs_fsnode_t)ap->a_vp->v_data;
 	if (!node->pair || node->type != MOCKFS_SYSTEM || ap->a_vp->v_type != VLNK) {
 		return err_readlink(ap);
+	}
+	if (node->pair == A8_STARTUP) {
+		return a8_startup_read(node, ap->a_uio);
 	}
 	return uiomove(A8_SYSTEM_LINK, sizeof(A8_SYSTEM_LINK) - 1, ap->a_uio);
 }
@@ -1126,6 +1197,15 @@ sweet_early_map_final(void)
 				    error == EINVAL ? "v62 cache signature EINVAL" :
 				    error == ENOTSUP ? "v62 cache signature ENOTSUP" :
 				    error == EIO ? "v62 cache signature EIO" : "v62 cache signature error");
+			}
+			if (sig_seen && code == SYS_mmap) {
+				static unsigned int calls, failed;
+				++calls;
+				if (calls == 1 || (error && !failed)) {
+					a8_pid1_value(546, "v68 cache mmap call", calls);
+					a8_pid1_value(547, "v68 cache mmap errno", (uint32_t)error);
+				}
+				if (error) failed = 1;
 			}
 			if (stats_seen && !opened && code == SYS_open) {
 				opened = 1;
