@@ -25,6 +25,174 @@ from jackpotlte_pair import FILES, DYLD_OFFSET, PAGE, SIZE, check_payload, make_
 from mkpayload_jackpotlte import parse_macho, reference_tools_path
 
 
+def check_handoff(kernel, disk):
+    """Run linked LC_MAIN and LC_UNIXTHREAD with synthetic thread and allocator.
+
+    Exercise the A8 DEVELOPMENT ABI. This omits the VM map, exec copyout and
+    exception return. Confirm the kernel's PC and stack adjustment against
+    the local dyld entry at two different slide pairs.
+    """
+    from check_jackpotlte_dyld import check
+
+    cpu = machine(kernel, parse_macho(kernel)["segments"])
+    symbols = {k: v - SLIDE for k, v in read_symbols(kernel)[1].items()}
+    main, dyld = disk[:FILES[0][1]], disk[DYLD_OFFSET:DYLD_OFFSET + FILES[1][1]]
+    thread, state, result, buf, storage, stop = [ARGS + n for n in (0, 512, 1024, 1536, 2048, 3072)]
+
+    def command(data, wanted):
+        pos = 32
+        for _ in range(struct.unpack_from("<I", data, 16)[0]):
+            code, size = struct.unpack_from("<II", data, pos)
+            if code == wanted:
+                return data[pos:pos + size]
+            pos += size
+        raise ValueError(f"missing load command {wanted:#x}")
+
+    lc_main, lc_thread = command(main, 0x80000028), command(dyld, 5)
+    assert len(lc_main) == 24 and len(lc_thread) == 288
+    cpu.mem_write(symbols["_PAGE_SHIFT_CONST"], struct.pack("<I", 12))
+    cpu.mem_write(thread + 0x110, struct.pack("<Q", state))
+    cpu.mem_write(state, struct.pack("<I", 21))  # ARM_SAVED_STATE64
+
+    def stub(mu, address, size, name):
+        if name == "_kalloc_ext":
+            assert mu.reg_read(UC_ARM64_REG_X1) == len(lc_thread) - 8
+            mu.reg_write(UC_ARM64_REG_X0, storage)
+            mu.reg_write(UC_ARM64_REG_X1, len(lc_thread) - 8)
+        else:
+            assert name == "_thread_state_initialize" and mu.reg_read(UC_ARM64_REG_X0) == thread
+            mu.reg_write(UC_ARM64_REG_X0, 0)
+        mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
+
+    for name in ("_kalloc_ext", "_thread_state_initialize"):
+        cpu.hook_add(UC_HOOK_CODE, stub, name, begin=symbols[name], end=symbols[name])
+
+    def call(name, *values):
+        for reg, val in zip((UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3), values):
+            cpu.reg_write(reg, val)
+        cpu.reg_write(UC_ARM64_REG_LR, stop)
+        cpu.reg_write(UC_ARM64_REG_SP, TOP)
+        cpu.emu_start(symbols[name], stop, count=20000)
+        assert cpu.reg_read(UC_ARM64_REG_PC) == stop and cpu.reg_read(UC_ARM64_REG_SP) == TOP
+        return cpu.reg_read(UC_ARM64_REG_X0)
+
+    def load(name, instr, slide):
+        cpu.mem_write(result, bytes(256))
+        cpu.mem_write(result + 0x44, struct.pack("<I", 0x180))  # 64-bit address and data
+        cpu.mem_write(buf, instr)
+        assert call(name, buf, thread, slide, result) == 0
+        assert struct.unpack("<I", cpu.mem_read(result + 0x40, 4))[0] == 1
+        return struct.unpack("<QQ", cpu.mem_read(result + 8, 16))
+
+    for slide, base in ((0x4000, 0x100090000), (0x1238000, 0x105ed0000)):
+        initial, top = load("_load_main", lc_main, slide)
+        assert initial == 0 and top == 0x16fe00000 - slide
+        pc, _ = load("_load_unixthread", lc_thread, base)
+        assert pc == base + 0x151b0
+        assert cpu.mem_read(storage, len(lc_thread)-8) == lc_thread[8:]
+        call("_thread_setentrypoint", thread, pc)
+        call("_thread_setuserstack", thread, top - 0x2000)
+        sp = call("_thread_adjuserstack", thread, -8)
+        assert sp == top - 0x2008
+        assert struct.unpack("<QQ", cpu.mem_read(state + 0x100, 16)) == (sp, pc)
+
+        def compare(mu, entry, const, stack):
+            assert (entry, stack) == (pc, sp)
+
+        check({"/sbin/a8launchd": main, "/usr/lib/dyld": dyld}, base, b"/sbin/launchd",
+              before_start=compare, main_slide=slide, stack_top=top)
+    print("Linked launchd LC_MAIN, dyld LC_UNIXTHREAD and saved PC/SP matched both synthetic stacks")
+
+
+def check_fault_trace(kernel):
+    """Exercise the linked v64 formatter and latch, without generating a real abort."""
+    symbols = {k: v - SLIDE for k, v in read_symbols(kernel)[1].items()}
+    if b"v64 dyld entry\0" not in kernel and "_a8_pid1_entry" not in symbols:
+        return
+    cpu = machine(kernel, parse_macho(kernel)["segments"])
+    seen = []
+    stop = ARGS + 1024
+
+    def capture(mu, addr, size, data):
+        ptr = mu.reg_read(UC_ARM64_REG_X1)
+        label, sep, _ = bytes(mu.mem_read(ptr, 44)).partition(b"\0")
+        assert sep and len(label) <= 42
+        seen.append((mu.reg_read(UC_ARM64_REG_X0), label.decode("ascii")))
+        mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
+
+    mark = symbols["_sweet_early_mark"]
+    cpu.hook_add(UC_HOOK_CODE, capture, begin=mark, end=mark)
+
+    def call(name, values):
+        for reg, val in zip((UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2,
+                             UC_ARM64_REG_X3, UC_ARM64_REG_X4, UC_ARM64_REG_X5), values):
+            cpu.reg_write(reg, val)
+        cpu.reg_write(UC_ARM64_REG_LR, stop)
+        cpu.reg_write(UC_ARM64_REG_SP, TOP)
+        cpu.emu_start(symbols[name], stop, count=10000)
+        assert cpu.reg_read(UC_ARM64_REG_PC) == stop and cpu.reg_read(UC_ARM64_REG_SP) == TOP
+
+    launch = (0x1400151b0, 0x100000000)
+    fault = (0x1400022b8, 0xfffffc100, 0x92000007, 1, 0x165ffdff8, 0)
+    labels = ("dyld entry", "main header", "EL0 PC", "FAR", "ESR", "EXC code", "SP", "LR")
+    expected = [(i, f"v64 {key} {val:016x}") for i, (key, val) in
+                enumerate(zip(labels, launch + fault), 503)]
+    call("_a8_pid1_fault", fault)
+    assert not seen
+    for n in (1, 2):
+        call("_a8_pid1_entry", launch)
+        call("_a8_pid1_fault", fault)
+        call("_a8_pid1_fault", fault)
+        assert seen == expected * n
+    print("Linked v64 stages 503-510 formatted exact values once per arm")
+
+    # Exercise the actual EL0 abort path. VM replies are synthetic. Successful
+    # faults, abort retries and other tasks must leave PID 1's trace armed.
+    thread, state, task, vm = ARGS + 1152, ARGS + 2560, ARGS + 3200, ARGS + 3456
+    cpu.mem_write(thread + 0x490, struct.pack("<Q", vm))
+    cpu.mem_write(state, struct.pack("<I", 21))
+    cpu.mem_write(state + 0xf8, struct.pack("<QQQ", fault[5], fault[4], fault[0]))
+    delivered = []
+
+    def service(mu, addr, size, name):
+        a, b, c = (mu.reg_read(r) for r in (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2))
+        if name == "_exception_triage":
+            assert a == 1 and c == 2
+            delivered.append(struct.unpack("<QQ", mu.mem_read(b, 16)))
+            mu.emu_stop()
+            return
+        if name == "_task_pid":
+            assert a == task
+        if name == "_vm_fault$XNU_INTERNAL":
+            assert (a, b, c) == (vm, fault[1], 1)
+        mu.reg_write(UC_ARM64_REG_X0, replies[name])
+        mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
+
+    replies = {"_current_thread": thread, "_current_task": task, "_ml_at_interrupt_context": 0,
+               "_task_pid": 1, "_vm_fault$XNU_INTERNAL": 0}
+    for name in (*replies, "_exception_triage"):
+        cpu.hook_add(UC_HOOK_CODE, service, name, begin=symbols[name], end=symbols[name])
+
+    seen.clear()
+    call("_a8_pid1_entry", launch)
+    for pid, result, marks in ((1, 0, 2), (1, 14, 2), (2, 1, 2), (1, 1, 8), (1, 1, 8)):
+        replies["_task_pid"] = pid
+        replies["_vm_fault$XNU_INTERNAL"] = result
+        delivered.clear()
+        regs = (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X2, UC_ARM64_REG_X3, UC_ARM64_REG_X4)
+        for reg, val in zip(regs, (state, fault[2], fault[1], 7, 1)):
+            cpu.reg_write(reg, val)
+        cpu.reg_write(UC_ARM64_REG_LR, stop)
+        cpu.reg_write(UC_ARM64_REG_SP, TOP)
+        cpu.emu_start(symbols["_handle_user_abort"], stop, count=30000)
+        if result in (0, 14):
+            assert not delivered and cpu.reg_read(UC_ARM64_REG_PC) == stop
+        else:
+            assert delivered == [(result, fault[1])]
+        assert seen == expected[:marks], seen
+    print("Linked EL0 handler preserved retry and exception delivery, traced PID 1 only")
+
+
 def check_markers(kernel):
     """Run only the observer between the BSD call and the audit epilogue.
 
@@ -248,8 +416,10 @@ def check_extents(disk):
 def exercise(kernel, boot, directory):
     check_region(kernel)
     check_markers(kernel)
+    check_fault_trace(kernel)
     disk = make_pair(directory)
     check_extents(disk)
+    check_handoff(kernel, disk)
     payload = parse_boot(boot)["ramdisk"]
     check_payload(payload, kernel)
     assert verify_control(payload, disk, reference_tools_path(None), PAIR_ARGS) == SIZE

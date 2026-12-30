@@ -94,6 +94,9 @@ def main() -> None:
                 "Keep this ZIP private. Restore the v59 BOOT image to resume diagnostics.\n")
         if b"v63 large kernel cache tail read\0" in boot_data:
             note += "Stage 502 reports a kernel read of a cache tail larger than 16 KiB.\n"
+        if b"v64 dyld entry\0" in boot_data:
+            note += ("Photograph 503-504 (dyld entry and main header) and any 505-510 values\n"
+                     "(PC, FAR, ESR, exception code, SP and LR) with the complete panic.\n")
     elif CATALOG in boot_data:
         note = ("Uses the verified /data/a8ios16.img for four read-only file checks.\n"
                 "Keep /data intact and use a clean TWRP reboot. MockFS remains root.\n"

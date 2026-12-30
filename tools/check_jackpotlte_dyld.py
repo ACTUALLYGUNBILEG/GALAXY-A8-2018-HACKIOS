@@ -442,12 +442,13 @@ class Ignition:
 
 
 def check(images, slide, executable, region_errno=None, path_case="normal", shift=12, missing=None,
-          occupied=None, command=CATALOG_ARGS, root_error=25, stats=False, cache=None):
+          occupied=None, command=CATALOG_ARGS, root_error=25, stats=False, cache=None,
+          before_start=None, main_slide=0, stack_top=0x166000000):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
-    map_image(cpu, images["/sbin/a8launchd"], 0)
+    map_image(cpu, images["/sbin/a8launchd"], main_slide)
     start, const = map_image(cpu, images["/usr/lib/dyld"], slide)
     require(start is not None, "missing dyld entry")
-    top = 0x166000000
+    top = stack_top
     cpu.mem_map(top - 0x100000, 0x100000, 3)
     cpu.mem_map(0xfffffc000, 16384, UC_PROT_READ)
     if region_errno is not None:
@@ -467,7 +468,7 @@ def check(images, slide, executable, region_errno=None, path_case="normal", shif
         return ptr
 
     # Main image header, argc, argv, empty environment and sample Apple strings.
-    stack = [0x100000000, 1, string(executable), 0, 0,
+    stack = [0x100000000 + main_slide, 1, string(executable), 0, 0,
              string(b"executable_path=" + executable), string(b"stack_guard=0x12345678"),
              string(b"malloc_entropy=0x3456,0x1234"), 0]
     sp = top - 0x2008
@@ -571,6 +572,8 @@ def check(images, slide, executable, region_errno=None, path_case="normal", shif
         mu.reg_write(UC_ARM64_REG_NZCV, int(error) << 29)
 
     cpu.hook_add(UC_HOOK_INTR, trap)
+    if before_start is not None:
+        before_start(cpu, start, const, sp)
     cpu.emu_start(start, 0, count=1000000)
     require(tuple(traps) == expected, f"incomplete trace {traps}")
     pc = cpu.reg_read(UC_ARM64_REG_PC) - slide - 4
@@ -598,9 +601,48 @@ def check(images, slide, executable, region_errno=None, path_case="normal", shif
     print(f"{executable.decode()} dyld slide {slide:#x}, entry +{start-slide:#x}, {msg} at +{pc:#x}")
 
 
+def check_early_faults(images, slide):
+    """Remove access to one page at a time in an isolated copy of dyld."""
+    from unicorn import (UC_HOOK_MEM_INVALID, UC_MEM_FETCH_UNMAPPED, UC_MEM_READ_UNMAPPED,
+                         UC_MEM_WRITE_PROT, UcError, UC_ERR_FETCH_UNMAPPED, UC_ERR_READ_UNMAPPED,
+                         UC_ERR_WRITE_PROT)
+
+    for name, kind, error, offset in (
+            ("entry", UC_MEM_FETCH_UNMAPPED, UC_ERR_FETCH_UNMAPPED, 0x151b0),
+            ("stack", UC_MEM_WRITE_PROT, UC_ERR_WRITE_PROT, 0x13c00),
+            ("commpage", UC_MEM_READ_UNMAPPED, UC_ERR_READ_UNMAPPED, 0x22b8),
+            ("linkedit", UC_MEM_READ_UNMAPPED, UC_ERR_READ_UNMAPPED, 0x2fcc),
+            ("data-const", UC_MEM_WRITE_PROT, UC_ERR_WRITE_PROT, 0x53418)):
+        failures = []
+
+        def prepare(cpu, start, const, sp):
+            target = {"entry": start, "stack": (sp & ~15) - 0x60,
+                      "commpage": 0xfffffc100, "linkedit": slide + 0x90004,
+                      "data-const": const[0] + 0x10}[name]
+            page = target & ~0xfff
+            if error == UC_ERR_WRITE_PROT:
+                cpu.mem_protect(page, 4096, UC_PROT_READ)
+            else:
+                cpu.mem_unmap(page, 4096)
+
+            def invalid(mu, access, addr, length, value, data):
+                failures.append((access, mu.reg_read(UC_ARM64_REG_PC) - slide, addr - target))
+                return False
+
+            cpu.hook_add(UC_HOOK_MEM_INVALID, invalid)
+
+        try:
+            check(images, slide, b"/sbin/launchd", before_start=prepare)
+        except UcError as exc:
+            require(exc.errno == error, f"{name} unexpected stop {exc}")
+        require(failures == [(kind, offset, 0)], f"{name} unexpected memory access {failures}")
+        print(f"Simulated {name} fault, dyld slide {slide:#x}, PC +{offset:#x}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ios_bin", type=Path, help="directory containing launchd and dyld")
+    parser.add_argument("--faults", action="store_true", help="exercise synthetic EL0 faults before mprotect")
     parser.add_argument("--kernel", type=Path, help="extended trace with linked A8 dispatch checks")
     parser.add_argument("--missing-sandbox", action="store_true",
                         help="also trace the linked ENOPOLICY response up to the AMFI call")
@@ -648,6 +690,8 @@ def main():
         require(hashlib.sha256(data).hexdigest() == sha, f"wrong 20H392 binary for {path}")
         images[path] = data
     for slide in (0x140000000, 0x151238000):
+        if args.faults:
+            check_early_faults(images, slide)
         for executable in (b"/sbin/a8launchd", b"/sbin/launchd"):
             check(images, slide, executable)
             if args.kernel:

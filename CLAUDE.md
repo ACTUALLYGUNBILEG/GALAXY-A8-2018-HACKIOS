@@ -1,14 +1,14 @@
 # Galaxy A8 iOS 16 handoff
 
-## December 29, 2026
+## December 30, 2026
 
 The target is an iOS 16 lock screen on the SM-A530N (`jackpotlte`,
-Exynos 7885). The last photographed result is v59. No photo has
+Exynos 7885). The last photographed result is v63. No photo has
 established service startup or a SpringBoard frame.
 
 ### Current hardware result
 
-**[v63 installed on the SM-A530N](docs/bringup-plan.md#v63-installation).** TWRP verified BOOT and ADB accepted the reboot. The screen result is pending. This trial attempts to launch the original iOS 16.7.16 launchd and dyld from a private RAM disk. It replaces the diagnostic heartbeat. Look for [490, 297–304 and 492–502](docs/bringup-plan.md#v62-cache-lookup). The [PC results](docs/bringup-plan.md#v63-pc-results) cover all 43 cache file tails. The [service files](docs/bringup-plan.md#v63-service-files) still need an integrated root before SpringBoard can start.
+**[v63 mapped dyld, then PID 1 died from SIGSEGV](docs/bringup-plan.md#v63-device-result).** On the SM-A530N, XNU successfully loaded the original iOS 16.7.16 executable and its dynamic linker. The console showed no first syscall from launchd before the panic. The [v64 trace](docs/bringup-plan.md#v64-pid-1-fault-trace) records addresses for the next test. SpringBoard and the lock screen remain unverified.
 
 **[v59 passed full-frame readback on the SM-A530N](docs/bringup-plan.md#v59-device-result).** The A8 reported 479, 480 and 270. The static diagnostic also confirmed that the kernel has no registered Sandbox or AMFI policy.
 

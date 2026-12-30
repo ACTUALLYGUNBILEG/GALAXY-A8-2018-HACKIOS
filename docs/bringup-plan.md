@@ -1,6 +1,6 @@
 # SM-A530N bring-up plan
 
-Start with [v63 installation](#v63-installation), [v63 cache reads](#v63-cache-reads), [v62 cache lookup](#v62-cache-lookup), [v61 filesystem statistics](#v61-filesystem-statistics), the [v60 loader trial](#v60-loader-trial), [v59 device result](#v59-device-result), [Ignition trace](#v59-ignition-trace-on-the-pc), [v58 device result](#v58-device-result), [v58 installation](#v58-installation), [v58 screen guide](#v58-screen-guide), [v58 panel queries](#v58-panel-queries), [IOSurface test](#v58-iosurface-test-on-the-pc), [v58 loader trace](#v58-loader-trace), [v57 device result](#v57-device-result), [v57 installation](#v57-installation), [v57 screen guide](#v57-screen-guide), [v57 display service](#v57-a8-display-service), [v56 device result](#v56-device-result), [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
+Start with [v64 PID 1 fault trace](#v64-pid-1-fault-trace), [v63 device result](#v63-device-result), [v63 installation](#v63-installation), [v63 cache reads](#v63-cache-reads), [v62 cache lookup](#v62-cache-lookup), [v61 filesystem statistics](#v61-filesystem-statistics), the [v60 loader trial](#v60-loader-trial), [v59 device result](#v59-device-result), [Ignition trace](#v59-ignition-trace-on-the-pc), [v58 device result](#v58-device-result), [v58 installation](#v58-installation), [v58 screen guide](#v58-screen-guide), [v58 panel queries](#v58-panel-queries), [IOSurface test](#v58-iosurface-test-on-the-pc), [v58 loader trace](#v58-loader-trace), [v57 device result](#v57-device-result), [v57 installation](#v57-installation), [v57 screen guide](#v57-screen-guide), [v57 display service](#v57-a8-display-service), [v56 device result](#v56-device-result), [v56 screen guide](#v56-screen-guide), [v56 installation](#v56-installation), [display and launch jobs](#v56-display-and-launch-jobs-on-the-pc), [v55 hardware result](#v55-device-result), [v55 screen guide](#v55-screen-guide), [v55 installation](#v55-installation), [v55 build](#v55-build-and-verification), [v54 hardware result](#v54-device-result), [v54 screen guide](#v54-screen-guide), [v54 installation](#v54-installation), [PC dyld trace](#early-ios-16-dyld-trace), [v53 device result](#v53-device-result), [v53 screen guide](#v53-screen-guide), [v53 host checks](#v53-host-checks), [v52 device result](#v52-device-result), [v52 runtime cache survey](#v52-runtime-cache-survey), the [v51 phone result](#v51-device-result), [v51 userspace reads](#v51-pid-1-reads-and-dyld-mapping), the [v50 phone result](#v50-device-result), [v50 paging](#v50-devfs-and-unified-buffer-cache), the [v49 phone result](#v49-device-result), [v48 panic](#v48-device-result), [v47 phone result](#v47-device-result), [v46 catalog probe](#v46-read-only-hfsx-catalog-probe), [v45.1 phone result](#v451-device-result) and [v44 launchd panic](#v44-full-root-exec-trace). The [v42 storage design](#v42-file-backed-ios-root) and [v43 RAM overlay](#v43-volatile-ios-root) explain the full-root path. Earlier sections record historical trials.
 
 ## Scope and confidence
 
@@ -3581,11 +3581,121 @@ private. The [v59 backup and installer](#v59-full-frame-and-policy-inventory)
 remain available locally.
 
 After rechecking the entire partition and filesystem state, ADB
-accepted the reboot and disconnected. There is no post-reboot console
-capture yet. Look at both ends of the screen for the [loader
-stages](#v62-cache-lookup), [502 and 303](#v63-cache-reads) and
-any panic message. A return to the old heartbeat would be unexpected.
-The current trial cannot run a full SpringBoard session.
+accepted the reboot and disconnected.
+
+#### v63 device result
+
+The December 30 photographs show 348 and 265, then two init attempts.
+The first returned ENOENT. On the second attempt, 297 and 298 report
+dyld mapping, 310–312 report success, 299 reports successful exec and
+243 returns to the AST. The console then reports an initproc panic with
+reason namespace 2 and subcode 0xb. The saved v63 BOOT matched the
+entire partition again after returning to recovery.
+
+In XNU 8796.141.3, `bsd/sys/reason.h` defines namespace 2 as
+`OS_REASON_SIGNAL` and `bsd/sys/signal.h` defines 11 as `SIGSEGV`.
+On arm64 the generic `bsd/uxkern/ux_exception.c` path sends SIGSEGV
+for an invalid address. It can also translate a stack protection fault
+into SIGSEGV. No photo identifies the instruction or fault address.
+Stage 300 requires a BSD syscall from PID 1 with the name launchd.
+Its absence cannot establish whether dyld executed an instruction.
+
+### v64 PID 1 fault trace
+
+[Build #100](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52649417770)
+uses the same two executables, command line and secondary catalog as
+v63. Only a successful dynamic loader mapping for PID 1 on the
+`rd=md0 a8pair=1` path arms the trace. The ARM64 abort handler records
+one unresolved EL0 access before exception delivery. Successful VM
+faults return normally. A signal delivered by another path might
+produce only the first two markers. Photograph both ends of the
+console because it wraps.
+
+| Stage | Hexadecimal value |
+|---|---|
+| 503 | Runtime entry point of dyld |
+| 504 | Main executable Mach header |
+| 505 | Saved user program counter |
+| 506 | Fault address, subject to the validity bit in ESR |
+| 507 | Exception syndrome register |
+| 508 | First Mach exception code |
+| 509 | Saved user stack pointer |
+| 510 | Saved user link register |
+
+On the PC, supply the eight values in screen order to
+`python tools/decode_jackpotlte_fault.py work/v41 ENTRY HEADER PC FAR ESR CODE SP LR`.
+The decoder checks the two local files and their load addresses. It
+reads the instruction from the original file using Capstone. It cannot
+inspect live memory. Keep these device-specific values off the public PR.
+
+The early trace can be reproduced with
+`python tools/check_jackpotlte_dyld.py work/v41 --faults`. On the PC
+the original 20H392 loader reached `mprotect` at offset `0x6798`.
+Removing access to one simulated page per run produced the same offsets
+at both load addresses.
+
+| Simulated loss of access | dyld PC offset |
+|---|---|
+| First instruction | `0x151b0` |
+| Initial stack write | `0x13c00` |
+| Commpage kdebug flag at `0xfffffc100` | `0x22b8` |
+| Link-edit data | `0x2fcc` |
+| First write to the constant data segment before protection | `0x53418` |
+
+The linked kernel test calls the actual LC_MAIN and LC_UNIXTHREAD
+handlers with a synthetic thread and allocator, then checks the saved
+PC and adjusted SP against dyld on two synthetic stacks. It does not
+run VM faults, copyout of the entire exec stack or the hardware EL0
+transition. These offsets are examples for interpreting the next boot.
+
+#### v64 PC results
+
+The GitHub artifact digest and file checksums matched. In the linked
+ARM64 handler, a synthetic success, a retry and a fault from another
+PID left the trace armed. The subsequent failed PID 1 translation
+printed the six fault values once. Both unresolved faults still
+reached exception triage with the original codes. The linked screen
+renderer accepted all eight markers. The local checks also passed
+66 unit tests, 17 isolated TWRP installer cases, both sector sizes
+for all 359 loader pages, 43 cache tails and 2,397,600 simulated pixels.
+
+| Build #100 input or result | SHA-256 |
+|---|---|
+| Artifact 18200591864 | `7690c229d31eb164fe190d4840433dfefcf8f50e0c6b8b23a2d425ca22610d75` |
+| iPhoneOS kernel | `6e00a4a5d41b367efa5f1fa692c644b599c1874c2d8c3fbbd2771b41b5372b7a` |
+| Private BOOT, 18,210,832 bytes | `a79dc0397d9d09191cba2225a4fd0439a254380ee4024432ab4706f27f153287` |
+| Private v64 TWRP ZIP | `7f0e0a71a41deba69ea082e86fb5cf8889e39e773f3a54131eb276eef96b4ccb` |
+
+#### PC startup disk experiment
+
+The layout in `tools/check_jackpotlte_startup_files.py` is **PC only**.
+Neither v63 nor v64 accepts it. Run the following with the private
+v63 files and the separate, original launch configuration on the PC.
+Use a new output path and keep the disk private.
+
+```sh
+python tools/check_jackpotlte_startup_files.py KERNEL99 BOOT63 OS_ROOT_TAR ORIGINAL_LAUNCH_IMG PRIVATE.fixture
+clang -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tools/test_jackpotlte_startup.c -o /tmp/a8-files-test
+/tmp/a8-files-test PRIVATE.fixture
+```
+
+The v63 linked HFSX reader matched all 651 selected source entries,
+including the three display programs, SpringBoard bundle, job files,
+original launch database and mobile account records. An additional
+symlink routes only `/System/Library/Caches` to
+`/dev/a8hx/System/Library/Caches`. It leaves the local bundle visible.
+The 15,810,560-byte fixture has SHA-256
+`88b825b5d203e5461674d0be541fb2536cd1c9938c1572c28a0832c4d608c0be`.
+Relative to v63 that leaves 1,023,984 bytes in BOOT before adding
+any new kernel code. All 3,860 pages matched the linked memory disk
+reader with 512-byte and 4 KiB sectors. The standalone C reader
+checked 2,137 logical pages across 579 regular files, rejected 1,956
+invalid table mutations and preserved the boundary of each extent.
+
+The standalone table reader assumes an immutable, independently
+verified image. It has no live vnode integration, writable state or
+service manager. The secondary mount remains read-only and noexec.
+The existing two-file installer and packager still reject this fixture.
 
 ### iOS 20H392 root-image preparation
 

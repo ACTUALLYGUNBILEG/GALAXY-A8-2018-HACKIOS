@@ -197,6 +197,10 @@ def main():
         verify_slice(image, boot["ramdisk"], root, args.adt.read_bytes())
     if args.pair:
         check_payload(boot["ramdisk"], kernel.read_bytes())
+        linked = kernel.read_bytes()
+        trace = [f"v64 {field}\0".encode() in linked for field in
+                 ("dyld entry", "main header", "EL0 PC", "FAR", "ESR", "EXC code", "SP", "LR")]
+        require(all(trace) or not any(trace), "incomplete PID 1 trace")
     if md0:
         mapped = verify_control(boot["ramdisk"], root, tools, command)
     source = "BOOT slice" if args.emmc_root else "md0"
@@ -233,6 +237,11 @@ def main():
                                 read_only_catalog_image_sha256=DIGEST,
                                 launchd=manifest.pop("diagnostic"),
                                 dyld=record(root[DYLD_OFFSET:DYLD_OFFSET + IOS16_FILES["/usr/lib/dyld"][0]]))
+                if all(trace):
+                    manifest["pid1_trace"] = {
+                        "503": "dyld entry", "504": "main header", "505": "EL0 PC", "506": "FAR",
+                        "507": "ESR", "508": "EXC code", "509": "SP", "510": "LR",
+                    }
                 if b"v62 main cache header 16K read\0" in kernel.read_bytes():
                     manifest["secondary_mount"] = {
                         "path": "/dev/a8hx", "read_only": True, "noexec": True,
