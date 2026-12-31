@@ -101,6 +101,9 @@ def main() -> None:
             note += ("Indexed 20H392 startup disk. Cache data is read from the private image.\n"
                      "Photograph 545 (mounted), 546/547 (mmap call and errno), 548/549 (I/O or hash error),\n"
                      "540-544, 550-554, 302-304 and the full panic if present.\n")
+            if b"v69 cache st_dev\0" in boot_data:
+                note += ("Include 555/556 (cache device and inode) and 557/558 "
+                         "(shared region and fsgetpath errors).\n")
         else:
             note += "Only two executables are present on the RAM root.\n"
         if b"v63 large kernel cache tail read\0" in boot_data:

@@ -236,6 +236,12 @@ def check_markers(kernel):
                 assert mu.mem_read(a, 7) == b"a8pair\0" and c == 4
                 mu.mem_write(b, struct.pack("<I", int(pair)))
             result = 1
+        elif name == "_copyin":
+            assert c == 16
+            if a == PATH:
+                mu.mem_write(b, bytes(mu.mem_read(a, c)))
+            else:
+                result = 14
         elif name == "_copyinstr":
             assert a == PATH and c == len(directory)
             raw = bytes(mu.mem_read(a, c))
@@ -251,7 +257,7 @@ def check_markers(kernel):
         mu.reg_write(UC_ARM64_REG_X0, result)
         mu.reg_write(UC_ARM64_REG_PC, mu.reg_read(UC_ARM64_REG_LR))
 
-    for name in ("_PE_parse_boot_argn", "_copyinstr", "_sweet_early_mark"):
+    for name in ("_PE_parse_boot_argn", "_copyinstr", "_copyin", "_sweet_early_mark"):
         cpu.hook_add(UC_HOOK_CODE, hook, name, begin=symbols[name], end=symbols[name])
 
     detailed = b"v67 fcntl errno\0" in kernel
@@ -303,6 +309,13 @@ def check_markers(kernel):
     observe(92, 5, arg=97)
     if "_unix_syscall.sig_seen" in symbols:
         observe(5, 0, (497, b"v61 dyld cache directory OK"), path=directory)
+        if b"v69 cache st_dev\0" in kernel:
+            observe(339, 0, arg=0)
+            observe(339, 9, arg=PATH)
+            observe(339, 0, pid=2, arg=PATH)
+            observe(339, 0, arg=PATH, path=struct.pack("<IHHQ", 0x83000001, 0o100755, 1, 656),
+                    extra=((555, b"v69 cache st_dev 0000000083000001"),
+                           (556, b"v69 cache st_ino 0000000000000290")))
         observe(92, 0, arg=96)
         if detailed:
             # Scope counts to the paired PID 1 and cache operation, verify
@@ -332,6 +345,14 @@ def check_markers(kernel):
             observe(92, errno, (501, b"v62 cache signature " + label), arg=97, extra=extra)
             observe(92, errno, arg=97)
         print("Linked stage 501 reported seven simulated fcntl outcomes once each")
+        if b"v69 cache st_dev\0" in kernel:
+            observe(339, 0, arg=PATH)
+            observe(294, 0, (557, b"v69 region check errno 0000000000000000"))
+            observe(294, 22)
+            observe(427, 0, pid=2)
+            observe(427, 45, (558, b"v69 fsgetpath errno 000000000000002d"))
+            observe(217, 0)
+            print("Linked cache identity and shared-region observers preserved PID 1 results")
         if b"v68 cache mmap errno\0" in kernel:
             observe(197, 0, pid=2)
             for n, errno in ((1, 0), (2, 13)):

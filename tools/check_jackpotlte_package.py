@@ -131,7 +131,7 @@ def main():
         from jackpotlte_pair import DYLD_OFFSET, FDT_START, FDT_END, check_fdt_gap, check_disk, check_payload, STARTUP_SIZE
         check_disk(root, kernel.read_bytes())
         startup = len(root) == STARTUP_SIZE
-        if args.name.startswith("v68 "):
+        if args.name.startswith(("v68 ", "v69 ")):
             require(startup, "expected the indexed startup disk")
         require(args.diag.read_bytes() == root[:IOS16_FILES["/sbin/a8launchd"][0]],
                 "expected the original 20H392 launchd")
@@ -223,6 +223,12 @@ def main():
             }
             require(all(f"v68 {text}\0".encode() in linked for text in startup_trace.values()),
                     "incomplete indexed startup trace")
+            identity_trace = {"555": "cache st_dev", "556": "cache st_ino",
+                              "557": "region check errno", "558": "fsgetpath errno"}
+            observed = [f"v69 {text}\0".encode() in linked for text in identity_trace.values()]
+            if args.name.startswith("v69 ") or any(observed):
+                require(all(observed), "incomplete cache identity trace")
+                startup_trace.update(identity_trace)
         if startup or args.name.startswith("v67 "):
             require(all(vm_trace), "expected VM and cache call trace")
         if all(vm_trace):

@@ -4,7 +4,9 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
-**[v68 installed on the SM-A530N](docs/bringup-plan.md#v68-installation).** [Build #104](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52804186309) adds the [indexed startup disk](docs/bringup-plan.md#v68-indexed-startup-disk) and makes all 43 iOS 16.7.16 cache files available through the root filesystem. TWRP verified the 16 GiB image and wrote only BOOT. The independent 32 MiB readback matched. Recovery accepted the reboot. The screen result is pending. Capture 545, 501, 540–543, 546–554, 302–304 and the full panic if present. Service startup and the lock screen remain unverified.
+**[v69 stopped at stage 83 on the SM-A530N](docs/bringup-plan.md#v69-device-result).** [Build #105](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52888685158) gives the indexed root a [filesystem ID and reverse path lookup](docs/bringup-plan.md#v69-cache-identity). TWRP wrote only BOOT. The full 32 MiB readback matched. The A8 panicked on an unaligned page table write during commpage setup, before the mount or dyld could run. Service startup and the iOS lock screen remain unverified.
+
+**[v68 mapped the shared cache](docs/bringup-plan.md#v68-device-result).** The A8 reported 43 successful signature calls and a successful map. PID 1 then stopped with dyld code 9. In a host test, the original iOS 16.7.16 loader reproduced the abort with a zero device ID and reached the cache path lookup with a nonzero ID.
 
 **[v67 passed the first cache signature call](docs/bringup-plan.md#v67-device-result).** The A8 reported 16 KiB VM pages and a successful first signature request. PID 1 still aborted in dyld with no usable cache for libSystem. In a PC trace, the next request was a private read-execute mapping of the main cache header. v68 records the mapping result and keeps the normal XNU validation checks.
 

@@ -55,7 +55,8 @@ BSD = {74: ("_mprotect", 3), 372: ("_thread_selfid", 0), 294: ("_shared_region_c
        20: ("_getpid", 0), 5: ("_open", 3), 92: ("_sys_fcntl", 3), 6: ("_sys_close", 1),
        381: ("___mac_syscall", 3), 4: ("_write", 3), 90: ("_sys_dup2", 2), 202: ("_sysctl", 6),
        242: ("_fsctl", 4), 345: ("_statfs64", 2), 463: ("_openat", 4),
-       339: ("_sys_fstat64", 2), 153: ("_pread", 4),
+       339: ("_sys_fstat64", 2), 153: ("_pread", 4), 427: ("_fsgetpath", 4),
+       536: ("_shared_region_map_and_slide_2_np", 4),
        95: ("_fsync", 1), 48: ("_sigprocmask", 3), 521: ("_abort_with_payload", 6)}
 MACH = {28: ("_task_self_trap", 0), 26: ("_mach_reply_port", 0),
         10: ("__kernelrpc_mach_vm_allocate_trap", 4), 14: ("__kernelrpc_mach_vm_protect_trap", 5),
@@ -162,6 +163,7 @@ def check_ignition_registry(data, symbols):
                 f"unexpected early registry result for {key!r}")
 
     lookup(b"kern.bootargs", 0, 2)
+    lookup(b"kern.dyld_flags", 0, 2)
     lookup(b"security.mac.max_slots", 0, 3)
     lookup(b"hw.target", 0, 2)
     lookup(b"hw.osenvironment", 0, 2)
@@ -171,12 +173,12 @@ def check_ignition_registry(data, symbols):
           "ENOENT after security.mac for the IMG4 lookup. Runtime registrations are outside this test.")
 
 
-def pair_stats(files=7, *, indexed=False):
+def pair_stats(files=7, *, indexed=False, fsid=(0, 0)):
     """Expected Darwin statfs64 record for the immutable 20H392 RAM root."""
     from jackpotlte_pair import SIZE, PAGE, STARTUP_SIZE
     size = STARTUP_SIZE if indexed else SIZE
     return struct.pack("<Ii5Q2i4I16s1024s1024s8I", 4096, PAGE, size // 4096, 0, 0, files, 0,
-                       0, 0, 0, 0x6d6f636b, 0x5001, 0, b"mockfs", b"/", b"root_device", *([0] * 8))
+                       *fsid, 0, 0x6d6f636b, 0x5001, 0, b"mockfs", b"/", b"root_device", *([0] * 8))
 
 
 def check_root_query(data, symbols):
@@ -280,6 +282,12 @@ def check_kernel(data, ignition=False):
 class CacheTrace:
     """Synthetic successful file calls for the verified 20H392 cache set."""
     mapping = 0x700000000
+    device = 1
+
+    def mapped(self, mu, maps, page):
+        """Base trace stops at the mapping request."""
+        mu.emu_stop()
+        return None
 
     def __init__(self, reader, main, members, forks):
         self.members = members
@@ -314,8 +322,7 @@ class CacheTrace:
                     require(maps[index][:3] == source, "mapping differs from original header")
                     index += 1
             require(index == 51, "incomplete mappings")
-            mu.emu_stop()
-            return None
+            return self.mapped(mu, maps, page)
         header = self.headers[fd-1]
         size = self.members[fd-1][2]
         if nr == 463:
@@ -325,7 +332,7 @@ class CacheTrace:
         if nr == 339:
             require(a == fd and top-0x100000 <= b <= top-144, "unexpected cache stat")
             record = bytearray(144)
-            struct.pack_into("<IHHQ", record, 0, 1, 0o100755, 1, 655+fd)
+            struct.pack_into("<IHHQ", record, 0, self.device, 0o100755, 1, 655+fd)
             struct.pack_into("<qqi", record, 96, size, size//512, 4096)
             mu.mem_write(b, bytes(record))
             return 0
@@ -348,6 +355,90 @@ class CacheTrace:
             return self.mapping
         require(nr == 73 and (a, b) == (self.mapping, 16384), "unexpected header unmap")
         mu.mem_unmap(a, b)
+        return 0
+
+
+class IdentityTrace(CacheTrace):
+    """Trace the pinned loader with the v68 or v69 volume identity.
+
+    Simulate an unslid shared region after the real guest constructs the
+    mapping request. Map only read-only metadata. No cached code runs.
+    """
+    reason = b"dyld shared region dynamic config data was not set\n"
+    base = 0x180000000
+    info = 0x1e5770000  # 20H392 cache metadata accessed at dyld +0x4d05c
+
+    post_map = {"free", "region", "path", "flags", "console", "prefix", "first", "last", "unblock", "abort"}
+
+    def __init__(self, reader, main, members, forks, device):
+        super().__init__(reader, main, members, forks)
+        self.device = device
+        signed = struct.unpack("<i", struct.pack("<I", device))[0]
+        self.fsid = (signed, 0x6d6f636b if device else 0)
+        self.ids = struct.pack("<qQ", signed, 656)
+        self.calls += [(-12, "free")] + [(6, fd) for fd in range(1, 44)]
+        self.calls.append((294, "region"))
+        if device:
+            self.calls += [(427, "path"), (345, None), (202, "flags")]
+        else:
+            self.calls += [(5, "console"), (4, "prefix"), (4, "first"), (4, "last"),
+                           (6, 1), (48, "unblock"), (521, "abort")]
+        self.metadata = None
+        for fork, header in zip(forks, self.headers):
+            off, count = struct.unpack_from("<II", header, 16)
+            for j in range(count):
+                start, length, pos = struct.unpack_from("<QQQ", header, off + 32*j)
+                if start <= self.info and self.info + 16384 <= start + length:
+                    require(self.metadata is None, "overlapping cache metadata")
+                    self.metadata = reader.read(fork, pos + self.info - start, 16384)
+        require(self.metadata is not None, "missing cache metadata")
+
+    def mapped(self, mu, maps, page):
+        config = bytes(mu.mem_read(page, 16384))
+        offset, size = struct.unpack_from("<QQ", self.headers[0], 0x1f0)
+        require(maps[0][0] == self.base and maps[-1][:2] == (self.base + offset, size)
+                and config[:32] == b"dyld_data    v0\0" + self.ids, "incorrect guest config")
+        for addr, contents in ((self.base, self.headers[0]), (self.base + offset, config),
+                               (self.info, self.metadata)):
+            mu.mem_map(addr, 16384, UC_PROT_READ)
+            mu.mem_write(addr, contents)
+        return 0
+
+    def after_map(self, mu, slot, a, b, c, d, e, top, page):
+        if slot == "free":
+            require((a, b, c) == (0x103, page, 16384), "unexpected VM release")
+            mu.mem_unmap(page, 16384)
+        elif slot == "region":
+            require(top-0x100000 <= a <= top-8, "bad shared region output")
+            mu.mem_write(a, struct.pack("<Q", self.base))
+        elif slot == "path":
+            require(top-0x100000 <= a <= top-1024 and b == 1024 and
+                    mu.mem_read(c, 8) == self.ids[:8] and d == 656, "bad fsgetpath identity")
+            path = b"/System/Library/Caches/com.apple.dyld/" + self.paths[0]
+            mu.mem_write(a, path)
+            return len(path)
+        elif slot == "flags":
+            require(b == 2 and mu.mem_read(a, 8) == struct.pack("<II", 0, 3)
+                    and mu.mem_read(e, 16) == b"kern.dyld_flags\0", "wrong post-map query")
+            mu.emu_stop()
+            return None
+        elif slot == "console":
+            require(mu.mem_read(a, 13) == b"/dev/console\0" and b == 0x20001,
+                    "unexpected abort console")
+            return 1  # descriptor zero still refers to the cache directory
+        elif slot in ("prefix", "first", "last"):
+            msg = {"prefix": b"dyld[1]: ", "first": self.reason[:32],
+                   "last": self.reason[32:] + b"\n"}[slot]
+            require(a == (2 if slot == "prefix" else 1) and c == len(msg) and
+                    mu.mem_read(b, c) == msg, "different dyld output")
+            return c
+        elif slot == "unblock":
+            require(a == 2 and mu.mem_read(b, 4) == struct.pack("<I", 32), "expected SIGABRT")
+        else:
+            require(slot == "abort" and (a, b) == (6, 9) and
+                    mu.mem_read(e, len(self.reason)+1) == self.reason + b"\0", "wrong abort payload")
+            mu.emu_stop()
+            return None
         return 0
 
 
@@ -398,6 +489,8 @@ class Ignition:
 
         expected, slot = self.calls[index]
         require(nr == expected, "unexpected libignition call")
+        if isinstance(self.cache, IdentityTrace) and slot in self.cache.post_map:
+            return self.cache.after_map(mu, slot, a, b, c, d, e, self.top, self.page)
         if self.indexed and (nr == 536 or (nr in (463, 339, 153, 92, 197, 73) and slot is not None)):
             return self.cache.step(mu, slot, nr, a, b, c, d, e, self.top, self.page)
         if nr == 5 and slot == "root":
@@ -479,7 +572,11 @@ class Ignition:
         if nr == 345:
             require(mu.mem_read(a, 2) == b"/\0" and self.root_error == 25, "unexpected statfs64 fallback")
             if self.stats:
-                mu.mem_write(b, pair_stats(697, indexed=True) if self.indexed else pair_stats(8 if self.cache else 7))
+                if self.indexed:
+                    ids = self.cache.fsid if isinstance(self.cache, IdentityTrace) else (0, 0)
+                    mu.mem_write(b, pair_stats(697, indexed=True, fsid=ids))
+                else:
+                    mu.mem_write(b, pair_stats(8 if self.cache else 7))
                 return 0
             return -45
         if nr == 242:
@@ -665,6 +762,11 @@ def check(images, slide, executable, region_errno=None, path_case="normal", shif
     require(tuple(traps) == expected, f"incomplete trace {traps}")
     pc = cpu.reg_read(UC_ARM64_REG_PC) - slide - 4
     if occupied is not None:
+        if isinstance(cache, IdentityTrace):
+            require(pc == (0x656a4 if cache.device else 0x64ee0), "unexpected identity trace endpoint")
+            outcome = "fsgetpath, statfs64, kern.dyld_flags" if cache.device else "namespace 6 code 9, config unset"
+            print(f"{slide:#x} modeled shared region st_dev {cache.device:#x} reached {outcome}")
+            return
         if isinstance(cache, CacheTrace):
             require(pc == 0x6561c, "unexpected shared region syscall")
             print(f"{slide:#x} shift {shift} {path_case} modeled 43 F_ADDFILESIGS_RETURN and RX mmap "
@@ -804,6 +906,7 @@ def main():
     parser.add_argument("--catalog", type=Path, help="local 20H392 HFSX with the runtime caches")
     args = parser.parse_args()
     cache = None
+    identities = []
     if args.catalog and not args.ignition:
         parser.error("--catalog requires --ignition")
     if args.ignition:
@@ -836,6 +939,10 @@ def main():
             reader = Catalog(data, image)
             main, members, forks = cache_members(reader)
             cache = CacheTrace(reader, main, members, forks) if b"v68 startup disk ready\0" in data else main
+            if isinstance(cache, CacheTrace):
+                # Empty mount list fixture with nblkdev=24 and FT_MOCKFS.
+                identities = [IdentityTrace(reader, main, members, forks, dev)
+                              for dev in (0, 0x83000001)]
     images = {}
     for path, (size, sha) in IOS16_FILES.items():
         source = args.ios_bin / ("dyld" if path == "/usr/lib/dyld" else "launchd")
@@ -844,6 +951,9 @@ def main():
         require(hashlib.sha256(data).hexdigest() == sha, f"wrong 20H392 binary for {path}")
         images[path] = data
     for slide in (0x140000000, 0x151238000):
+        for fixture in identities:
+            check(images, slide, b"/sbin/launchd", 12, "normal", 14, missing,
+                  False, command, 25, stats=True, cache=fixture)
         if args.faults:
             check_early_faults(images, slide)
             check_error_paths(images, slide)

@@ -13,15 +13,56 @@ import zlib
 
 from unicorn import UC_HOOK_CODE
 from unicorn.arm64_const import (UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_SP,
-                                 UC_ARM64_REG_X0, UC_ARM64_REG_X1)
+                                 UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_X6)
 from a530n_boot import parse_boot
-from check_jackpotlte_cache_reads import Catalog, REGS, cache_members, library_pages
-from check_jackpotlte_console import ARGS, TOP
+from check_jackpotlte_cache_reads import Catalog, REGS, cache_members, dependency_pages, library_pages
+from check_jackpotlte_launch import CACHE, arm64, jobs, program_paths
+from check_jackpotlte_launch_reads import DISPLAY_JOBS
+from check_jackpotlte_libraries import dependencies
+from check_jackpotlte_startup_files import parse
+from check_jackpotlte_console import ARGS, SLIDE, TOP
 from check_jackpotlte_handoff import copies, overlay
 from check_jackpotlte_package import verify_control
 from jackpotlte_pair import (FDT_END, FDT_START, PAGE, PAIR_ARGS, check_fdt_gap, check_payload,
                              check_disk, STARTUP_SIZE)
 from mkpayload_jackpotlte import parse_macho, reference_tools_path
+
+
+def display_samples(reader, main, members, forks, disk, image):
+    """Resolve the three display jobs from the actual compact startup disk."""
+    entries = parse(disk[:8884224])
+    launch = jobs(entries[CACHE].data)
+    requested = program_paths({k: v for k, v in launch.items() if v.get("RunAtLoad") is True})
+    assert len(requested) == 54 and requested & entries.keys() == set(DISPLAY_JOBS.values())
+    required = set()
+    for label, path in DISPLAY_JOBS.items():
+        key = f"/System/Library/LaunchDaemons/{label}.plist"
+        assert launch[key]["Label"] == label and program_paths({key: launch[key]}) == {path}
+        assert entries[path].mode & 0o111
+        imports, _ = dependencies(arm64(entries[path].data), 2, path)
+        required.update(imports)
+    edges = set()
+    names, headers, count = dependency_pages(reader, main, members, forks, required, edges=edges)
+    assert (len(required), len(names), len(headers), count, len(edges)) == (47, 1009, 1605, 4932, 3366)
+    windows = sorted(edges | {(i, offset & -PAGE) for i, offset in headers})
+    assert len(windows) == 3521
+    # Independent reference for all header and segment boundary pages.
+    # Take both extremes of each member through the linked pager as well.
+    digest = hashlib.sha256()
+    samples = {}
+    for i, offset in windows:
+        _, fork, first, size = struct.unpack_from("<80s80sII", disk, 8896512 + 168*i)
+        block, blocks = struct.unpack_from(">II", fork, 16)
+        assert fork == forks[i] and offset % PAGE == 0 and offset + PAGE <= size <= blocks*4096
+        image.seek(block*4096 + offset)
+        payload = image.read(PAGE)
+        slot = 8912896 + 32*(first + offset//PAGE)
+        assert len(payload) == PAGE and hashlib.sha256(payload).digest() == disk[slot:slot+32]
+        digest.update(payload)
+        samples.setdefault(i, {})[offset] = payload
+    assert digest.hexdigest() == "d558b187ca0f62902005288ff0aadd73f920a103e6765accc4265ffa173d6cbf"
+    print("3 of 54 RunAtLoad paths present. Display jobs resolve 1009 images and 3521 page digests matched")
+    return {(i, o): group[o] for i, group in samples.items() for o in (min(group), max(group))}
 
 
 def exercise(kernel, boot, disk, image):
@@ -39,6 +80,7 @@ def exercise(kernel, boot, disk, image):
     edges = set()
     main, members, forks = cache_members(reader)
     headers = library_pages(reader, main, members, forks, edges=edges)
+    samples = display_samples(reader, main, members, forks, disk, image)
     # The two harnesses reuse ARGS for unrelated structures.
     reader = Catalog(kernel, image)
     cpu, sym = reader.cpu, reader.sym
@@ -57,6 +99,9 @@ def exercise(kernel, boot, disk, image):
     nodes = [arena + 0x4000 + 80*i for i in range(697)]
     vnodes = {n: arena + 0xa00000 + i*512 for i, n in enumerate(nodes)}
     marks, allocations, steps = [], [], []
+    identity = "_a8_startup_vget" in sym
+    names = {}
+    assert identity == (b"v69 cache st_dev\0" in kernel)
     io = {}
     digest = None
     blob = False
@@ -69,7 +114,7 @@ def exercise(kernel, boot, disk, image):
         return struct.unpack("<Q", cpu.mem_read(addr, 8))[0]
 
     def call(name, *values):
-        for reg, value in zip(REGS, values):
+        for reg, value in zip((*REGS, UC_ARM64_REG_X6), values):
             cpu.reg_write(reg, value)
         cpu.reg_write(UC_ARM64_REG_SP, TOP)
         cpu.reg_write(UC_ARM64_REG_LR, stop)
@@ -90,6 +135,8 @@ def exercise(kernel, boot, disk, image):
             assert mu.mem_read(a, 7) == b"a8pair\0" and c == 4
             put(b, "I", 1)
             result = 1
+        elif name in ("_vfs_context_ucred", "_proc_ucred"):
+            result = arena + (0x16000 if name == "_vfs_context_ucred" else 0x17000)
         elif name == "_VNOP_IOCTL":
             assert (a, b) == (dev, 0x4018645a)
             mu.reg_write(UC_ARM64_REG_X0, 0)
@@ -127,6 +174,15 @@ def exercise(kernel, boot, disk, image):
             put(d, "Q", vnodes[node])
             put(vnodes[node] + 0x70, "H", word(c + 8) & 0xffff)
             put(vnodes[node] + 0xd8, "QQ", mp, node)
+            put(vnodes[node] + 0xc0, "Q", word(c + 24))
+            if node == nodes[0]:
+                put(vnodes[node] + 0x54, "I", 1)  # VROOT
+        elif name == "_vfs_context_proc":
+            result = arena + 0x19000  # no chroot
+        elif name == "_vnode_update_identity":
+            assert a in vnodes.values() and b == e == 0 and f == 2 and 0 < d < 80
+            names[a] = bytes(mu.mem_read(c, d))
+            put(a + 0xb8, "Q", c)  # names are immutable for the life of the mount
         elif name == "_vnode_get":
             assert a in vnodes.values()
         elif name in ("_lck_mtx_lock", "_lck_mtx_unlock") and a != mount:
@@ -163,13 +219,37 @@ def exercise(kernel, boot, disk, image):
     for name in """PE_parse_boot_argn VNOP_IOCTL proc_suser buf_meta_bread buf_dataptr buf_markinvalid
         buf_brelse sweet_early_mark kalloc_type_impl_internal kfree_type_impl_internal kalloc_ext
         kfree_ext SHA256_Init SHA256_Update SHA256_Final lck_mtx_init lck_mtx_lock lck_mtx_unlock
-        vnode_create vnode_get ubc_cs_blob_get uiomove uio_resid uio_offset ubc_upl_map_range
+        vnode_create vnode_get vfs_context_ucred proc_ucred ubc_cs_blob_get uiomove uio_resid uio_offset ubc_upl_map_range
         ubc_upl_unmap_range ubc_upl_commit_range ubc_upl_abort_range""".split():
         addr = sym["_" + name]
         handle = cpu.hook_add(UC_HOOK_CODE, stub, "_" + name, begin=addr, end=addr)
         if name.startswith("SHA256_"):
             hashes.append(handle)
 
+    # Use the linked VFS allocator with an empty mount list. Only the
+    # locking is synthetic. Check that the VGET slot is really wired up.
+    cpu.mem_write(mp, bytes(4096))  # reset the shared catalog scratch area
+    ops = sym["_mockfs_vfsops"]
+    tab = sym["_vfstbllist"]
+    entry, = (tab + i*96 for i in range(16) if word(tab + i*96) == ops + SLIDE)
+    assert word(ops + 40) == sym["_a8_pair_stats"] + SLIDE
+    put(ops + 40, "Q", sym["_a8_pair_stats"])
+    put(mp + 0x28, "QQ", ops, entry)
+    put(mp + 0x70, "I", 0x5001)
+    cpu.mem_write(mp + 0xd4, b"mockfs\0")
+    cpu.mem_write(mp + 0xe4, b"/\0")
+    cpu.mem_write(mp + 0x4e4, b"root_device\0")
+    if identity:
+        assert word(ops + 56) == sym["_a8_startup_vget"] + SLIDE
+        put(ops + 56, "Q", sym["_a8_startup_vget"])
+        for name in ("_mount_list_lock", "_mount_list_unlock", "_vnode_update_identity",
+                     "_vfs_context_proc", "_vfs_busy", "_vfs_unbusy", "_vnode_put",
+                     "_lck_rw_lock_shared", "_lck_rw_done", "_wakeup"):
+            addr = sym[name]
+            cpu.hook_add(UC_HOOK_CODE, stub, name, begin=addr, end=addr)
+        assert word(sym["_mountlist"]) == 0
+        assert word(sym["_nblkdev"]) & 0xffffffff == 24
+        assert word(entry+24) & 0xffffffff == 0x6d6f636b
     put(sym["_PAGE_SHIFT_CONST"], "I", 14)
     put(sym["_mdev"], "QIIII", base >> 12, len(disk) >> 12, 1, 512, 0)
     put(mp + 0x980, "Q", dev)
@@ -187,12 +267,38 @@ def exercise(kernel, boot, disk, image):
         status = call("_mockfs_mountroot", mp, dev, 0)
         if corruption:
             assert status == 22 and marks == [491] and word(mp + 0x8f8) == 0
+            assert word(mp + 0xc0) == 0
             put(base + corruption, "B", disk[corruption])
         else:
             assert status == 0 and marks == [545] and word(mp + 0x8f8) == mount, (status, marks)
     assert allocations == [mount, *nodes]
     assert call("_mockfs_root", mp, out, 0) == 0 and word(out) == vnodes[nodes[0]]
     print("Mounted 697 nodes after rejecting altered local index, extents and digests")
+    volume = word(mp + 0xc0)
+    assert volume == (0x6d6f636b83000001 if identity else 0), hex(volume)
+    assert call("_vfs_update_vfsstat", mp, args, 0) == 0
+    call("_vfs_get_statfs64", mp, out)
+    from check_jackpotlte_dyld import pair_stats
+    fsid = struct.unpack("<ii", struct.pack("<Q", volume))
+    assert cpu.mem_read(out, 2168) == pair_stats(697, indexed=True, fsid=fsid)
+    if identity:
+        cpu.mem_write(out, bytes(512))
+        put(out + 8, "Q", 1 << 14)
+        assert call("_a8_pair_stats", mp, out, 0) == 0
+        assert word(out) & (1 << 14)
+        assert cpu.mem_read(out + 120, 32) == struct.pack("<8I", 16384, 0, 0, 0, 16384, 0, 0, 0)
+        for ino in (0, 1, 699, 2**32+656, 2**64-1):
+            put(out, "Q", 1)
+            assert call("_a8_startup_vget", mp, ino, out, 0) == 2 and word(out) == 0
+        assert call("_a8_startup_vget", mp, 2, out, 0) == 0 and word(out) == vnodes[nodes[0]]
+        # A second mount must skip an occupied ID even after counter wrap.
+        other = arena + 0x14000
+        put(other + 0x30, "Q", entry)
+        put(sym["_mountlist"], "Q", mp)
+        put(sym["_mntid_gen"], "H", 0xffff)
+        call("_vfs_getnewfsid", other)
+        assert word(other + 0xc0) == volume + 1 and word(mp + 0xc0) == volume
+        put(sym["_mountlist"], "Q", 0)
 
     # Speed up repeated mount rejections with host SHA above. Exercise the
     # kernel's own hash functions for the whole disk and each cache page.
@@ -232,10 +338,47 @@ def exercise(kernel, boot, disk, image):
         cpu.mem_write(out, bytes(1024))
         assert call("_mockfs_getattr", args) == 0
         assert word(out + 48) == length and word(out + 76) & 0xffff == mode & 0o7777, path
+        assert word(out + 176) == i + 2 and word(out + 192) == parent + 2, path
+        if identity:
+            assert word(out + 200) & 0xffffffff == volume & 0xffffffff, path
+            assert call("_a8_startup_vget", mp, i+2, out, 0) == 0
+            assert word(out) == vnodes[node] and names[vnodes[node]] == name, path
+    if identity:
+        assert len(names) == 696
+        print("Linked volume identity, collision, path capability and all 697 reverse lookups matched")
     assert paths[b"/System/Library/Caches/com.apple.dyld"] == 653
     assert paths[b"/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64"] == 654
     assert all(paths.get(p) for p in (b"/dev", b"/sbin/launchd", b"/usr/lib/dyld"))
     print("All indexed paths, read-only opens and attributes matched")
+    # Populate just the getattr slot that XNU would install at boot.
+    # Run stat conversion through vnode_getattr, VNOP_GETATTR and the
+    # linked MockFS implementation on the same cache that dyld opens.
+    vp = vnodes[nodes[654]]
+    vector = arena + 0x18000
+    put(vp + 0xd0, "Q", vector)
+    put(sym["_vnop_getattr_desc"], "I", 1)
+    put(vector + 8, "Q", sym["_mockfs_getattr"])
+    cpu.mem_write(out, bytes(256))
+    assert call("_vn_stat_noauth", vp, out, 0, 1, 0, args) == 0
+    assert struct.unpack("<IHHQ", cpu.mem_read(out, 16)) == (volume & 0xffffffff, 0o100755, 1, 656)
+    assert word(out + 96) == word(nodes[654])
+    print(f"Linked statfs64 and cache stat64 returned st_dev {volume & 0xffffffff:#x} st_ino 656")
+    if identity:
+        # Emulate mount_list_add and the flag set by the root capability
+        # probe. Keep the linked lookup, VFS_VGET and build_path.
+        path = b"/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64\0"
+        put(mp + 0x74, "I", 0x10000)
+        put(sym["_mountlist"], "Q", mp)
+        put(sym["_rootvnode"], "Q", vnodes[nodes[0]])
+        def resolve(device, inode, capacity):
+            return call("_fsgetpath_internal", args, device, inode, capacity, out, 0, out+1024)
+        assert resolve(fsid[0]+1, 656, 1024) == 45
+        assert resolve(fsid[0], 699, 1024) == 2
+        assert resolve(fsid[0], 656, len(path)-1) == 28
+        assert resolve(fsid[0], 656, 1024) == 0
+        assert word(out+1024) & 0xffffffff == len(path) and cpu.mem_read(out, len(path)) == path
+        put(sym["_mountlist"], "Q", 0)
+        print("Linked fsgetpath returned the exact main cache path and rejected wrong IDs and short buffer")
     for folder, expected in directories.items():
         io.update(pos=0, data=bytearray())
         put(args, "7Q", 0, vnodes[nodes[folder]], uio, 0, out, out+4, 0)
@@ -346,6 +489,10 @@ def exercise(kernel, boot, disk, image):
         crc = zlib.crc32(data[:PAGE], crc)
     assert len(edges) == 119 and crc == 0xa8016026
     print("Matched 38 library header reads and 119 segment page-ins for 36 launchd dependencies")
+    assert len(samples) == 44
+    for (i, offset), expected in samples.items():
+        assert pagein(vnodes[nodes[654+i]], offset)[:PAGE] == expected
+    print("Linked page-ins matched 44 display dependency windows in 22 cache members")
     vp = vnodes[nodes[654]]
     put(meta + PAGE, "B", disk[8912896] ^ 1)
     assert not read(vp, 0, PAGE, 5) and marks[-1] == 549
