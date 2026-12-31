@@ -54,6 +54,7 @@ for p in /dev/block/by-name/BOOT /dev/block/by-name/boot /dev/block/platform/*/b
   fi
 done
 [ -n "$TARGET" ] || abort "could not find the BOOT block partition"
+[ "$TARGET_REAL" = /dev/block/mmcblk0p12 ] || abort "unexpected BOOT partition: $TARGET_REAL"
 
 ACTUAL_PARTITION_SIZE="$(blockdev --getsize64 "$TARGET" 2>/dev/null || echo 0)"
 [ "$ACTUAL_PARTITION_SIZE" = "$PARTITION_SIZE" ] || abort "BOOT partition size is $ACTUAL_PARTITION_SIZE bytes; expected 33554432"
@@ -68,5 +69,8 @@ READBACK_BLOCKS=$(((EXPECTED_SIZE + READBACK_BLOCK_SIZE - 1) / READBACK_BLOCK_SI
 READBACK="$(dd if="$TARGET" bs="$READBACK_BLOCK_SIZE" count="$READBACK_BLOCKS" 2>/dev/null | head -c "$EXPECTED_SIZE" | sha256sum | awk '{print $1}')"
 [ "$READBACK" = "$EXPECTED_SHA256" ] || abort "readback verification failed (got $READBACK); restore your TWRP BOOT backup"
 
-ui_print "BOOT write and readback hash verified. Reboot to Recovery first if needed."
+ui_print "BOOT readback SHA-256 (join both lines)"
+ui_print "$(printf '%s' "$READBACK" | cut -c 1-32)"
+ui_print "$(printf '%s' "$READBACK" | cut -c 33-64)"
+ui_print "BOOT image verified. Reboot to Recovery first if needed."
 exit 0

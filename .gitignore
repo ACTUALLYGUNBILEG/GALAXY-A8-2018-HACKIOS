@@ -17,3 +17,6 @@ recovery.img
 
 # Local build and device artifacts; BOOT images include Samsung firmware.
 outputs/
+
+# Private startup disks may contain OS files, even outside outputs/.
+*.fixture

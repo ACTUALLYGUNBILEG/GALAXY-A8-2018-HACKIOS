@@ -141,54 +141,8 @@ def main() -> None:
     if normalized != raw:
         files_arm64.write_bytes(normalized)
 
-    hfs = tree / "bsd/sweet_hfs"
-    config = hfs / "core/kext-config.h"
-    if config.is_file():
-        replace_exact(
-            tree,
-            "bsd/sweet_hfs/core/kext-config.h",
-            "#define CONFIG_PROTECT 1",
-            "#define CONFIG_PROTECT 0",
-        )
-
-    compat = hfs / "sweet_hfs_compat.h"
-    if compat.is_file():
-        raw = compat.read_bytes()
-        text = raw.decode("utf-8").replace("\r\n", "\n")
-        marker = "#define OSKextGetCurrentLoadTag sweet_hfs_current_load_tag\n"
-        addition = (
-            marker
-            + "\n/* iOS HFS+ uses Unicode names; the legacy converter module is absent. */\n"
-            + "void hfs_converterinit(void);\n"
-            + "void hfs_converterdone(void);\n"
-        )
-        if text.count(marker) == 1 and "void hfs_converterinit(void);" not in text:
-            text = text.replace(marker, addition)
-            newline = "\r\n" if b"\r\n" in raw else "\n"
-            compat.write_bytes(text.replace("\n", newline).encode("utf-8"))
-
-    encodings = hfs / "hfs_encodings/hfs_encodings.c"
-    if encodings.is_file():
-        raw = encodings.read_bytes()
-        text = raw.decode("utf-8", errors="surrogateescape").replace("\r\n", "\n")
-        marker = "uint64_t hfs_allocated __attribute__((aligned(8)));\n"
-        if "#if TARGET_OS_IPHONE\n/* HFS+ filenames are Unicode" not in text:
-            if text.count(marker) != 1:
-                raise SystemExit(f"{encodings}: expected the HFS allocation counter once")
-            text = text.replace(
-                marker,
-                "#if TARGET_OS_IPHONE\n"
-                "/* HFS+ filenames are Unicode; iOS does not build the legacy converter. */\n"
-                "uint64_t hfs_allocated __attribute__((aligned(8)));\n"
-                "void hfs_converterinit(void) {}\n"
-                "void hfs_converterdone(void) {}\n"
-                "#else\n"
-                + marker,
-            )
-            text = text.rstrip("\n") + "\n#endif /* TARGET_OS_IPHONE */\n"
-            newline = "\r\n" if b"\r\n" in raw else "\n"
-            encodings.write_bytes(text.replace("\n", newline).encode("utf-8", errors="surrogateescape"))
-
+    # This legacy host tool does not configure the donor HFS driver.
+    # Keep its protection policy and encoding implementations intact.
     print(f"Prepared A8 XNU bring-up sources in {tree}")
 
 
