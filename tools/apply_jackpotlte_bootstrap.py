@@ -822,6 +822,14 @@ sweet_early_map_final(void)
 #endif""")
     ])
 
+    patch(tree, "osfmk/arm/pmap/pmap.c", [
+        ("\t\tint text_leaf_index = random() % num_ptes;",
+         """		/* On the A8, each 16 KiB VM page spans four 4 KiB leaves.
+		 * Select a complete group before checking for data/RO collisions.
+		 * PAGE_RATIO is one for the 4 KiB control boot. */
+		int text_leaf_index = ((unsigned int)random() % num_ptes) & ~(PAGE_RATIO - 1);"""),
+    ])
+
     patch(tree, "osfmk/arm/arm_init.c", [
         ("\t\tif (args->memSize > 1ULL * 1024 * 1024 * 1024) {",
          """		/* The paired iOS 16 root needs 16 KiB VM pages, even on the
