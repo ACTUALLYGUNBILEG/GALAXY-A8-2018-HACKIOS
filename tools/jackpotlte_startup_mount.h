@@ -146,8 +146,36 @@ a8_startup_mount(mount_t mp, vnode_t vp, const dk_memdev_info_t *info)
 		node->parent = e ? data->nodes[e->parent] : NULL;
 	}
 	lck_mtx_init(&data->common.mockfs_mnt_mtx, &mockfs_mtx_grp, LCK_ATTR_NULL);
+	/* XNU derives stat.st_dev from mnt_vfsstat, including for a root
+	 * mounted by vfc_mountroot. Give this volume its own real identity
+	 * before any cache vnode can be looked up. */
+	vfs_getnewfsid(mp);
 	data->common.mockfs_root = data->nodes[0];
 	mp->mnt_data = (typeof(mp->mnt_data))data;
 	sweet_early_mark(545, "v68 startup disk ready");
 	return 0;
+}
+
+/* Invert the same numbering used by getattr and readdir. A reverse
+ * lookup can create an uncached vnode before a namei lookup supplies
+ * its name. build_path can recover a missing parent via va_parentid. */
+static int
+a8_startup_vget(mount_t mp, ino64_t ino, vnode_t *out, __unused vfs_context_t ctx)
+{
+	mockfs_mount_t common = (mockfs_mount_t)mp->mnt_data;
+	*out = NULL;
+	if (!common || !common->mockfs_root || common->mockfs_root->pair != A8_STARTUP) {
+		return ENOTSUP;
+	}
+	if (ino < 2 || ino - 2 > A8_STARTUP_COUNT) {
+		return ENOENT;
+	}
+	struct a8_startup *data = (struct a8_startup *)common;
+	uint32_t id = (uint32_t)(ino - 2);
+	int error = mockfs_fsnode_vnode(data->nodes[id], out);
+	if (!error && id) {
+		const char *name = data->index->entries[id - 1].name;
+		vnode_update_identity(*out, NULL, name, (int)strlen(name), 0, VNODE_UPDATE_NAME);
+	}
+	return error;
 }

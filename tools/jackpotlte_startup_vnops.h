@@ -53,6 +53,8 @@ a8_startup_getattr(mockfs_fsnode_t node, struct vnode_attr *va)
 	VATTR_RETURN(va, va_gid, e ? e->gid : 0);
 	VATTR_RETURN(va, va_flags, 0);
 	VATTR_RETURN(va, va_nlink, 1);
+	VATTR_RETURN(va, va_fsid, node->mnt->mnt_vfsstat.f_fsid.val[0]);
+	VATTR_RETURN(va, va_fsid64, node->mnt->mnt_vfsstat.f_fsid);
 	VATTR_RETURN(va, va_fileid, node->startup_id + 2);
 	VATTR_RETURN(va, va_parentid, e ? e->parent + 2 : 2);
 	VATTR_RETURN(va, va_total_size, node->size);

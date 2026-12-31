@@ -231,12 +231,19 @@ a8_pair_stats(mount_t mp, struct vfs_attr *va, __unused vfs_context_t ctx)
 	VFSATTR_RETURN(va, f_bfree, 0);
 	VFSATTR_RETURN(va, f_bavail, 0);
 	VFSATTR_RETURN(va, f_files, data->mockfs_root->pair == A8_STARTUP ? A8_STARTUP_COUNT + 1 : MOCKFS_SYSTEM + 1);
+	if (data->mockfs_root->pair == A8_STARTUP && VFSATTR_IS_ACTIVE(va, f_capabilities)) {
+		vol_capabilities_attr_t caps = { 0 };
+		caps.valid[VOL_CAPABILITIES_FORMAT] = VOL_CAP_FMT_PATH_FROM_ID;
+		caps.capabilities[VOL_CAPABILITIES_FORMAT] = VOL_CAP_FMT_PATH_FROM_ID;
+		VFSATTR_RETURN(va, f_capabilities, caps);
+	}
 	VFSATTR_RETURN(va, f_ffree, 0);
 	VFSATTR_RETURN(va, f_fssubtype, 0);
 	return 0;
 }
 
 struct vfsops mockfs_vfsops = {
+	.vfs_vget = a8_startup_vget,
 	.vfs_getattr = a8_pair_stats,"""),
         ("int\nmockfs_mountroot(mount_t mp,", """static int
 a8_pair_header(vnode_t vp, uint32_t offset, uint32_t kind)
@@ -1146,7 +1153,8 @@ sweet_early_map_final(void)
 	if (pid == 1 && (code == SYS___mac_syscall || code == SYS_fsctl ||
 	    code == SYS_statfs64 || code == SYS_open || code == SYS_fcntl || code == SYS_mmap ||
 	    code == SYS_openat || code == SYS_pread || code == SYS_bsdthread_register ||
-	    code == SYS_posix_spawn || code == SYS_kqueue)) {
+	    code == SYS_posix_spawn || code == SYS_kqueue || code == SYS_fstat64 ||
+	    code == SYS_fsgetpath || code == SYS_fsgetpath_ext || code == SYS_shared_region_check_np)) {
 		static unsigned int mac_count, root_seen, stats_seen, opened, cache_seen, sig_seen;
 		int pair = 0;
 		if (PE_parse_boot_argn("a8pair", &pair, sizeof(pair)) && pair == 1) {
@@ -1176,6 +1184,26 @@ sweet_early_map_final(void)
 					cache_seen = 1;
 					sweet_early_mark(497, error == ENOENT ? "v61 dyld cache directory ENOENT" :
 					    !error ? "v61 dyld cache directory OK" : "v61 dyld cache directory error");
+				}
+			}
+			if (cache_seen && !sig_seen && code == SYS_fstat64 && !error) {
+				/* Only observe the public device and file numbers returned by
+				 * fstat64. dyld copies these into the shared region. */
+				struct { uint32_t dev, mode_links; uint64_t ino; } ids;
+				if (!copyin(uthread->uu_arg[1], (char *)&ids, sizeof(ids))) {
+					a8_pid1_value(555, "v69 cache st_dev", ids.dev);
+					a8_pid1_value(556, "v69 cache st_ino", ids.ino);
+				}
+			}
+			if (sig_seen) {
+				static unsigned int path_seen, region_seen;
+				if (!region_seen && code == SYS_shared_region_check_np) {
+					region_seen = 1;
+					a8_pid1_value(557, "v69 region check errno", (uint32_t)error);
+				}
+				if (!path_seen && (code == SYS_fsgetpath || code == SYS_fsgetpath_ext)) {
+					path_seen = 1;
+					a8_pid1_value(558, "v69 fsgetpath errno", (uint32_t)error);
 				}
 			}
 			/* Observe the first F_ADDFILESIGS_RETURN after the directory lookup. */
