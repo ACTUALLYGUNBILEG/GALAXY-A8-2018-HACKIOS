@@ -353,6 +353,39 @@ def check(data, symbols, segments, boot, reg, case, outer=None, reference=None, 
             call("_jackpotlte_emmc_strategy")
             assert errors == [expected_error] and residuals[-1] == 4096 and completions == [ARGS]
             assert len(reads) == before + 8 and marks[-1] == (268, b"BOOT block read failed")
+        if outer and case == "valid" and b"a8pair=1" in args and "_jackpotlte_cache_read" in symbols:
+            # Use the real ext4 runs and device flags retained after the catalog
+            # walk. Read both ends of each external extent through the same
+            # linked sector stack used by the new primary mount.
+            from jackpotlte_pair import STARTUP_SIZE, PAGE, check_disk
+            payload = parse_boot(boot)["ramdisk"]
+            count, = struct.unpack_from("<I", payload, 12)
+            _, size, off, used = struct.unpack_from("<4Q", payload, 680 + (count-1)*32)
+            if size == STARTUP_SIZE:
+                assert used == size
+                disk = payload[off:off+size]
+                check_disk(disk, data)
+                fork, dst = 0x54000000, 0x54004000
+                cpu.mem_map(fork, 2*PAGE)
+                for i in range(43):
+                    _, descriptor, first, length = struct.unpack_from("<80s80sII", disk, 8896512+168*i)
+                    cpu.mem_write(fork, descriptor)
+                    for pos in (0, length-PAGE, length, 1):
+                        previous = len(reads)
+                        for reg_id, value in zip(registers, (fork, pos, dst)):
+                            cpu.reg_write(reg_id, value)
+                        cpu.reg_write(UC_ARM64_REG_SP, TOP)
+                        cpu.reg_write(UC_ARM64_REG_LR, stop)
+                        cpu.emu_start(symbols["_jackpotlte_cache_read"], stop, count=2000000)
+                        assert cpu.reg_read(UC_ARM64_REG_PC) == stop
+                        status = cpu.reg_read(UC_ARM64_REG_X0)
+                        if pos == length or pos % PAGE:
+                            assert status == 5 and len(reads) == previous
+                            continue
+                        assert status == 0 and len(reads) == previous+32
+                        at = 8912896 + (first + pos//PAGE)*32
+                        assert hashlib.sha256(cpu.mem_read(dst, PAGE)).digest() == disk[at:at+32], i
+                print("Indexed primary storage matched 86 cache pages via p25, rejected EOF and misalignment")
         print("md0 BOOT 4 KiB matched, next page and write refused")
         return
     result = call("_jackpotlte_emmc_rootdev")

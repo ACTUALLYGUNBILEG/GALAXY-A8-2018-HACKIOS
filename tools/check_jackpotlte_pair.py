@@ -346,8 +346,12 @@ def check_markers(kernel):
                 observe(463, 2)
                 for n, stage, label in ((366, 552, "bsdthread_register"), (362, 553, "kqueue"),
                                         (244, 554, "first posix_spawn")):
-                    observe(n, 0, (stage, f"v68 {label} errno 0000000000000000".encode()))
-                    observe(n, 0)
+                    # a8_pid1_value reserves 18 bytes in its 44-byte
+                    # buffer for the space, 16 hex digits and terminator.
+                    prefix = f"v68 {label} errno"[:26]
+                    observe(n, 0, pid=2)
+                    observe(n, 0, (stage, f"{prefix} 0000000000000000".encode()))
+                    observe(n, 5)
                 print("Linked first post-signature file error, thread, kqueue and spawn traces passed")
     else:
         observe(5, 2, (497, b"v61 dyld cache directory ENOENT"), path=directory)

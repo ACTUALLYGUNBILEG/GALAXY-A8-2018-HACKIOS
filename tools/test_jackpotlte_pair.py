@@ -30,6 +30,33 @@ class PairTests(unittest.TestCase):
                        b"v60 MAC syscall ENOPOLICY\0v60 root status ENOTSUP\0"
                        b"iOS PID 1 dyld mapped\0iOS PID 1 first syscall mprotect\0")
 
+    def test_startup_pinning(self):
+        disk = bytearray(self.disk.ljust(pair.STARTUP_SIZE, b"\0"))
+        digest = hashlib.sha256(disk).digest()
+        kernel = self.kernel + b"v68 startup disk ready\0v67 VM page bytes\0"
+        with patch.object(pair, "STARTUP_SHA", digest.hex()):
+            pair.check_disk(disk, kernel + digest)
+            for other in (kernel, self.kernel + digest):
+                with self.assertRaises(ValueError):
+                    pair.check_disk(disk, other)
+            for pos in (pair.SIZE, 8896512, 8912896, len(disk)-1):
+                disk[pos] ^= 1
+                with self.assertRaises(ValueError):
+                    pair.check_disk(disk, kernel + digest)
+                disk[pos] ^= 1
+            payload = bytearray(pair.FDT_END) + disk + b"tree"
+            struct.pack_into("<8sII", payload, 0, b"SWEETXNU", 1, 2)
+            struct.pack_into("<3Q", payload, 32, len(payload)-4, 4, pair.PAGE + len(disk))
+            payload[72:680] = PAIR_ARGS.encode().ljust(608, b"\0")
+            struct.pack_into("<4Q", payload, 680, 0, 4096, 744, 4096)
+            struct.pack_into("<4Q", payload, 712, pair.PAGE, len(disk), pair.FDT_END, len(disk))
+            pair.check_fdt_gap(payload)
+            pair.check_payload(payload, kernel + digest)
+            struct.pack_into("<Q", payload, 712, pair.PAGE + 4096)
+            struct.pack_into("<Q", payload, 48, pair.PAGE + 4096 + len(disk))
+            with self.assertRaises(ValueError):
+                pair.check_payload(payload, kernel + digest)
+
     def test_padding_and_files(self):
         self.assertEqual(len(self.disk), pair.SIZE)
         for i in (0, 541599, 541600, pair.DYLD_OFFSET - 1, pair.DYLD_OFFSET,

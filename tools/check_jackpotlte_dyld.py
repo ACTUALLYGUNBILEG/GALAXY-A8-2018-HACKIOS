@@ -8,7 +8,9 @@ With --ignition, test the missing response for both, then trace device opens
 and the root status request made by libignition. Stop at the proposed abort
 or the first openat of the shared cache after a missing cache directory.
 With --catalog, also use the linked HFSX reader to trace to the original
-loader's file signature request. Stop without answering that request.
+loader's file signature request. Replay the successful v67 return and stop
+at the next mmap request. For indexed kernels, model successful file I/O
+and inspect the proposed shared region without executing any cache code.
 Never grant a policy decision or dispatch guest calls to the host or a phone.
 """
 import argparse
@@ -169,10 +171,11 @@ def check_ignition_registry(data, symbols):
           "ENOENT after security.mac for the IMG4 lookup. Runtime registrations are outside this test.")
 
 
-def pair_stats(files=7):
+def pair_stats(files=7, *, indexed=False):
     """Expected Darwin statfs64 record for the immutable 20H392 RAM root."""
-    from jackpotlte_pair import SIZE, PAGE
-    return struct.pack("<Ii5Q2i4I16s1024s1024s8I", 4096, PAGE, SIZE // 4096, 0, 0, files, 0,
+    from jackpotlte_pair import SIZE, PAGE, STARTUP_SIZE
+    size = STARTUP_SIZE if indexed else SIZE
+    return struct.pack("<Ii5Q2i4I16s1024s1024s8I", 4096, PAGE, size // 4096, 0, 0, files, 0,
                        0, 0, 0, 0x6d6f636b, 0x5001, 0, b"mockfs", b"/", b"root_device", *([0] * 8))
 
 
@@ -274,9 +277,84 @@ def check_kernel(data, ignition=False):
     return missing
 
 
+class CacheTrace:
+    """Synthetic successful file calls for the verified 20H392 cache set."""
+    mapping = 0x700000000
+
+    def __init__(self, reader, main, members, forks):
+        self.members = members
+        self.headers = [reader.read(fork, 0, 16384) for fork in forks]
+        # Each pread uses the offset in that file's header. Some tables
+        # start at zero, and others are beyond the 16 KiB header mapping.
+        self.tables = []
+        for fork, header in zip(forks, self.headers):
+            offset, = struct.unpack_from("<I", header, 392)
+            chunk = reader.read(fork, offset, 0xe00)
+            require(len(chunk) == 0xe00, "short subcache table read")
+            self.tables.append((offset, chunk))
+        table, = struct.unpack_from("<I", main, 392)
+        self.paths = [b"dyld_shared_cache_arm64" + suffix + b"\0" for suffix in
+                      [b""] + [main[table+56*i+24:table+56*i+56].split(b"\0")[0] for i in range(42)]]
+        self.calls = [(nr, fd) for fd in range(1, 44) for nr in (463, 339, 153, 92, 197, 73, 153)]
+        self.calls += [(-10, None), (536, None)]
+
+    def step(self, mu, fd, nr, a, b, c, d, e, top, page):
+        if nr == 536:
+            require(a == 44 and c == 52, "unexpected shared region counts")
+            files = list(struct.iter_unpack("<iII", mu.mem_read(b, a*12)))
+            maps = list(struct.iter_unpack("<5QII", mu.mem_read(d, c*48)))
+            require(files[-1] == (-1, 1, 0) and maps[-1][1:] == (16384, page, 0, 0, 1, 1),
+                    "unexpected dynamic config page")
+            index = 0
+            for i, (_, header, _) in enumerate(self.members):
+                table, count = struct.unpack_from("<II", header, 16)
+                require(files[i] == (i+1, count, 0 if i else 0x55214000), "bad file or slide")
+                for j in range(count):
+                    source = struct.unpack_from("<QQQ", header, table+32*j)
+                    require(maps[index][:3] == source, "mapping differs from original header")
+                    index += 1
+            require(index == 51, "incomplete mappings")
+            mu.emu_stop()
+            return None
+        header = self.headers[fd-1]
+        size = self.members[fd-1][2]
+        if nr == 463:
+            name = self.paths[fd-1]
+            require(a == c == d == 0 and mu.mem_read(b, len(name)) == name, "unexpected cache path")
+            return fd
+        if nr == 339:
+            require(a == fd and top-0x100000 <= b <= top-144, "unexpected cache stat")
+            record = bytearray(144)
+            struct.pack_into("<IHHQ", record, 0, 1, 0o100755, 1, 655+fd)
+            struct.pack_into("<qqi", record, 96, size, size//512, 4096)
+            mu.mem_write(b, bytes(record))
+            return 0
+        if nr == 153:
+            offset, chunk = self.tables[fd-1]
+            require(a == fd and top-0x100000 <= b <= top-c and
+                    (c, d) in ((len(header), 0), (len(chunk), offset)), "unexpected pread")
+            mu.mem_write(b, header if c == len(header) else chunk)
+            return c
+        if nr == 92:
+            require((a, b) == (fd, 97) and mu.mem_read(c, 24) == bytes(8)+header[40:56],
+                    "unexpected signature request")
+            mu.mem_write(c, header[40:48])
+            return 0
+        if nr == 197:
+            require((a, b, c, d, e, mu.reg_read(UC_ARM64_REG_X5)) == (0, 16384, 5, 0x40002, fd, 0),
+                    "unexpected header mmap")
+            mu.mem_map(self.mapping, b, UC_PROT_READ)
+            mu.mem_write(self.mapping, header)
+            return self.mapping
+        require(nr == 73 and (a, b) == (self.mapping, 16384), "unexpected header unmap")
+        mu.mem_unmap(a, b)
+        return 0
+
+
 class Ignition:
     """Synthetic file descriptors, console sink and read-only boot argument lookup."""
     def __init__(self, top, occupied, command, root_error, stats, region_errno, cache):
+        self.indexed = isinstance(cache, CacheTrace)
         self.cache = cache
         self.stats = stats
         self.region_errno = region_errno
@@ -307,8 +385,10 @@ class Ignition:
             self.calls += [(4, None)] * 54 + [(5, "root")] + [(4, None)] * 6
             self.calls += [(6, fd) for fd in (0, 1, 2, 4, 3)]
             self.calls += [(5, "cache"), (294, None), (463, None)]
-            if cache:
-                self.calls += [(339, None), (153, None), (92, None)]
+            if self.indexed:
+                self.calls[-1:] = cache.calls
+            elif cache:
+                self.calls += [(339, None), (153, None), (92, None), (197, None)]
             return
         self.calls += [(-10, None), (5, 4), (95, 4), (202, 7)]
         self.calls += [(4, 2), (4, 2), (48, None), (521, None)]
@@ -318,6 +398,8 @@ class Ignition:
 
         expected, slot = self.calls[index]
         require(nr == expected, "unexpected libignition call")
+        if self.indexed and (nr == 536 or (nr in (463, 339, 153, 92, 197, 73) and slot is not None)):
+            return self.cache.step(mu, slot, nr, a, b, c, d, e, self.top, self.page)
         if nr == 5 and slot == "root":
             require(mu.mem_read(a, 2) == b"/\0" and (b, c) == (0x20100000, 0)
                     and b" : ramdisk\n" in self.output, "unexpected ramdisk open")
@@ -358,6 +440,11 @@ class Ignition:
         if nr == 92:
             require((a, b) == (1, 97) and self.top - 0x100000 <= c <= self.top - 24 and
                     mu.mem_read(c, 24) == bytes(8) + self.cache[40:56], "unexpected file signature request")
+            mu.mem_write(c, self.cache[40:48])  # fs_file_start returns the signed byte count
+            return 0
+        if nr == 197:
+            require((a, b, c, d, e, mu.reg_read(UC_ARM64_REG_X5)) == (0, 16384, 5, 0x40002, 1, 0),
+                    "expected a 16 KiB private RX mapping of the main cache header")
             mu.emu_stop()
             return None
         if nr == 5:
@@ -392,7 +479,7 @@ class Ignition:
         if nr == 345:
             require(mu.mem_read(a, 2) == b"/\0" and self.root_error == 25, "unexpected statfs64 fallback")
             if self.stats:
-                mu.mem_write(b, pair_stats(8 if self.cache else 7))
+                mu.mem_write(b, pair_stats(697, indexed=True) if self.indexed else pair_stats(8 if self.cache else 7))
                 return 0
             return -45
         if nr == 242:
@@ -486,7 +573,7 @@ def check(images, slide, executable, region_errno=None, path_case="normal", shif
         require(missing == 103, "ignition requires both missing-policy results")
         require(root_error in (25, 45), "unsupported root status fixture")
         require(not stats or (command == PAIR_ARGS and root_error == 25), "stats require pair and ENOTTY")
-        require(cache is None or (stats and len(cache) == 393216), "invalid cache fixture")
+        require(cache is None or (stats and (isinstance(cache, CacheTrace) or len(cache) == 393216)), "invalid cache fixture")
         ignition = Ignition(top, occupied, command, root_error, stats, region_errno, cache)
         expected += tuple(n for n, _ in ignition.calls)
     traps = []
@@ -578,10 +665,15 @@ def check(images, slide, executable, region_errno=None, path_case="normal", shif
     require(tuple(traps) == expected, f"incomplete trace {traps}")
     pc = cpu.reg_read(UC_ARM64_REG_PC) - slide - 4
     if occupied is not None:
+        if isinstance(cache, CacheTrace):
+            require(pc == 0x6561c, "unexpected shared region syscall")
+            print(f"{slide:#x} shift {shift} {path_case} modeled 43 F_ADDFILESIGS_RETURN and RX mmap "
+                  f"requests, 51 file mappings and config page, stopped at syscall 536 +{pc:#x}")
+            return
         if cache:
-            require(pc == 0xfa9c, "unexpected fcntl position")
+            require(pc == 0xfa58, "unexpected cache mmap position")
             print(f"{executable.decode()} {slide:#x} shift {shift} errno {region_errno} {path_case} "
-                  f"stdio occupied={occupied}, ignition complete, pread 16K, F_ADDFILESIGS_RETURN +{pc:#x}")
+                  f"stdio occupied={occupied}, ignition complete, pread 16K, F_ADDFILESIGS_RETURN, RX mmap +{pc:#x}")
             return
         if stats:
             require(pc == 0x652f0, "unexpected cache openat location")
@@ -735,13 +827,15 @@ def main():
         if args.ignition and pair_capable(data):
             command = PAIR_ARGS
             stats = b"v61 PID 1 statfs64 OK\0" in data
-            print("Using the v60 two-file boot arguments for kern.bootargs")
+            print("Using the paired boot arguments for kern.bootargs")
     if args.catalog:
         if not stats or b"v62 main cache header 16K read\0" not in data:
             parser.error("--catalog requires the v62 cache reader")
         from check_jackpotlte_cache_reads import Catalog, cache_members
         with args.catalog.open("rb") as image:
-            cache, _, _ = cache_members(Catalog(data, image))
+            reader = Catalog(data, image)
+            main, members, forks = cache_members(reader)
+            cache = CacheTrace(reader, main, members, forks) if b"v68 startup disk ready\0" in data else main
     images = {}
     for path, (size, sha) in IOS16_FILES.items():
         source = args.ios_bin / ("dyld" if path == "/usr/lib/dyld" else "launchd")

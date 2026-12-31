@@ -43,6 +43,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with args.root.open("rb") as image:
         disk = build(args.compact.read_bytes(), Catalog(args.kernel.read_bytes(), image))
-    print(len(disk), hashlib.sha256(disk).hexdigest())
+    from jackpotlte_pair import STARTUP_SHA, STARTUP_SIZE
+    require(len(disk) == STARTUP_SIZE and hashlib.sha256(disk).hexdigest() == STARTUP_SHA,
+            "startup disk contents differ from the pinned fixture")
+    print(len(disk), STARTUP_SHA)
     with args.output.open("xb") as out:
         out.write(disk)

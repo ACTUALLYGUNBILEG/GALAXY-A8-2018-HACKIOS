@@ -12,6 +12,9 @@ PAGE = 16384
 FILES = (("launchd", *IOS16_FILES["/sbin/a8launchd"]), ("dyld", *IOS16_FILES["/usr/lib/dyld"]))
 DYLD_OFFSET, SIZE = 557056, 1490944
 
+STARTUP_SIZE = 14270464
+STARTUP_SHA = "8ca7282083733c74287cfa5546b836acf3fbc70de7c2f0eeff1bfcb62c0fea61"
+
 # Samsung writes its live FDT inside the Android initrd. The A8 v65
 # trace places it at +16 MiB. Keep a full MiB clear, including growth
 # in /chosen. This concerns source offsets only, never XNU target VAs.
@@ -41,7 +44,7 @@ def check_fdt_gap(payload):
             raise ValueError("kernel source overlaps handoff table, segment or FDT")
         end = start + used
     _, size, start, used = struct.unpack_from("<4Q", payload, 680 + 32*(count - 1))
-    if (start != FDT_END or used != SIZE or size != SIZE or start + used != tree
+    if (start != FDT_END or used != size or size not in (SIZE, STARTUP_SIZE) or start + used != tree
             or any(payload[end:start])):
         raise ValueError("expected an unused Samsung FDT window followed by md0")
 
@@ -72,6 +75,17 @@ def check_pair(disk):
             raise ValueError(f"nonzero padding after {item[0]}")
 
 
+def check_disk(disk, kernel):
+    if len(disk) == SIZE:
+        check_pair(disk)
+        return
+    if (len(disk) != STARTUP_SIZE or hashlib.sha256(disk).hexdigest() != STARTUP_SHA or
+            b"v68 startup disk ready\0" not in kernel or b"v67 VM page bytes\0" not in kernel or
+            bytes.fromhex(STARTUP_SHA) not in kernel):
+        raise ValueError("unexpected startup disk or kernel")
+    check_pair(disk[:SIZE])
+
+
 def check_payload(payload, kernel):
     if not pair_capable(kernel) or payload[72:680] != PAIR_ARGS.encode().ljust(608, b"\0"):
         raise ValueError("wrong two-file kernel or command")
@@ -80,10 +94,10 @@ def check_payload(payload, kernel):
         raise ValueError("bad payload header")
     address, length, start, used = struct.unpack_from("<4Q", payload, 680 + 32 * (count - 1))
     tree, _, end = struct.unpack_from("<3Q", payload, 32)
-    if (length != SIZE or used != SIZE or address % 4096 or address + SIZE != end or
-            start < 680 + 32 * count or start + SIZE != tree or tree > len(payload)):
+    if (length != used or address % (PAGE if length == STARTUP_SIZE else 4096) or address + length != end or
+            start < 680 + 32 * count or start + length != tree or tree > len(payload)):
         raise ValueError("bad two-file md0 extent")
-    check_pair(payload[start:tree])
+    check_disk(payload[start:tree], kernel)
 
 
 if __name__ == "__main__":

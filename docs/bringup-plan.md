@@ -3982,7 +3982,7 @@ full read matched the new image followed by the unchanged tail and was saved
 as `outputs/jackpotlte-v67-boot-32MiB-readback.img`. The linked filesystem
 tests sampled 1,397 p25 blocks before installation and after the clean
 unmount. A final BOOT comparison passed. Recovery accepted the reboot
-and disconnected. The screen result is pending.
+and disconnected. See the [device result](#v67-device-result) below.
 
 | Object | SHA-256 |
 |---|---|
@@ -3991,6 +3991,120 @@ and disconnected. The screen result is pending.
 | BOOT, 20,246,544 bytes | `8739cd8b0d91935b49c9e01e26998c7fd421075bc3455306d4a0ffba4d799acf` |
 | TWRP ZIP | `ebc5cd89eb04445be50100b7e59bb9e810e5acf99b6f0f349590443abbce7e55` |
 | Full BOOT readback | `d1a6b20c57274b688fe964fe6599fdbeac85ce53118bc8474d14a5279ca854fa` |
+
+#### v67 device result
+
+IMG_1794 and IMG_1795 show **544** reporting a 0x4000-byte VM page,
+clean dyld fixup pages at 517 and a successful first cache signature
+call at 501. The next visible result is 304. PID 1 again exits in
+dyld namespace 6, subcode 1, with no usable cache for libSystem.
+The photos do not show a failed signature request, all 43 calls or a
+mapping result.
+
+On the PC, replaying the first successful return with the original
+20H392 code limit reaches syscall 197 at dyld +0xfa58. It asks for a
+private read-execute view of the first 16 KiB of the main cache.
+The v67 diagnostic mount accepts only read views. This is a plausible
+stopping point. There is no v67 device trace of the mmap return value.
+
+### v68 indexed startup disk
+
+[Build #104](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52804186309)
+uses `7323562`. The new private md0 keeps the two original binaries at
+their existing offsets. It includes the compact startup data, the launch
+database and the selected SpringBoard bundle. The kernel checks the
+14,270,464-byte disk against a compiled SHA-256 before publishing it.
+A private copy of the index replaces the Caches link with a directory
+and adds com.apple.dyld and the 43 runtime cache members. There are
+696 entries plus the root. The separate diagnostic mount retains its
+read-only, no-exec policy.
+
+The existing read-only HFSX file on p25 supplies the cache bytes. The
+sector driver reads each 16 KiB page. The filesystem checks it against
+one of 167,130 digests in md0 before copyout or UPL commit. The extra
+353 pages cover the signature tails. Cache files support read mappings
+and require an attached UBC signature blob for read-execute mappings.
+XNU's shared region, code validation and VM checks still apply. A
+matching page hash alone does not establish platform trust.
+
+The PC trace with modeled successful calls checks 43 paths, header
+reads, per-file subcache tables and mappings. It stops at syscall 536
+and compares the 51 requested file ranges with the original headers.
+A 52nd mapping is the dynamic configuration page. The test never runs
+code from the cache.
+
+| Stage | Meaning |
+|---|---|
+| 545 | Indexed disk mounted |
+| 501 | First cache signature request result |
+| 546, 547 | First mmap after the signature request and first failure, with call number and errno |
+| 548, 549 | Storage read failed or cache page digest differed |
+| 550, 551 | First failing openat or pread after the signature request, with syscall number and errno |
+| 540, 541 | First failed cache signature request number and errno |
+| 542 | All 43 signature calls returned zero |
+| 302, 543, 303 | Shared region mapping entered, errno on failure and return status |
+| 552, 553, 554 | First bsdthread_register, kqueue and posix_spawn results, respectively |
+| 304 | PID 1 requested an abort. Capture the entire reason. |
+
+The numbers identify events and may appear out of order. The console
+limits the label to 26 characters and prints the full 16 hex digits
+of the result. A zero at 554 would mean that a spawn request succeeded.
+It would not identify the service or show that the child stayed alive.
+
+The startup filesystem is a subset. It lacks a writable data volume
+and many services. Loading the cache, entering launchd, starting
+SpringBoard and displaying a lock screen are separate hardware milestones.
+
+#### Reproducing the local checks
+
+Use the matching kernel, private disk, BOOT and local catalog image.
+To rebuild the disk, supply an unused output filename to
+`build_jackpotlte_startup.py`. The remaining checks read those inputs.
+
+```sh
+python tools/build_jackpotlte_startup.py "$kernel" "$root" "$compact" "$disk"
+python tools/check_jackpotlte_startup_mount.py "$kernel" "$boot" "$disk" "$root"
+python tools/check_jackpotlte_dyld.py work/v41 --kernel "$kernel" --ignition --adt "$adt" --catalog "$root" --faults
+```
+
+The mount test stubs vnode and UPL services, including the presence
+or absence of a signature blob. It runs the linked filesystem code,
+covers all six executable block maps and 72 directories, checks the
+three startup symlinks and reads all 43 signature tails. The 38 header
+reads and 119 segment page-ins for 36 launchd dependencies matched
+the standalone HFSX reader. The test also overwrites a private copy
+of the entire reserved FDT window and compares all shim inputs.
+
+A separate recovery check, `check_jackpotlte_layout.py`, reads a sample
+of the actual device's p25 sectors. It checks the first and last page
+of every runtime cache member via the linked ext4 and HFSX readers.
+The mounted variant models a clean journal in memory. The `--unmounted`
+variant requires a clean filesystem before and after the check.
+
+#### v68 installation
+
+The SM-A530N matched the v67 readback. The private installer
+`outputs/jackpotlte-xnu-v68-iphoneos-dyld-twrp.zip` passed 17 host
+scenarios. The copies in recovery RAM matched their local hashes.
+TWRP's installer could not print progress to the ADB output descriptor.
+It returned success after checking the 16 GiB source, writing BOOT and
+checking the written prefix. An independent 32 MiB read matched the
+new image followed by the unchanged partition tail. The local backup
+is `outputs/jackpotlte-v68-boot-32MiB-readback.img`.
+
+The storage test sampled 1,565 p25 blocks before the write and again
+after TWRP unmounted /data. All 86 cache page comparisons passed in
+both runs. A final BOOT comparison passed. Recovery accepted the reboot
+and disconnected. The screen result is pending.
+
+| Object | SHA-256 |
+|---|---|
+| GitHub archive | `dd3cab60a4047bb2be49c5bc27417ca9bf50ed75367d2b839294387ccf807a1e` |
+| Kernel | `e80a150a76d60b9af6bb4f607d6960b8e868a2a1784dfbf2786c3edc2dfc1a30` |
+| Indexed md0 | `8ca7282083733c74287cfa5546b836acf3fbc70de7c2f0eeff1bfcb62c0fea61` |
+| BOOT, 33,026,064 bytes | `850bd84952c1b697486fb35f4b6fa304b2fbf56df33a1f920a9aee420ec28c8b` |
+| TWRP ZIP | `91159940ae0e71a612ca469b687e23ad3e556fdf962b2a422850d7fed9ddfb5a` |
+| Full BOOT readback | `db7d10dfe13c90d614bf8d29c04ec918a6b6282c65e3032db14b031c781dd92d` |
 
 ### iOS 20H392 root-image preparation
 

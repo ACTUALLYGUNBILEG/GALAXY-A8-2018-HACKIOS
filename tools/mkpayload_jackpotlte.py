@@ -192,8 +192,8 @@ def build(kernel_path: Path, adt_path: Path, reference_tools: Path,
         if not ramdisk:
             raise SystemExit("root RAM disk image is empty")
         if cmdline == PAIR_ARGS:
-            from jackpotlte_pair import check_pair
-            check_pair(ramdisk)
+            from jackpotlte_pair import check_disk
+            check_disk(ramdisk, data)
         elif control:
             check_control(ramdisk)
         ramdisk_va = kernel_end

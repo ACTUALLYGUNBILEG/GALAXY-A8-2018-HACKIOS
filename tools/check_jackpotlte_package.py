@@ -106,7 +106,7 @@ def main():
     roots = parser.add_mutually_exclusive_group()
     roots.add_argument("--hfsx", type=Path, help="expected local HFSX disk instead of CI HFS+")
     roots.add_argument("--mockfs", action="store_true", help="use the CI diagnostic itself as md0")
-    roots.add_argument("--pair", type=Path, help="private two-file md0, with the original launchd as diag")
+    roots.add_argument("--pair", type=Path, help="private 20H392 md0, with the original launchd as diag")
     parser.add_argument("--emmc-root", action="store_true", help="check fixed BOOT slice")
     parser.add_argument("--manifest", type=Path, help="new JSON file recording validated inputs")
     parser.add_argument("--source-commit", help="CI source commit for the manifest")
@@ -128,8 +128,11 @@ def main():
     root = disk.read_bytes()
     require((CONTROL in kernel.read_bytes()) == md0, "kernel and root mode disagree")
     if args.pair:
-        from jackpotlte_pair import DYLD_OFFSET, FDT_START, FDT_END, check_fdt_gap, check_pair, check_payload
-        check_pair(root)
+        from jackpotlte_pair import DYLD_OFFSET, FDT_START, FDT_END, check_fdt_gap, check_disk, check_payload, STARTUP_SIZE
+        check_disk(root, kernel.read_bytes())
+        startup = len(root) == STARTUP_SIZE
+        if args.name.startswith("v68 "):
+            require(startup, "expected the indexed startup disk")
         require(args.diag.read_bytes() == root[:IOS16_FILES["/sbin/a8launchd"][0]],
                 "expected the original 20H392 launchd")
         with (args.ci / "build.log").open(encoding="utf-8", errors="replace") as log:
@@ -210,7 +213,17 @@ def main():
             "VM 16K hardware 4K", "cache call", "fcntl errno",
             "43 cache calls returned OK", "map errno", "VM page bytes")]
         require(not any(vm_trace) or (all(vm_trace) and all(fixups)), "incomplete VM page trace")
-        if args.name.startswith("v67 "):
+        if startup:
+            startup_trace = {
+                "545": "startup disk ready", "546": "cache mmap call", "547": "cache mmap errno",
+                "548": "cache storage error", "549": "cache page mismatch",
+                "550": "cache I/O syscall", "551": "cache I/O errno",
+                "552": "bsdthread_register errno", "553": "kqueue errno",
+                "554": "first posix_spawn errno",
+            }
+            require(all(f"v68 {text}\0".encode() in linked for text in startup_trace.values()),
+                    "incomplete indexed startup trace")
+        if startup or args.name.startswith("v67 "):
             require(all(vm_trace), "expected VM and cache call trace")
         if all(vm_trace):
             require(all(addr % 16384 == size % 16384 == 0 for _, addr, size in info["segments"])
@@ -255,6 +268,10 @@ def main():
                                 dyld=record(root[DYLD_OFFSET:DYLD_OFFSET + IOS16_FILES["/usr/lib/dyld"][0]]))
                 manifest["initrd_layout"] = {"reserved_start": FDT_START, "reserved_end": FDT_END,
                                              "md0_source": info["ramdisk_source_offset"]}
+                if startup:
+                    manifest["startup_trace"] = startup_trace
+                    manifest.update(root_mode="MockFS 20H392 indexed startup", cache_files=43,
+                                    cache_pages=167130, cache_page_bytes=16384, indexed_entries=696)
                 if all(vm_trace):
                     manifest["paired_vm"] = {
                         "expected_vm_bytes": 16384, "translation_bytes": 4096,
@@ -279,6 +296,8 @@ def main():
                         "path": "/dev/a8hx", "read_only": True, "noexec": True,
                         "system_symlink": "/dev/a8hx/System", "cache_read_limit": 16384,
                     }
+                    if startup:
+                        del manifest["secondary_mount"]["system_symlink"]
                     if b"v63 large kernel cache tail read\0" in kernel.read_bytes():
                         manifest["secondary_mount"]["kernel_cache_tail_limit"] = 655360
             elif args.mockfs:

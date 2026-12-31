@@ -4,7 +4,9 @@ Experimental XNU bring-up project for the Samsung Galaxy A8 (2018), targeting th
 
 ## Status
 
-**[v67 installed on the SM-A530N](docs/bringup-plan.md#v67-installation).** [Build #102](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52706323390) selects 16 KiB VM pages for the iOS pair. TWRP verified the 16 GiB image and wrote only BOOT. The independent 32 MiB readback matched. ADB accepted the reboot. The screen result is pending. Capture 544, 501, 540–543, 303 and any panic. The [compact startup disk](docs/bringup-plan.md#compact-startup-disk-on-the-pc) is still PC-only. Service startup and the lock screen remain unverified.
+**[v68 installed on the SM-A530N](docs/bringup-plan.md#v68-installation).** [Build #104](https://github.com/ACTUALLYGUNBILEG/GALAXY-A8-2018-HACKIOS/actions/runs/52804186309) adds the [indexed startup disk](docs/bringup-plan.md#v68-indexed-startup-disk) and makes all 43 iOS 16.7.16 cache files available through the root filesystem. TWRP verified the 16 GiB image and wrote only BOOT. The independent 32 MiB readback matched. Recovery accepted the reboot. The screen result is pending. Capture 545, 501, 540–543, 546–554, 302–304 and the full panic if present. Service startup and the lock screen remain unverified.
+
+**[v67 passed the first cache signature call](docs/bringup-plan.md#v67-device-result).** The A8 reported 16 KiB VM pages and a successful first signature request. PID 1 still aborted in dyld with no usable cache for libSystem. In a PC trace, the next request was a private read-execute mapping of the main cache header. v68 records the mapping result and keeps the normal XNU validation checks.
 
 **[v66 reached the iOS 16 shared cache](docs/bringup-plan.md#v66-device-result).** The A8 passed all five dyld page checks, made its first system calls and read the cache header. Stage 501 reported a signature request error. With no usable cache, dyld aborted while resolving libSystem for launchd. The [PC test](docs/bringup-plan.md#v67-vm-page-size) found libSystem in the cache and reproduced a page-size mismatch in the kernel’s metadata validator.
 

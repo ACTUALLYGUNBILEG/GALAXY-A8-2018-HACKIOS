@@ -87,13 +87,22 @@ def main() -> None:
     if "__IMAGE_" in installer or "__CANDIDATE_NAME__" in installer:
         raise SystemExit("installer template has an unresolved value")
 
-    if parse_boot(boot_data)["ramdisk"][72:680].rstrip(b"\0") == PAIR_ARGS.encode():
+    payload = parse_boot(boot_data)["ramdisk"]
+    if payload[72:680].rstrip(b"\0") == PAIR_ARGS.encode():
+        from jackpotlte_pair import FDT_END, STARTUP_SIZE
+        indexed = int.from_bytes(payload[32:40], "little") == FDT_END + STARTUP_SIZE
         note = ("Private loader experiment with the original 20H392 launchd and dyld.\n"
                 "The verified 16 GiB /data/a8ios16.img must remain intact. Reboot cleanly.\n"
                 "The physical md0 source follows the Samsung FDT gap at initrd +17 MiB.\n"
-                "Only two executables are present on the RAM root. A panic is possible.\n"
+                "This is a read-only startup experiment. A panic is possible.\n"
                 "Photograph 490/491, 297-304, 310-313, 492-501 and any panic.\n"
                 "Keep this ZIP private. Restore the v59 BOOT image to resume diagnostics.\n")
+        if indexed:
+            note += ("Indexed 20H392 startup disk. Cache data is read from the private image.\n"
+                     "Photograph 545 (mounted), 546/547 (mmap call and errno), 548/549 (I/O or hash error),\n"
+                     "540-544, 550-554, 302-304 and the full panic if present.\n")
+        else:
+            note += "Only two executables are present on the RAM root.\n"
         if b"v63 large kernel cache tail read\0" in boot_data:
             note += "Stage 502 reports a kernel read of a cache tail larger than 16 KiB.\n"
         if b"v64 dyld entry\0" in boot_data:
